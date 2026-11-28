@@ -209,6 +209,14 @@ class Ui(val ctx: Context, val p: Palette) {
         }
     }
 
+    /** Deixa uma linha de [switchRow] cinza e sem resposta ao toque (ou volta ao normal). */
+    fun setRowEnabled(row: LinearLayout, enabled: Boolean) {
+        row.alpha = if (enabled) 1f else 0.38f
+        row.isEnabled = enabled
+        row.isClickable = enabled
+        for (i in 0 until row.childCount) (row.getChildAt(i) as? Switch)?.isEnabled = enabled
+    }
+
     /** Linha só com o título e a chave liga/desliga (sem explicação). */
     fun switchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout =
         switchRow(title, "", checked, onChange).apply {

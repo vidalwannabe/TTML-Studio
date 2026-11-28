@@ -47,9 +47,12 @@ class SettingsActivity : Activity() {
         content.addView(ui.sectionHeader("Options"))
         content.addView(ui.card().apply {
             setPadding(ui.dp(20), ui.dp(4), ui.dp(20), ui.dp(4))
-            addView(ui.switchRow("Skip songs that already have TTML", prefs.getBoolean("skip", true)) {
+            // Fica cinza quando "Download and replace" está ligado (que baixa de novo mesmo assim)
+            val skipRow = ui.switchRow("Skip songs that already have TTML", prefs.getBoolean("skip", true)) {
                 prefs.edit().putBoolean("skip", it).apply()
-            })
+            }
+            ui.setRowEnabled(skipRow, !prefs.getBoolean("force", false))
+            addView(skipRow)
             addView(View(context).apply { setBackgroundColor(p.outline) }, ui.lp(h = 1).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
             addView(ui.switchRow("Use LRCLIB as fallback", prefs.getBoolean("lrclib", true)) {
                 prefs.edit().putBoolean("lrclib", it).apply()
@@ -69,6 +72,7 @@ class SettingsActivity : Activity() {
                 prefs.getBoolean("force", false),
             ) {
                 prefs.edit().putBoolean("force", it).apply()
+                ui.setRowEnabled(skipRow, !it)
             })
         })
 

@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  O desenho fica com a mesma proporção do logo dentro do app: o launcher mostra só os 72 dp do meio
+  dos 108 dp do ícone, então o desenho é reduzido em 18 dp de cada lado (fica 2/3 do tamanho).
+-->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@drawable/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_launcher_foreground" />
-    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+    <foreground>
+        <inset android:drawable="@drawable/ic_launcher_foreground" android:inset="18dp" />
+    </foreground>
+    <monochrome>
+        <inset android:drawable="@drawable/ic_launcher_monochrome" android:inset="18dp" />
+    </monochrome>
 </adaptive-icon>
