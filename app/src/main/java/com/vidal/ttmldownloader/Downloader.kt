@@ -198,14 +198,13 @@ class Downloader(private val ctx: Context) {
         val oldInfo = oldLrc?.let { LrcInfo.of(it) }
 
         // Regra 5: o .lrc por palavra fica, a menos que o TTML traga mais vozes.
-        if (oldInfo?.sync == Sync.WORD && !(info.voiceScore > oldInfo.voiceScore && info.voiceScore >= 2)) {
+        if (Decision.keepWordLrc(info, oldInfo)) {
             c.keptLrc++
             update(t, State.HAS_LRC, "Kept the word-synced LRC (the TTML has no extra voices)")
             return
         }
 
-        // O LRCLIB só é consultado quando ajuda: TTML sem tempo por palavra ou com asteriscos.
-        val lib = if (lrclib != null && (info.sync != Sync.WORD || info.censored > 0)) lookup(t) else null
+        val lib = if (lrclib != null && Decision.needsLrclib(info)) lookup(t) else null
 
         var note = ""
         if (info.censored > 0 && lib != null) {
@@ -213,28 +212,11 @@ class Downloader(private val ctx: Context) {
             if (r.replaced > 0) { ttml = r.text; c.uncensored += r.replaced; note = ", ${r.replaced} of ${r.censored} censored words fixed" }
         }
 
-        when (info.sync) {
-            Sync.WORD -> writeTtml(t, ttml, std.action.label + note)
-            Sync.NONE -> when {
-                // Regra 2: quem tem tempo ganha
-                oldInfo != null && oldInfo.sync != Sync.NONE -> {
-                    c.keptLrc++; update(t, State.HAS_LRC, "The TTML has no timing; kept the synced LRC")
-                }
-                lib != null && lib.synced && (t.lrcId == null || force) -> {
-                    val (lrc, word) = bestLrc(lib, WordLrc.lrcLineStarts(lib.text), t)
-                    writeLrc(t, lrc, if (word) "word-synced, the TTML had no timing" else "line-synced, the TTML had no timing")
-                }
-                else -> writeTtml(t, ttml, "no timing anywhere, saved the text$note")
-            }
-            Sync.LINE -> {
-                // Regra 3: LRCLIB por palavra, se os tempos baterem com as linhas do TTML
-                val words = lib?.takeIf { it.hasWordSync && (t.lrcId == null || force) }?.lyricsfile?.let { WordLrc.parse(it) }
-                if (words != null && WordLrc.agrees(words, info.lineStarts)) {
-                    writeLrc(t, WordLrc.toLrc(words, t.title, null), "word-synced, better than the line-synced TTML")
-                } else {
-                    writeTtml(t, ttml, std.action.label + ", line-synced" + note) // Regra 4
-                }
-            }
+        // Regras 1 a 4 (Decision.kt)
+        when (val ch = Decision.choose(info, oldInfo, t.lrcId == null || force, lib, t.title, std.action.label, note)) {
+            is Decision.Choice.Ttml -> writeTtml(t, ttml, ch.how)
+            is Decision.Choice.Lrc -> writeLrc(t, ch.text, ch.how)
+            is Decision.Choice.Keep -> { c.keptLrc++; update(t, State.HAS_LRC, ch.why) }
         }
     }
 
@@ -244,16 +226,6 @@ class Downloader(private val ctx: Context) {
         if (m.title.isNullOrBlank() || m.artist.isNullOrBlank()) return null
         update(t, State.WORKING, "Checking LRCLIB…")
         return (lrclib?.find(m.title, m.artist, m.album, m.durationSec) as? Lrclib.Outcome.Found)?.lyrics
-    }
-
-    /**
-     * O melhor .lrc do LRCLIB: por palavra, se os tempos baterem com a referência; senão, por linha.
-     * Devolve o texto e se é por palavra.
-     */
-    private fun bestLrc(lib: Lrclib.Lyrics, reference: List<Pair<String, Double>>, t: Track): Pair<String, Boolean> {
-        val words = lib.takeIf { it.hasWordSync }?.lyricsfile?.let { WordLrc.parse(it) }
-        if (words != null && WordLrc.agrees(words, reference)) return WordLrc.toLrc(words, t.title, null) to true
-        return lib.text to false
     }
 
     private fun writeTtml(t: Track, ttml: String, how: String) {
@@ -291,7 +263,7 @@ class Downloader(private val ctx: Context) {
             is Lrclib.Outcome.Found -> {
                 val l = r.lyrics
                 if (l.synced) {
-                    val (lrc, word) = bestLrc(l, WordLrc.lrcLineStarts(l.text), t)
+                    val (lrc, word) = Decision.bestLrc(l, WordLrc.lrcLineStarts(l.text), t.title)
                     writeLrc(t, lrc, if (word) "word-synced" else "line-synced")
                 } else {
                     t.lrcId = writeSafely(t, t.base + ".lrc", (l.text.trimEnd() + "\n").toByteArray(Charsets.UTF_8), t.lrcId)

@@ -1,0 +1,414 @@
+// Testes das partes do app que não dependem do Android, rodando o próprio código do app no
+// computador. Rode com tools/pc-tests/run.sh [--online] [--corpus].
+//
+// O que NÃO dá para testar aqui (precisa do celular): telas, leitura e gravação de arquivos pelo
+// Android (pastas, .part, renomear), procura de músicas (Scanner), serviço de download e leitura
+// de título/artista/duração (MediaMetadataRetriever).
+
+import com.google.gson.JsonParser
+import com.vidal.ttmldownloader.*
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlin.system.exitProcess
+
+private var pass = 0
+private var fail = 0
+private val failures = mutableListOf<String>()
+
+private fun section(name: String) = println("\n== $name")
+
+private fun test(name: String, block: () -> Unit) {
+    try {
+        block(); pass++; println("  ok    $name")
+    } catch (e: Throwable) {
+        fail++; failures += "$name: ${e.message}"; println("  FALHA $name\n        ${e.message}")
+    }
+}
+
+private fun eq(actual: Any?, expected: Any?, what: String = "") {
+    if (actual != expected) throw AssertionError("$what esperado <$expected>, veio <$actual>")
+}
+
+private fun yes(cond: Boolean, what: String) { if (!cond) throw AssertionError(what) }
+
+private fun attr(text: String, tag: String, index: Int, name: String): String =
+    Regex("<$tag\\b[^>]*\\b$name=\"([^\"]+)\"").findAll(text).toList()[index].groupValues[1]
+
+// ---------------------------------------------------------------- amostras
+
+/** TTML como o lrc.red manda: tempos absolutos, alguns em m:ss e em segundos soltos. */
+private val RAW_WORD = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" lrc:timing="Word" xml:lang="en"><head><metadata><ttm:agent type="person" xml:id="v1"/><ttm:agent type="person" xml:id="v2"/></metadata></head><body dur="3:11.605"><div begin="17.206" end="34.396"><p begin="17.206" end="19.579" ttm:agent="v1"><span begin="17.206" end="17.388">Hello</span> <span begin="17.388" end="18.000">world</span></p><p begin="20.000" end="22.000" ttm:agent="v2"><span begin="20.000" end="20.500">Shit,</span> <span begin="20.500" end="21.000">n****</span> <span begin="21.000" end="22.000">please</span><span ttm:role="x-bg"><span begin="21.500" end="22.000">(yeah)</span></span></p></div><div begin="1:05.000" end="1:10.000"><p begin="1:05.000" end="1:10.000" ttm:agent="v1"><span begin="1:05.000" end="1:06.000">Last</span> <span begin="1:06.000" end="1:10.000">line</span></p></div></body></tt>"""
+
+private val RAW_LINE = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" lrc:timing="Line" xml:lang="en"><head><metadata><ttm:agent type="person" xml:id="v1"/></metadata></head><body dur="2:00.000"><div begin="10.000" end="30.000"><p begin="10.000" end="15.000" ttm:agent="v1">Take a look in the pool</p><p begin="16.000" end="20.000" ttm:agent="v1">In the dark depths</p><p begin="21.000" end="30.000" ttm:agent="v1">Can't you see them</p></div></body></tt>"""
+
+private val RAW_NONE = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" lrc:timing="None" xml:lang="en"><head><metadata/></head><body dur="2:00.000"><div><p>Only text</p><p>No timing here</p></div></body></tt>"""
+
+/** Lyricsfile do LRCLIB (YAML), com as mesmas linhas do RAW_LINE e tempos que batem com ele. */
+private fun lyricsfile(offsetMs: Long = 0) = """version: '1.0'
+metadata:
+  title: Test
+  artist: Tester
+lines:
+- text: Take a look in the pool
+  start_ms: ${10000 + offsetMs}
+  end_ms: ${15000 + offsetMs}
+  words:
+  - text: 'Take '
+    start_ms: ${10000 + offsetMs}
+  - text: 'a '
+    start_ms: ${10600 + offsetMs}
+  - text: 'look '
+    start_ms: ${11000 + offsetMs}
+  - text: 'in '
+    start_ms: ${12000 + offsetMs}
+  - text: 'the '
+    start_ms: ${12500 + offsetMs}
+  - text: pool
+    start_ms: ${13000 + offsetMs}
+- text: In the dark depths
+  start_ms: ${16000 + offsetMs}
+  end_ms: ${20000 + offsetMs}
+  words:
+  - text: 'In '
+    start_ms: ${16000 + offsetMs}
+  - text: 'the '
+    start_ms: ${16500 + offsetMs}
+  - text: 'dark '
+    start_ms: ${17000 + offsetMs}
+  - text: depths
+    start_ms: ${18000 + offsetMs}
+- text: Can't you see them
+  start_ms: ${21000 + offsetMs}
+  end_ms: ${30000 + offsetMs}
+  words:
+  - text: 'Can''t '
+    start_ms: ${21000 + offsetMs}
+  - text: 'you '
+    start_ms: ${22000 + offsetMs}
+  - text: 'see '
+    start_ms: ${23000 + offsetMs}
+  - text: them
+    start_ms: ${24000 + offsetMs}
+"""
+
+private const val LINE_LRC = "[00:10.000]Take a look in the pool\n[00:16.000]In the dark depths\n[00:21.000]Can't you see them\n"
+private const val WORD_LRC = "[00:42.207]<00:42.207>When <00:42.387>this <00:42.607>began<00:43.276>\n[00:43.486]<00:43.486>I <00:43.696>had<00:44.046>\n"
+private const val VOICE_LRC = "[00:14.420]v1:<00:14.420>Mum <00:14.674>bought<00:15.262>\n[00:20.463]v2:<00:20.463>You <00:20.738>wore<00:21.300>\n"
+
+private fun std(raw: String) = String(TtmlStandard.standardize(raw.toByteArray()).data)
+
+private fun lyrics(text: String, synced: Boolean, file: String? = null, word: Boolean = false, plain: String? = null) =
+    Lrclib.Lyrics(text, synced, 1, plain, file, word)
+
+// ---------------------------------------------------------------- testes
+
+private fun testConverter() {
+    section("Conversor de TTML (TtmlStandard)")
+    test("tempos em m:ss e em segundos soltos viram segundos") {
+        // Compara em milissegundos: é a precisão com que o app grava os tempos
+        fun ms(v: String) = Math.round(TtmlStandard.secs(v) * 1000)
+        eq(ms("2:59.467"), 179467L); eq(ms("5.493"), 5493L); eq(ms("00:01:02.500"), 62500L); eq(ms("12.5s"), 12500L); eq(ms("1500ms"), 1500L)
+    }
+    test("formato hh:mm:ss.fff, com tempo negativo virando zero") {
+        eq(TtmlStandard.fmt(3723.5), "01:02:03.500"); eq(TtmlStandard.fmt(-1.0), "00:00:00.000"); eq(TtmlStandard.fmt(0.0005), "00:00:00.000")
+    }
+    test("o TTML cru do lrc.red é reconhecido como tempos absolutos") {
+        eq(TtmlStandard.layout(RAW_WORD), TtmlStandard.Layout.ABSOLUTE)
+    }
+    val s = std(RAW_WORD)
+    test("converte para o padrão: cada tempo conta a partir do elemento de cima") {
+        eq(TtmlStandard.standardize(RAW_WORD.toByteArray()).action, TtmlStandard.Action.CONVERTED)
+        eq(attr(s, "body", 0, "dur"), "00:03:11.605", "dur do body")
+        eq(attr(s, "div", 0, "begin"), "00:00:17.206", "1ª estrofe")
+        eq(attr(s, "p", 0, "begin"), "00:00:00.000", "1ª linha")
+        eq(attr(s, "p", 0, "end"), "00:00:02.373", "fim da 1ª linha")
+        eq(attr(s, "span", 1, "begin"), "00:00:00.182", "2ª palavra")
+        eq(attr(s, "p", 1, "begin"), "00:00:02.794", "2ª linha")
+        eq(attr(s, "div", 1, "begin"), "00:01:05.000", "2ª estrofe")
+        eq(TtmlStandard.layout(s), TtmlStandard.Layout.RELATIVE)
+    }
+    test("um arquivo já no padrão não é convertido de novo") {
+        val r = TtmlStandard.standardize(s.toByteArray())
+        eq(r.action, TtmlStandard.Action.UNCHANGED); eq(String(r.data), s)
+    }
+    test("tempos já relativos mas em segundos (12.5s): só o formato muda") {
+        val secsFmt = s.replace(Regex("""\b(begin|end|dur)="([^"]+)"""")) { "${it.groupValues[1]}=\"${"%.3f".format(java.util.Locale.ROOT, TtmlStandard.secs(it.groupValues[2]))}s\"" }
+        val r = TtmlStandard.standardize(secsFmt.toByteArray())
+        eq(r.action, TtmlStandard.Action.FORMAT_ONLY); eq(String(r.data), s)
+    }
+    test("formato Apple: tempos absolutos, marca do Apple e volta igual ao padrão") {
+        val a = TtmlStandard.toApple(s)
+        yes(a.contains("xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\""), "falta a marca do Apple")
+        yes(a.contains("itunes:timing=\"Word\""), "falta itunes:timing")
+        eq(attr(a, "p", 1, "begin"), "00:00:20.000", "2ª linha em tempo absoluto")
+        eq(attr(a, "span", 4, "begin"), "00:00:21.000", "palavra em tempo absoluto")
+        eq(TtmlStandard.layout(a), TtmlStandard.Layout.ABSOLUTE)
+        eq(std(a), s, "Apple -> padrão")
+    }
+    test("letra sem tempo é reconhecida e não muda") {
+        eq(TtmlStandard.layout(RAW_NONE), TtmlStandard.Layout.UNTIMED)
+        eq(TtmlStandard.standardize(RAW_NONE.toByteArray()).action, TtmlStandard.Action.FORMAT_ONLY) // o dur="2:00.000" vira 00:02:00.000
+    }
+    test("aceita arquivo com BOM no começo") {
+        eq(std("﻿" + RAW_WORD), s)
+    }
+    test("XML quebrado é recusado (não grava)") {
+        yes(runCatching { TtmlStandard.standardize(RAW_WORD.dropLast(8).toByteArray()) }.isFailure, "devia lançar erro")
+    }
+}
+
+private fun testInfo() {
+    section("Análise de letras (TtmlInfo, LrcInfo, Censor)")
+    val w = TtmlInfo.of(std(RAW_WORD))
+    test("TTML por palavra: vozes, backing vocals, asteriscos e início das linhas") {
+        eq(w.sync, Sync.WORD); eq(w.voices, setOf("v1", "v2")); eq(w.hasBg, true); eq(w.censored, 1); eq(w.lines, 3)
+        eq(w.lineStarts.first(), "Hello world" to 17.206); eq(w.lineStarts.last().second, 65.0)
+        eq(w.voiceScore, 3)
+    }
+    test("TTML por linha e sem tempo") {
+        eq(TtmlInfo.of(std(RAW_LINE)).sync, Sync.LINE)
+        eq(TtmlInfo.of(std(RAW_NONE)).sync, Sync.NONE)
+    }
+    test(".lrc por palavra, por linha, sem tempo e com vozes") {
+        eq(LrcInfo.of(WORD_LRC).sync, Sync.WORD); eq(LrcInfo.of(LINE_LRC).sync, Sync.LINE)
+        eq(LrcInfo.of("Only text\nNo timing").sync, Sync.NONE); eq(LrcInfo.of(VOICE_LRC).voices, setOf("v1", "v2"))
+    }
+    test("conta palavras censuradas, sem contar M*A*S*H") {
+        eq(Censor.count("n**** f*** mother***** M*A*S*H ****"), 4)
+    }
+}
+
+private fun testUncensor() {
+    section("Troca de asteriscos (Uncensor)")
+    val s = std(RAW_WORD)
+    test("troca n**** pela palavra do LRCLIB quando o contexto bate") {
+        val r = Uncensor.apply(s, "Hello world\nShit, nigga please (yeah)\nLast line")
+        eq(r.replaced, 1); eq(r.pairs, listOf("n****" to "nigga")); yes(r.text.contains(">nigga<"), "palavra não entrou no TTML")
+        eq(TtmlStandard.layout(r.text), TtmlStandard.Layout.RELATIVE, "os tempos não podem mudar")
+    }
+    test("não troca quando o LRCLIB também está censurado") {
+        eq(Uncensor.apply(s, "Hello world\nShit, n**** please (yeah)\nLast line").replaced, 0)
+    }
+    test("não troca quando a letra do LRCLIB é diferente demais") {
+        eq(Uncensor.apply(s, "Completely different song lyrics here").replaced, 0)
+    }
+    test("não troca por uma palavra que não combina com as letras visíveis") {
+        val t = s.replace(">n****<", ">b****<")
+        eq(Uncensor.apply(t, "Hello world\nShit, nigga please (yeah)\nLast line").replaced, 0)
+    }
+    test("funciona em letra só por linha (texto direto no <p>)") {
+        val line = std(RAW_LINE).replace("In the dark depths", "In the f***ing dark")
+        val r = Uncensor.apply(line, "Take a look in the pool\nIn the fucking dark\nCan't you see them")
+        eq(r.pairs, listOf("f***ing" to "fucking"))
+    }
+}
+
+private fun testWordLrc() {
+    section("Sincronia por palavra do LRCLIB (WordLrc)")
+    val lines = WordLrc.parse(lyricsfile())
+    test("lê o Lyricsfile: linhas, palavras e aspas ''") {
+        yes(lines != null, "não leu"); eq(lines!!.size, 3); eq(lines.sumOf { it.words.size }, 14)
+        eq(lines[2].words[0].text, "Can't ", "aspas simples dobradas")
+    }
+    test("escreve .lrc por palavra no formato dos .lrc antigos") {
+        val lrc = WordLrc.toLrc(lines!!, "Test", "Tester")
+        yes(lrc.startsWith("[ti:Test]\n[ar:Tester]\n[by:LRCLIB]\n"), "cabeçalho")
+        yes(lrc.contains("[00:10.000]<00:10.000>Take <00:10.600>a <00:11.000>look "), "linha 1: $lrc")
+        yes(lrc.contains("them<00:30.000>\n"), "fim da linha com o tempo final")
+        eq(LrcInfo.of(lrc).sync, Sync.WORD)
+    }
+    test("aceita quando os tempos batem com a referência") {
+        yes(WordLrc.agrees(lines!!, WordLrc.lrcLineStarts(LINE_LRC)), "devia aceitar")
+    }
+    test("recusa quando os tempos estão 13 s fora (outra versão da música)") {
+        yes(!WordLrc.agrees(WordLrc.parse(lyricsfile(13000))!!, WordLrc.lrcLineStarts(LINE_LRC)), "devia recusar")
+    }
+    test("YAML quebrado ou sem palavras não é aceito") {
+        eq(WordLrc.parse("version: '1.0'\nlines:\n- text: Só a linha\n  start_ms: 1000\n"), null)
+        eq(WordLrc.parse("isso não é yaml"), null)
+    }
+}
+
+private fun flac(isrcKey: String, isrc: String): ByteArray {
+    val out = ByteArrayOutputStream()
+    fun le(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte())
+    out.write("fLaC".toByteArray())
+    out.write(byteArrayOf(0, 0, 0, 34)); out.write(ByteArray(34)) // STREAMINFO
+    val vendor = "test".toByteArray(); val c1 = "TITLE=Song".toByteArray(); val c2 = "$isrcKey=$isrc".toByteArray()
+    val block = ByteArrayOutputStream().apply {
+        write(le(vendor.size)); write(vendor); write(le(2)); write(le(c1.size)); write(c1); write(le(c2.size)); write(c2)
+    }.toByteArray()
+    out.write(byteArrayOf((0x80 or 4).toByte(), (block.size shr 16).toByte(), (block.size shr 8).toByte(), block.size.toByte()))
+    out.write(block); out.write(ByteArray(64))
+    return out.toByteArray()
+}
+
+private fun id3(ver: Int, enc: Int, isrc: String, frameId: String = "TSRC"): ByteArray {
+    val text = when (enc) { 1 -> byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + isrc.toByteArray(Charsets.UTF_16LE); 3 -> isrc.toByteArray(Charsets.UTF_8); else -> isrc.toByteArray(Charsets.ISO_8859_1) }
+    val body = byteArrayOf(enc.toByte()) + text
+    fun syncsafe(n: Int) = byteArrayOf(((n shr 21) and 0x7F).toByte(), ((n shr 14) and 0x7F).toByte(), ((n shr 7) and 0x7F).toByte(), (n and 0x7F).toByte())
+    fun be(n: Int) = byteArrayOf((n shr 24).toByte(), (n shr 16).toByte(), (n shr 8).toByte(), n.toByte())
+    val frame = frameId.toByteArray() + (if (ver >= 4) syncsafe(body.size) else be(body.size)) + byteArrayOf(0, 0) + body
+    val tag = frame + ByteArray(32)
+    return "ID3".toByteArray() + byteArrayOf(ver.toByte(), 0, 0) + syncsafe(tag.size) + tag + ByteArray(128)
+}
+
+private fun testTags() {
+    section("Leitura do ISRC (Tags)")
+    fun read(name: String, bytes: ByteArray) = Tags.isrc(name, ByteArrayInputStream(bytes))
+    test("FLAC com ISRC") { eq(read("a.flac", flac("ISRC", "USUM71700626")), "USUM71700626") }
+    test("FLAC com a chave em minúsculas e o valor com espaço e minúsculas") { eq(read("a.flac", flac("isrc", " usum71700626 ")), "USUM71700626") }
+    test("FLAC com ISRC inválido é ignorado") { eq(read("a.flac", flac("ISRC", "NOTANISRC")), null) }
+    test("MP3 com ID3v2.3 (TSRC, Latin-1)") { eq(read("a.mp3", id3(3, 0, "GBAHS1600463")), "GBAHS1600463") }
+    test("MP3 com ID3v2.4 (TSRC, UTF-8)") { eq(read("a.mp3", id3(4, 3, "GBAHS1600463")), "GBAHS1600463") }
+    test("MP3 com ID3v2.3 em UTF-16") { eq(read("a.mp3", id3(3, 1, "GBAHS1600463")), "GBAHS1600463") }
+    test("MP3 sem tag ID3 dá null (vai para o LRCLIB)") { eq(read("a.mp3", ByteArray(256)), null) }
+    test("outros formatos (.m4a) dão null") { eq(read("a.m4a", flac("ISRC", "USUM71700626")), null) }
+}
+
+private fun testDecision() {
+    section("Regras de decisão (Decision)")
+    val word = TtmlInfo.of(std(RAW_WORD))
+    val line = TtmlInfo.of(std(RAW_LINE))
+    val none = TtmlInfo.of(std(RAW_NONE))
+    val wordLrc = LrcInfo.of(WORD_LRC)
+    val libLine = lyrics(LINE_LRC, true)
+    val libWord = lyrics(LINE_LRC, true, lyricsfile(), true)
+    val libWordOff = lyrics(LINE_LRC, true, lyricsfile(13000), true)
+    fun name(c: Decision.Choice) = c::class.simpleName
+    test("regra 1: TTML por palavra é gravado, mesmo com LRCLIB por palavra") {
+        eq(name(Decision.choose(word, null, true, libWord, "T", "converted", "")), "Ttml")
+    }
+    test("regra 5: .lrc por palavra fica se o TTML não tem mais vozes") {
+        val oneVoice = TtmlInfo.of(std(RAW_WORD.replace("ttm:agent=\"v2\"", "ttm:agent=\"v1\"").replace("<span ttm:role=\"x-bg\"><span begin=\"21.500\" end=\"22.000\">(yeah)</span></span>", "")))
+        eq(Decision.keepWordLrc(oneVoice, wordLrc), true)
+    }
+    test("regra 5: TTML com mais vozes substitui o .lrc por palavra") {
+        eq(Decision.keepWordLrc(word, wordLrc), false) // 2 vozes + backing vocals contra 0
+        eq(Decision.keepWordLrc(word, LrcInfo.of(LINE_LRC)), false, ".lrc por linha não entra na regra 5")
+    }
+    test("regra 2: TTML sem tempo perde para o .lrc sincronizado que já existe") {
+        eq(name(Decision.choose(none, LrcInfo.of(LINE_LRC), false, libLine, "T", "", "")), "Keep")
+    }
+    test("regra 2: TTML sem tempo perde para o LRCLIB sincronizado") {
+        val c = Decision.choose(none, null, true, libLine, "T", "", "")
+        eq(name(c), "Lrc"); eq((c as Decision.Choice.Lrc).how, "line-synced, the TTML had no timing")
+    }
+    test("regra 2: sem tempo em nenhum lugar, grava o TTML pelo texto") {
+        eq(name(Decision.choose(none, null, true, null, "T", "", "")), "Ttml")
+        eq(name(Decision.choose(none, null, false, libLine, "T", "", "")), "Ttml", "não pode trocar o .lrc que já existe")
+    }
+    test("regra 3: TTML por linha perde para o LRCLIB por palavra com tempos certos") {
+        val c = Decision.choose(line, null, true, libWord, "T", "converted", "")
+        eq(name(c), "Lrc"); eq(LrcInfo.of((c as Decision.Choice.Lrc).text).sync, Sync.WORD)
+    }
+    test("regra 3: LRCLIB por palavra com tempos de outra versão é recusado") {
+        eq(name(Decision.choose(line, null, true, libWordOff, "T", "converted", "")), "Ttml")
+    }
+    test("regra 3: sem poder gravar .lrc (já existe um), fica o TTML") {
+        eq(name(Decision.choose(line, null, false, libWord, "T", "converted", "")), "Ttml")
+    }
+    test("regra 4: os dois por linha, grava o TTML") {
+        val c = Decision.choose(line, null, true, libLine, "T", "converted to standard TTML", ", 1 of 1 censored words fixed")
+        eq((c as Decision.Choice.Ttml).how, "converted to standard TTML, line-synced, 1 of 1 censored words fixed")
+    }
+    test("o LRCLIB só é consultado quando ajuda") {
+        eq(Decision.needsLrclib(word), true, "TTML por palavra com asteriscos")
+        eq(Decision.needsLrclib(TtmlInfo.of(std(RAW_WORD.replace("n****", "nope")))), false, "TTML por palavra sem asteriscos")
+        eq(Decision.needsLrclib(line), true); eq(Decision.needsLrclib(none), true)
+    }
+    test("no fallback, LRCLIB por palavra só entra se bater com o LRC por linha dele mesmo") {
+        eq(Decision.bestLrc(libWord, WordLrc.lrcLineStarts(LINE_LRC), "T").second, true)
+        eq(Decision.bestLrc(libWordOff, WordLrc.lrcLineStarts(LINE_LRC), "T").second, false)
+    }
+}
+
+private fun testLrclibOffline() {
+    section("Busca no LRCLIB, sem internet (nomes)")
+    test("título sem \"(feat. ...)\"") {
+        eq(Lrclib.cleanTitle("Love The Way You Lie (feat. Rihanna)"), "Love The Way You Lie")
+        eq(Lrclib.cleanTitle("Song - feat. Someone"), "Song"); eq(Lrclib.cleanTitle("Plain"), "Plain")
+    }
+    test("artista principal") {
+        eq(Lrclib.mainArtist("Eminem, Dido"), "Eminem"); eq(Lrclib.mainArtist("Kanye West feat. Dwele"), "Kanye West")
+        eq(Lrclib.mainArtist("Nas"), "Nas")
+    }
+}
+
+private fun testLrclibOnline() {
+    section("Busca no LRCLIB, com internet (pedidos reais)")
+    val lib = Lrclib(Downloader_UA)
+    test("Still Life (Iron Maiden): acha LRC e sincronia por palavra; a por palavra está fora de versão") {
+        val r = lib.find("Still Life", "Iron Maiden", "Piece of Mind", 297.0)
+        yes(r is Lrclib.Outcome.Found, "não achou: $r")
+        val l = (r as Lrclib.Outcome.Found).lyrics
+        yes(l.synced, "devia vir sincronizada"); yes(l.hasWordSync, "devia ter sincronia por palavra")
+        eq(Decision.bestLrc(l, WordLrc.lrcLineStarts(l.text), "Still Life").second, false, "a por palavra está 13 s fora; devia usar a por linha")
+    }
+    test("Rat Salad (Black Sabbath) é instrumental") {
+        eq(lib.find("Rat Salad", "Black Sabbath", "Paranoid", 150.0)::class.simpleName, "Instrumental")
+    }
+    test("música inexistente não é encontrada") {
+        eq(lib.find("Zzqx Nonexistent Track 9183", "Nobody Qwxz", null, 200.0)::class.simpleName, "NotFound")
+    }
+}
+
+/** User-Agent do app para o LRCLIB (o mesmo do Downloader). */
+private const val Downloader_UA = "TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader)"
+
+private fun testCorpus() {
+    section("Arquivos reais da biblioteca (se existirem neste PC)")
+    val run = File(System.getProperty("user.home"), "Documents/musica_projeto/ttml_run")
+    if (!run.isDirectory) { println("  (pulado: $run não existe)"); return }
+    for (dir in listOf("ttml_orig", "ttml", "illmatic_apple_backup")) {
+        val files = File(run, dir).listFiles { f -> f.name.endsWith(".ttml") }?.toList() ?: continue
+        test("$dir: ${files.size} TTML do lrc.red convertidos e de volta, sem erro") {
+            var bad = 0; val first = mutableListOf<String>()
+            for (f in files) {
+                val raw = f.readText()
+                val s = String(TtmlStandard.standardize(raw.toByteArray()).data)
+                val ok = TtmlStandard.layout(s) != TtmlStandard.Layout.UNKNOWN && std(TtmlStandard.toApple(s)) == s
+                if (!ok) { bad++; if (first.size < 3) first += f.name }
+            }
+            eq(bad, 0, "arquivos com problema ${first}")
+        }
+    }
+    File(run, "ttml_padrao_backup").takeIf { it.isDirectory }?.let { dir ->
+        val files = dir.walkTopDown().filter { it.name.endsWith(".ttml") }.toList()
+        test("ttml_padrao_backup: ${files.size} TTML do backup — os do padrão não mudam, os do formato Apple voltam ao padrão") {
+            val apple = files.filter { it.readText().contains("music.apple.com/lyric-ttml-internal") }
+            val standard = files - apple.toSet()
+            eq(standard.count { TtmlStandard.standardize(it.readBytes()).action != TtmlStandard.Action.UNCHANGED }, 0, "do padrão que mudaram")
+            eq(apple.count { TtmlStandard.standardize(it.readBytes()).action != TtmlStandard.Action.CONVERTED }, 0, "do formato Apple que não foram convertidos")
+            println("        ${standard.size} no padrão, ${apple.size} no formato Apple")
+        }
+    }
+    val cache = File(run, "lrclib")
+    if (cache.isDirectory) test("asteriscos: as trocas batem com o resultado final da sessão anterior (≥ 98%)") {
+        var same = 0; var diff = 0
+        for (f in File(run, "ttml_orig").listFiles()!!) {
+            val c = File(cache, f.name.removeSuffix(".ttml") + ".json"); val fin = File(run, "ttml/" + f.name)
+            if (!c.exists() || !fin.exists()) continue
+            val found = JsonParser.parseString(c.readText()).asJsonObject.get("found")?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
+            val src = found.get("plainLyrics")?.takeIf { !it.isJsonNull }?.asString ?: continue
+            val out = Uncensor.apply(f.readText(), src).text
+            fun toks(t: String) = Regex(">([^<]+)<").findAll(t).flatMap { it.groupValues[1].split(Regex("\\s+")).filter { w -> w.isNotEmpty() } }.toList()
+            val a = toks(f.readText()); val b = toks(out); val z = toks(fin.readText())
+            if (a.size != b.size || b.size != z.size) continue
+            for (i in a.indices) if ('*' in a[i] && '*' !in b[i]) { if (b[i].lowercase().trimEnd('?', ',', '.') == z[i].lowercase().trimEnd('?', ',', '.')) same++ else if ('*' !in z[i]) diff++ }
+        }
+        println("        $same iguais, $diff só com outra grafia")
+        yes(same + diff > 0 && same * 100 >= (same + diff) * 98, "concordância abaixo de 98%: $same × $diff")
+    }
+}
+
+fun main(args: Array<String>) {
+    println("Testes do TTML Downloader no computador (código do app, sem o Android)")
+    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline()
+    if ("--online" in args) testLrclibOnline() else println("\n(sem --online: pulei os pedidos reais ao LRCLIB)")
+    if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
+    println("\nResultado: $pass ok, $fail com falha")
+    failures.forEach { println("  - $it") }
+    exitProcess(if (fail == 0) 0 else 1)
+}

@@ -1,0 +1,23 @@
+#!/bin/bash
+# Testa no computador as partes do app que não dependem do Android, com o próprio código do app.
+# Uso: tools/pc-tests/run.sh [--online] [--corpus]
+#   --online  também faz pedidos reais ao LRCLIB (alguns segundos, 1 pedido por vez)
+#   --corpus  também roda nos arquivos reais da biblioteca, se as pastas existirem (veja Tests.kt)
+set -e
+cd "$(dirname "$0")"
+APP=../../app/src/main/java/com/vidal/ttmldownloader
+T="$(cd ../../../android-tools && pwd)"
+C="$HOME/.gradle/caches/modules-2/files-2.1"
+jar() { find "$C/$1" -name "$2" ! -name '*sources*' | sort | tail -1; }
+STD=$(jar org.jetbrains.kotlin/kotlin-stdlib/1.9.24 'kotlin-stdlib-1.9.24.jar')
+GSON=$(jar com.google.code.gson/gson 'gson-*.jar')
+COMPILER=$(find "$C/org.jetbrains.kotlin/kotlin-compiler-embeddable/1.9.24" "$C/org.jetbrains.kotlin/kotlin-script-runtime/1.9.24" \
+  "$C/org.jetbrains.kotlin/kotlin-reflect/1.9.22" "$C/org.jetbrains.kotlin/kotlin-daemon-embeddable/1.9.24" \
+  "$C/org.jetbrains.intellij.deps/trove4j" "$C/org.jetbrains/annotations/13.0" -name '*.jar' ! -name '*sources*' | tr '\n' :)
+[ -n "$STD" ] && [ -n "$GSON" ] || { echo "Faltam jars no cache do Gradle: compile o app uma vez com ./gradlew assembleDebug"; exit 1; }
+OUT="${TMPDIR:-/tmp}/ttml-pc-tests"; rm -rf "$OUT"; mkdir -p "$OUT"
+# Só os arquivos do app que não usam o Android
+FILES="$APP/TtmlStandard.kt $APP/LyricsInfo.kt $APP/Uncensor.kt $APP/WordLrc.kt $APP/Tags.kt $APP/Lrclib.kt $APP/Decision.kt"
+"$T/jdk/bin/java" -cp "$COMPILER$STD" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -cp "$STD:$GSON" -d "$OUT" \
+  $FILES shim/org/json/Json.kt src/*.kt 2>&1 | grep -v '^warning' || true
+"$T/jdk/bin/java" -cp "$OUT:$STD:$GSON" TestsKt "$@"

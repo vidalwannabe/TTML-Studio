@@ -18,6 +18,17 @@ Requires JDK 17 and the Android SDK (platform 34). `build.sh` builds the debug A
 ./build.sh
 ```
 
+## Tests on a computer
+
+`tools/pc-tests/run.sh` compiles the parts of the app that don't depend on Android (TTML converter, lyrics analysis, censored-word fixing, LRCLIB client, ISRC reader and the decision rules) with the app's own code and runs about 50 checks on the JVM:
+
+```bash
+tools/pc-tests/run.sh            # offline checks
+tools/pc-tests/run.sh --online   # also real LRCLIB requests
+```
+
+Screens, file access through Android, the folder scan and the download service still need a phone.
+
 Lyrics come from lrc.red and LRCLIB. lrc.red asks every app to send a contact (email and website) with each request; add yours in **Settings**.
 
 Made by [vidalwannabe](https://github.com/vidalwannabe).
