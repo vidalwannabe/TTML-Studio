@@ -95,20 +95,25 @@ class MainActivity : Activity(), Job.Listener {
             setPadding(ui.dp(4), ui.dp(22), 0, ui.dp(20))
             addView(ImageView(context).apply {
                 setImageDrawable(getDrawable(R.drawable.ic_logo))
-                layoutParams = LinearLayout.LayoutParams(ui.dp(48), ui.dp(48))
+                layoutParams = LinearLayout.LayoutParams(ui.dp(44), ui.dp(44))
                 contentDescription = getString(R.string.app_name)
             })
-            addView(ui.hgap(14))
+            addView(ui.hgap(12))
+            // Título e frase numa linha só, para caber ao lado dos botões de refresh e de Settings
             addView(ui.vertical().apply {
-                addView(ui.text(getString(R.string.app_name), 23f, p.onSurface, ui.bold))
-                addView(ui.text("Synced lyrics for your music", 13.5f, p.onSurfaceVariant))
+                addView(ui.text(getString(R.string.app_name), 20f, p.onSurface, ui.bold).apply {
+                    // Encolhe o título (de 20 até 15 sp) para caber numa linha em telas estreitas
+                    maxLines = 1
+                    setAutoSizeTextTypeUniformWithConfiguration(15, 20, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                }, ui.lp(h = ui.dp(28)))
+                addView(ui.text("Synced lyrics for your music", 13f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
             }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            refreshButton = ui.iconButton(R.drawable.ic_refresh, p.onSurfaceVariant, "Look for changes in your folders", p.surface).apply {
+            refreshButton = ui.iconButton(R.drawable.ic_refresh, p.onSurfaceVariant, "Look for changes in your folders", p.surface, 40).apply {
                 setOnClickListener { rescan(announce = true) }
             }
             addView(refreshButton)
-            addView(ui.hgap(8))
-            addView(ui.iconButton(R.drawable.ic_settings, p.onSurfaceVariant, "Settings", p.surface).apply {
+            addView(ui.hgap(6))
+            addView(ui.iconButton(R.drawable.ic_settings, p.onSurfaceVariant, "Settings", p.surface, 40).apply {
                 setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
             })
         })
@@ -222,9 +227,54 @@ class MainActivity : Activity(), Job.Listener {
                 })
             }, ui.lp().apply { bottomMargin = ui.dp(8) })
         }
-        folderCard.addView(ui.tonalButton("Add folders", R.drawable.ic_add).apply {
-            setOnClickListener { pickFolders() }
-        }, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(4) })
+        folderCard.addView(ui.horizontal().apply {
+            addView(ui.tonalButton("Add folders", R.drawable.ic_add).apply { setOnClickListener { pickFolders() } })
+            addView(View(context), ui.lp(0, 1, 1f))
+            // Apagar todas as letras das pastas, para baixar de novo do zero
+            if (folders.isNotEmpty()) addView(ui.textButton("Delete all lyrics").apply {
+                setTextColor(p.error)
+                background = ui.touchable(0x00000000, 50, p.error)
+                setOnClickListener { confirmDeleteLyrics() }
+            })
+        }, ui.lp().apply { topMargin = ui.dp(4) })
+        // Sem pasta, não há o que baixar: o botão de download some.
+        download.visibility = if (folders.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    /** Pergunta antes de apagar todos os .ttml e .lrc das pastas escolhidas. Não dá para desfazer. */
+    private fun confirmDeleteLyrics() {
+        if (running) { toast("Wait until the download finishes, or tap Stop."); return }
+        if (scanning) { toast("Wait for the song search to finish."); return }
+        val ttml = tracks.count { it.ttmlId != null }
+        val lrc = tracks.count { it.lrcId != null }
+        if (ttml + lrc == 0) { toast("There are no lyrics in these folders."); return }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Delete all lyrics?")
+            .setMessage(
+                "This deletes ${plural(ttml, "TTML file", "TTML files")} and ${plural(lrc, "LRC file", "LRC files")} " +
+                    "from your music folders. Your music files stay. This can't be undone.",
+            )
+            .setPositiveButton("Delete") { _, _ -> deleteLyrics() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun deleteLyrics() {
+        scanning = true; setRefreshing(true); renderLibrary()
+        val list = tracks.toList()
+        Thread {
+            var deleted = 0; var failed = 0
+            for (t in list) for (id in listOfNotNull(t.ttmlId, t.lrcId)) {
+                try {
+                    if (DocumentsContract.deleteDocument(contentResolver, DocumentsContract.buildDocumentUriUsingTree(t.tree, id))) deleted++ else failed++
+                } catch (_: Exception) { failed++ }
+            }
+            runOnUiThread {
+                scanning = false; setRefreshing(false)
+                toast("Deleted ${plural(deleted, "lyrics file", "lyrics files")}" + if (failed > 0) ", $failed failed." else ".")
+                rescan()
+            }
+        }.start()
     }
 
     private fun removeFolder(f: MusicFolder) {

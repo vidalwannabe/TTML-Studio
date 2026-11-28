@@ -224,14 +224,14 @@ class Ui(val ctx: Context, val p: Palette) {
     }
 
     /** Botão redondo só com ícone (voltar, fechar, engrenagem). */
-    fun iconButton(res: Int, color: Int, description: String, fill: Int = 0x00000000): ImageView = ImageView(ctx).apply {
+    fun iconButton(res: Int, color: Int, description: String, fill: Int = 0x00000000, sizeDp: Int = 48): ImageView = ImageView(ctx).apply {
         setImageDrawable(ctx.getDrawable(res)!!.mutate().apply { setTint(color) })
-        val pad = dp(12)
+        val pad = dp((sizeDp - 24) / 2)
         setPadding(pad, pad, pad, pad)
         background = touchable(fill, 50)
         contentDescription = description
         isClickable = true; isFocusable = true
-        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
     }
 
     /** Barra de cima das telas secundárias: botão (voltar ou fechar) e título. */

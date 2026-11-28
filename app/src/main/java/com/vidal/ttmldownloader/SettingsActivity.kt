@@ -62,6 +62,14 @@ class SettingsActivity : Activity() {
             ) {
                 prefs.edit().putBoolean("apple", it).apply()
             })
+            addView(View(context).apply { setBackgroundColor(p.outline) }, ui.lp(h = 1).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
+            addView(ui.switchRow(
+                "Force download",
+                "Download again and replace the lyrics a song already has, even when they look better. Ignores “Skip songs that already have TTML”.",
+                prefs.getBoolean("force", false),
+            ) {
+                prefs.edit().putBoolean("force", it).apply()
+            })
         })
 
         content.addView(ui.sectionHeader("About"))

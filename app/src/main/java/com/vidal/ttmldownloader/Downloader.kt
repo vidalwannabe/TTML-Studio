@@ -58,7 +58,12 @@ class Downloader(private val ctx: Context) {
     private val hasContact = prefs.getString("email", "")!!.contains('@') && prefs.getString("link", "")!!.isNotBlank()
     private val ua = if (hasContact) "TtmlDownloader/1.0 (+${prefs.getString("link", "")}; ${prefs.getString("email", "")})"
         else "TtmlDownloader/1.0"
-    private val skip = prefs.getBoolean("skip", true)
+    /**
+     * Force download: baixa de novo e substitui as letras que a música já tem. As decisões ignoram
+     * o .lrc antigo, e a letra nova toma o lugar das antigas (.ttml e .lrc) depois de gravada.
+     */
+    private val force = prefs.getBoolean("force", false)
+    private val skip = prefs.getBoolean("skip", true) && !force
     /** Grava o TTML no formato do Apple Music (tempos absolutos), que o Symfonium entende. */
     private val apple = prefs.getBoolean("apple", false)
     // O LRCLIB pede só a identificação do app (nome, versão e link do projeto), não o contato de quem usa.
@@ -178,7 +183,7 @@ class Downloader(private val ctx: Context) {
      * 4. Os dois por linha: grava o TTML (o lrc.red é a fonte principal).
      * 5. A música já tem um .lrc por palavra: o TTML só entra se tiver mais vozes; senão, fica o .lrc.
      * Com asteriscos no TTML, troca as palavras censuradas pelas do LRCLIB, quando batem.
-     * O .lrc que já existe nunca é apagado nem trocado.
+     * O .lrc que já existe nunca é apagado nem trocado, a não ser no Force download.
      */
     private fun decide(t: Track, body: ByteArray) {
         // Formato padrão TTML (não converte de novo o que já está no padrão)
@@ -189,7 +194,7 @@ class Downloader(private val ctx: Context) {
         }
         var ttml = String(std.data, Charsets.UTF_8)
         val info = TtmlInfo.of(ttml)
-        val oldLrc = t.lrcId?.let { readText(t, it) }
+        val oldLrc = if (force) null else t.lrcId?.let { readText(t, it) }
         val oldInfo = oldLrc?.let { LrcInfo.of(it) }
 
         // Regra 5: o .lrc por palavra fica, a menos que o TTML traga mais vozes.
@@ -215,7 +220,7 @@ class Downloader(private val ctx: Context) {
                 oldInfo != null && oldInfo.sync != Sync.NONE -> {
                     c.keptLrc++; update(t, State.HAS_LRC, "The TTML has no timing; kept the synced LRC")
                 }
-                lib != null && lib.synced && t.lrcId == null -> {
+                lib != null && lib.synced && (t.lrcId == null || force) -> {
                     val (lrc, word) = bestLrc(lib, WordLrc.lrcLineStarts(lib.text), t)
                     writeLrc(t, lrc, if (word) "word-synced, the TTML had no timing" else "line-synced, the TTML had no timing")
                 }
@@ -223,7 +228,7 @@ class Downloader(private val ctx: Context) {
             }
             Sync.LINE -> {
                 // Regra 3: LRCLIB por palavra, se os tempos baterem com as linhas do TTML
-                val words = lib?.takeIf { it.hasWordSync && t.lrcId == null }?.lyricsfile?.let { WordLrc.parse(it) }
+                val words = lib?.takeIf { it.hasWordSync && (t.lrcId == null || force) }?.lyricsfile?.let { WordLrc.parse(it) }
                 if (words != null && WordLrc.agrees(words, info.lineStarts)) {
                     writeLrc(t, WordLrc.toLrc(words, t.title, null), "word-synced, better than the line-synced TTML")
                 } else {
@@ -255,14 +260,16 @@ class Downloader(private val ctx: Context) {
         // As decisões usam o padrão TTML; o formato Apple é aplicado só na hora de gravar.
         val out = if (apple) TtmlStandard.toApple(ttml) else ttml
         t.ttmlId = writeSafely(t, t.base + ".ttml", out.toByteArray(Charsets.UTF_8), t.ttmlId)
+        if (force) t.lrcId = deleteOld(t, t.lrcId) // a letra nova substitui o .lrc antigo
         c.ttml++
         update(t, State.TTML, "Downloaded from lrc.red, " + (if (apple) "saved in Apple Music format, " else "") + how)
     }
 
     private fun writeLrc(t: Track, lrc: String, how: String) {
-        check(t.lrcId == null) { "an .lrc already exists" }
+        check(t.lrcId == null || force) { "an .lrc already exists" }
         val text = if (lrc.endsWith("\n")) lrc else lrc + "\n"
-        t.lrcId = writeSafely(t, t.base + ".lrc", text.toByteArray(Charsets.UTF_8), null)
+        t.lrcId = writeSafely(t, t.base + ".lrc", text.toByteArray(Charsets.UTF_8), t.lrcId)
+        if (force) t.ttmlId = deleteOld(t, t.ttmlId) // a letra nova substitui o .ttml antigo
         c.lrcSynced++
         update(t, State.LRC, "Downloaded from LRCLIB, $how")
     }
@@ -274,7 +281,7 @@ class Downloader(private val ctx: Context) {
     private fun fallback(t: Track, reason: String) {
         val lib = lrclib
         if (lib == null) { c.none++; update(t, State.NONE, reason); return }
-        if (t.lrcId != null) { c.hasLrc++; update(t, State.HAS_LRC, "$reason; already has LRC (left as is)"); return }
+        if (t.lrcId != null && !force) { c.hasLrc++; update(t, State.HAS_LRC, "$reason; already has LRC (left as is)"); return }
         val m = meta(t)
         if (m.title.isNullOrBlank() || m.artist.isNullOrBlank()) {
             c.none++; update(t, State.NONE, "$reason; no title or artist in tags to search LRCLIB"); return
@@ -287,7 +294,8 @@ class Downloader(private val ctx: Context) {
                     val (lrc, word) = bestLrc(l, WordLrc.lrcLineStarts(l.text), t)
                     writeLrc(t, lrc, if (word) "word-synced" else "line-synced")
                 } else {
-                    t.lrcId = writeSafely(t, t.base + ".lrc", (l.text.trimEnd() + "\n").toByteArray(Charsets.UTF_8), null)
+                    t.lrcId = writeSafely(t, t.base + ".lrc", (l.text.trimEnd() + "\n").toByteArray(Charsets.UTF_8), t.lrcId)
+                    if (force) t.ttmlId = deleteOld(t, t.ttmlId)
                     c.lrcPlain++
                     update(t, State.LRC, "Downloaded from LRCLIB, plain text, no timing")
                 }
@@ -317,6 +325,12 @@ class Downloader(private val ctx: Context) {
     }
 
     private fun doc(t: Track, id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(t.tree, id)
+
+    /** Apaga uma letra antiga (no Force download). Devolve null para limpar o id da música. */
+    private fun deleteOld(t: Track, id: String?): String? {
+        if (id != null) try { DocumentsContract.deleteDocument(resolver, doc(t, id)) } catch (_: Exception) { }
+        return null
+    }
 
     private fun readText(t: Track, id: String): String? = try {
         resolver.openInputStream(doc(t, id))?.use { String(it.readBytes(), Charsets.UTF_8) }
