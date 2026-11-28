@@ -42,6 +42,7 @@ class MainActivity : Activity(), Job.Listener {
 
     // Partes da tela que mudam
     private lateinit var folderCard: LinearLayout
+    private lateinit var libraryHeader: LinearLayout
     private lateinit var refreshButton: ImageView
     private lateinit var download: LinearLayout
     private lateinit var progressCard: LinearLayout
@@ -158,8 +159,10 @@ class MainActivity : Activity(), Job.Listener {
         }
         addView(progressCard)
 
-        // Biblioteca: título, resumo e filtros
-        addView(ui.horizontal().apply {
+        // Biblioteca: título, resumo e filtros (somem quando não há pasta escolhida)
+        libraryHeader = ui.vertical()
+        addView(libraryHeader)
+        libraryHeader.addView(ui.horizontal().apply {
             setPadding(ui.dp(4), ui.dp(4), ui.dp(4), 0)
             addView(ui.text("Songs", 21f, p.onSurface, ui.bold), ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             scanSpinner = ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
@@ -169,9 +172,9 @@ class MainActivity : Activity(), Job.Listener {
             addView(scanSpinner)
         })
         librarySummary = ui.text("", 13.5f, p.onSurfaceVariant).apply { setPadding(ui.dp(4), ui.dp(2), ui.dp(4), 0) }
-        addView(librarySummary)
+        libraryHeader.addView(librarySummary)
         chips = ui.horizontal().apply { setPadding(ui.dp(2), ui.dp(12), ui.dp(2), ui.dp(12)) }
-        addView(HorizontalScrollView(context).apply {
+        libraryHeader.addView(HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
             addView(chips)
@@ -237,8 +240,14 @@ class MainActivity : Activity(), Job.Listener {
                 setOnClickListener { confirmDeleteLyrics() }
             })
         }, ui.lp().apply { topMargin = ui.dp(4) })
-        // Sem pasta, não há o que baixar: o botão de download some.
-        download.visibility = if (folders.isEmpty()) View.GONE else View.VISIBLE
+        // Sem pasta, só o cartão "Music folders" aparece: somem o botão de download, o refresh,
+        // o progresso e a lista de músicas.
+        val none = folders.isEmpty()
+        download.visibility = if (none) View.GONE else View.VISIBLE
+        refreshButton.visibility = if (none) View.GONE else View.VISIBLE
+        libraryHeader.visibility = if (none) View.GONE else View.VISIBLE
+        if (none && !running) progressCard.visibility = View.GONE
+        if (::empty.isInitialized) renderLibrary()
     }
 
     /** Pergunta antes de apagar todos os .ttml e .lrc das pastas escolhidas. Não dá para desfazer. */
@@ -319,7 +328,7 @@ class MainActivity : Activity(), Job.Listener {
         renderChips()
         val noFolders = MusicFolder.load(prefs).isEmpty()
         val showEmpty = adapter.count == 0
-        empty.visibility = if (showEmpty) View.VISIBLE else View.GONE
+        empty.visibility = if (showEmpty && !noFolders) View.VISIBLE else View.GONE
         if (showEmpty) {
             val (icon, title, text) = when {
                 noFolders -> Triple(R.drawable.ic_folder, "No folders yet", "Tap “Add folders” and choose where your music is.")
