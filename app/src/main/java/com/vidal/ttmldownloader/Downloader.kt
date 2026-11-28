@@ -48,6 +48,10 @@ object Job {
 /** O trabalho de baixar as letras, uma música por vez. Roda numa thread do [DownloadService]. */
 class Downloader(private val ctx: Context) {
 
+    companion object {
+        const val LRCLIB_UA = "TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader)"
+    }
+
     private val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
     private val resolver = ctx.contentResolver
     /** Sem e-mail e link, o lrc.red não é usado (ele exige um contato); só o LRCLIB. */
@@ -57,7 +61,8 @@ class Downloader(private val ctx: Context) {
     private val skip = prefs.getBoolean("skip", true)
     /** Grava o TTML no formato do Apple Music (tempos absolutos), que o Symfonium entende. */
     private val apple = prefs.getBoolean("apple", false)
-    private val lrclib = if (prefs.getBoolean("lrclib", true)) Lrclib(ua) else null
+    // O LRCLIB pede só a identificação do app (nome, versão e link do projeto), não o contato de quem usa.
+    private val lrclib = if (prefs.getBoolean("lrclib", true)) Lrclib(LRCLIB_UA) else null
     private val c = Job.counts
     private var last = 0L
 

@@ -33,7 +33,7 @@ class SettingsActivity : Activity() {
         content.addView(ui.sectionHeader("Contact"))
         content.addView(ui.card().apply {
             addView(ui.text(
-                "lrc.red and LRCLIB ask apps to identify who downloads lyrics. Your email and link are only sent with each request.",
+                "lrc.red asks apps to identify who downloads lyrics. Your email and link are only sent with each request to lrc.red.",
                 14f, p.onSurfaceVariant,
             ).apply { setPadding(0, 0, 0, ui.dp(14)) })
             addView(ui.labeledField(R.drawable.ic_mail, "Email", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, prefs.getString("email", ""), "your_email@proton.me") {
