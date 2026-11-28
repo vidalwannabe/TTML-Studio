@@ -9,7 +9,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ImageView
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -19,7 +19,8 @@ import java.util.Locale
 
 /**
  * Tela Add folders. O seletor do Android só escolhe uma pasta por vez, então o app pede uma
- * pasta "mãe" (por exemplo, Music) e mostra as subpastas dela para marcar várias de uma vez.
+ * pasta "mãe" (por exemplo, Music) e, dentro do app, deixa navegar pelas subpastas dela e marcar
+ * quantas quiser, em qualquer nível (a seta entra na pasta; o caminho no topo volta).
  * A última pasta mãe fica salva: da próxima vez, a tela abre direto nela.
  */
 class FolderPickerActivity : Activity() {
@@ -29,21 +30,27 @@ class FolderPickerActivity : Activity() {
     private lateinit var ui: Ui
     private val p get() = ui.p
 
-    private class Sub(val docId: String, val name: String, val folders: Int, val songs: Int, val files: Int) {
-        var checked = false
-    }
+    private class Sub(val docId: String, val name: String, val folders: Int, val songs: Int, val files: Int)
+    private class Level(val docId: String, val name: String)
 
     private var tree: Uri? = null
-    private var subs: List<Sub> = emptyList()
-    private var whole = false // a pasta mãe inteira está marcada
+    /** Caminho da pasta mãe até a pasta aberta agora. */
+    private val path = mutableListOf<Level>()
+    /** Subpastas já lidas, por pasta (para voltar sem ler de novo). */
+    private val listings = mutableMapOf<String, List<Sub>>()
+    /** Pastas marcadas, em qualquer nível. */
+    private val selected = linkedSetOf<String>()
     private var saved: Set<String> = emptySet()
+    private var loading = false
 
-    private lateinit var parentName: TextView
+    private lateinit var crumbs: LinearLayout
+    private lateinit var crumbsScroll: HorizontalScrollView
     private lateinit var countText: TextView
     private lateinit var selectAll: TextView
     private lateinit var listBox: LinearLayout
     private lateinit var spinner: ProgressBar
     private lateinit var addButton: LinearLayout
+    private lateinit var scroll: ScrollView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,16 +59,16 @@ class FolderPickerActivity : Activity() {
         window.navigationBarColor = p.bg
         saved = MusicFolder.load(prefs).map { it.docId }.toSet()
 
-        parentName = ui.text("", 15.5f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.START }
-        val inside = ui.horizontal().apply {
+        // Caminho: seta para subir um nível e os nomes das pastas (toque para voltar até ela)
+        crumbs = ui.horizontal()
+        crumbsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(crumbs)
+        }
+        val pathCard = ui.horizontal().apply {
             background = ui.rounded(p.surface, 18)
-            setPadding(ui.dp(14), ui.dp(10), ui.dp(6), ui.dp(10))
-            addView(ui.icon(R.drawable.ic_folder, p.onSurfaceVariant, 20))
-            addView(ui.hgap(12))
-            addView(ui.vertical().apply {
-                addView(ui.text("Inside", 12f, p.onSurfaceVariant))
-                addView(parentName)
-            }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
+            addView(crumbsScroll, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(ui.textButton("Change").apply { setOnClickListener { pickParent() } })
         }
         countText = ui.text("", 14f, p.onSurfaceVariant)
@@ -77,7 +84,7 @@ class FolderPickerActivity : Activity() {
 
         val content = ui.vertical().apply {
             setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(24))
-            addView(inside, ui.lp().apply { bottomMargin = ui.dp(14) })
+            addView(pathCard, ui.lp().apply { bottomMargin = ui.dp(14) })
             addView(ui.horizontal().apply {
                 setPadding(ui.dp(14), 0, ui.dp(2), ui.dp(4))
                 addView(countText, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -85,20 +92,27 @@ class FolderPickerActivity : Activity() {
             })
             addView(listBox)
         }
+        scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(content)
+        }
         setContentView(ui.vertical().apply {
             setBackgroundColor(p.bg)
             addView(ui.topBar(R.drawable.ic_close, "Close", "Add folders") { finish() })
-            addView(ScrollView(context).apply {
-                isVerticalScrollBarEnabled = false
-                addView(content)
-            }, ui.lp(h = 0, weight = 1f))
+            addView(scroll, ui.lp(h = 0, weight = 1f))
             addView(addButton, ui.lp().apply { setMargins(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(20)) })
         })
 
         // Abre direto na última pasta mãe, se o acesso a ela ainda existir.
         val last = prefs.getString(MusicFolder.LAST_PARENT, null)?.let(Uri::parse)
-        if (last != null && contentResolver.persistedUriPermissions.any { it.uri == last && it.isReadPermission }) load(last)
+        if (last != null && contentResolver.persistedUriPermissions.any { it.uri == last && it.isReadPermission }) openTree(last)
         else pickParent()
+    }
+
+    /** Botão "voltar" do celular: sobe um nível; na pasta mãe, fecha a tela. */
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (path.size > 1) go(path.size - 2) else super.onBackPressed()
     }
 
     private fun pickParent() {
@@ -123,22 +137,40 @@ class FolderPickerActivity : Activity() {
         )
         prefs.edit().putString(MusicFolder.LAST_PARENT, uri.toString()).apply()
         MusicFolder.releaseUnused(contentResolver, prefs)
-        load(uri)
+        openTree(uri)
     }
 
-    /** Lista as subpastas da pasta mãe e conta o que há dentro de cada uma. */
-    private fun load(t: Uri) {
+    private fun openTree(t: Uri) {
         tree = t
-        whole = false
-        subs = emptyList()
+        listings.clear(); selected.clear(); path.clear()
         val rootId = DocumentsContract.getTreeDocumentId(t)
-        parentName.text = MusicFolder(t, rootId).path
-        countText.text = "Looking for folders…"
-        spinner.visibility = View.VISIBLE
-        selectAll.visibility = View.GONE
+        path += Level(rootId, MusicFolder(t, rootId).name)
+        load()
+    }
+
+    /** Volta até o nível [index] do caminho. */
+    private fun go(index: Int) {
+        while (path.size > index + 1) path.removeAt(path.size - 1)
+        load()
+    }
+
+    /** Entra numa subpasta da pasta aberta. */
+    private fun enter(s: Sub) {
+        path += Level(s.docId, s.name)
+        load()
+    }
+
+    /** Mostra a pasta aberta; lê as subpastas dela (e conta o que há em cada uma) se ainda não leu. */
+    private fun load() {
+        val t = tree ?: return
+        val dir = path.last().docId
+        render()
+        scroll.scrollTo(0, 0)
+        if (listings.containsKey(dir)) return
+        loading = true
         render()
         Thread {
-            val found = children(t, rootId).filter { it.third }.map { (id, name, _) ->
+            val found = children(t, dir).filter { it.third }.map { (id, name, _) ->
                 val inside = children(t, id)
                 Sub(
                     id, name,
@@ -149,9 +181,8 @@ class FolderPickerActivity : Activity() {
             }.sortedBy { it.name.lowercase() }
             runOnUiThread {
                 if (tree != t) return@runOnUiThread
-                subs = found
-                spinner.visibility = View.GONE
-                selectAll.visibility = if (subs.any { it.docId !in saved }) View.VISIBLE else View.GONE
+                listings[dir] = found
+                if (path.last().docId == dir) loading = false
                 render()
             }
         }.start()
@@ -190,71 +221,125 @@ class FolderPickerActivity : Activity() {
         }
     }
 
+    /** [child] fica dentro de [parent] (ids como "primary:Music/Albums/50 Cent"). */
+    private fun inside(child: String, parent: String): Boolean {
+        if (child == parent) return false
+        val prefix = if (parent.endsWith(":") || parent.endsWith("/")) parent else "$parent/"
+        return child.startsWith(prefix)
+    }
+
+    /** Estado de uma pasta: "Added" (já está no app), "Included" (dentro de uma marcada ou já adicionada) ou null. */
+    private fun stateOf(docId: String): String? = when {
+        docId in saved -> "Added"
+        saved.any { inside(docId, it) } || selected.any { inside(docId, it) } -> "Included"
+        else -> null
+    }
+
     private fun render() {
-        val t = tree ?: return
+        renderCrumbs()
         listBox.removeAllViews()
-        val rootId = DocumentsContract.getTreeDocumentId(t)
-        val parentSaved = rootId in saved
-        // Primeira linha: a pasta mãe inteira (útil quando você escolheu a própria pasta das músicas)
+        val here = path.lastOrNull() ?: return
+        val subs = listings[here.docId]
+        spinner.visibility = if (loading) View.VISIBLE else View.GONE
+
+        // Primeira linha: a pasta aberta inteira (com tudo o que tem dentro)
+        val hereState = stateOf(here.docId)
         listBox.addView(row(
-            "Whole folder: ${MusicFolder(t, rootId).name}",
-            if (subs.isEmpty() && spinner.visibility == View.GONE) "Add this folder and everything inside" else "Includes every folder below",
-            checked = whole, state = if (parentSaved) "Added" else null, dim = false,
-        ) { whole = !whole; render() })
-        if (subs.isNotEmpty()) listBox.addView(View(this).apply { setBackgroundColor(p.outline) }, ui.lp(h = 1).apply { setMargins(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(4)) })
-        for (s in subs) {
-            val state = when {
-                s.docId in saved -> "Added"
-                parentSaved || whole -> "Included"
-                else -> null
-            }
-            listBox.addView(row(s.name, info(s.folders, s.songs, s.files), s.checked && state == null, state, dim = state == "Included") {
-                s.checked = !s.checked; render()
-            })
+            "Whole folder: ${here.name}",
+            if (subs != null && subs.isEmpty()) "Add this folder and everything inside" else "Includes every folder below",
+            here.docId in selected, hereState, folders = 0, onEnter = null,
+        ) { toggle(here.docId) })
+        if (!subs.isNullOrEmpty()) listBox.addView(View(this).apply { setBackgroundColor(p.outline) }, ui.lp(h = 1).apply { setMargins(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(4)) })
+        for (s in subs.orEmpty()) {
+            listBox.addView(row(s.name, info(s.folders, s.songs, s.files), s.docId in selected, stateOf(s.docId), s.folders, { enter(s) }) { toggle(s.docId) })
         }
+
+        countText.text = when {
+            loading && subs == null -> "Looking for folders…"
+            subs.isNullOrEmpty() -> "No folders inside"
+            else -> info(subs.size, 0, 0).removeSuffix(" inside")
+        }
+        val open = subs.orEmpty().filter { stateOf(it.docId) == null }
+        selectAll.visibility = if (open.isEmpty()) View.GONE else View.VISIBLE
+        selectAll.text = if (open.all { it.docId in selected }) "Clear all" else "Select all"
+
         val n = selection().size
-        if (spinner.visibility == View.GONE) countText.text = if (subs.isEmpty()) "No folders inside" else info(subs.size, 0, 0).removeSuffix(" inside")
-        val allChecked = subs.filter { it.docId !in saved }.all { it.checked }
-        selectAll.text = if (allChecked && subs.isNotEmpty()) "Clear all" else "Select all"
         val label = when (n) { 0 -> "Select folders"; 1 -> "Add 1 folder"; else -> "Add ${nf.format(n)} folders" }
         if (n == 0) ui.setTone(addButton, Tone(p.surfaceVariant, p.onSurfaceVariant), label)
         else ui.setTone(addButton, Tone(p.primary, p.onPrimary), label)
         addButton.isEnabled = n > 0
     }
 
-    private fun row(title: String, subtitle: String, checked: Boolean, state: String?, dim: Boolean, onClick: () -> Unit): View {
+    /** Caminho no topo: seta para subir e o nome de cada nível (o último em destaque). */
+    private fun renderCrumbs() {
+        crumbs.removeAllViews()
+        if (path.size > 1) {
+            crumbs.addView(ui.iconButton(R.drawable.ic_back, p.onSurface, "Up one folder", 0x00000000, 40).apply {
+                setOnClickListener { go(path.size - 2) }
+            })
+        } else {
+            crumbs.addView(ui.icon(R.drawable.ic_folder, p.onSurfaceVariant, 20).apply {
+                (layoutParams as LinearLayout.LayoutParams).setMargins(ui.dp(10), 0, ui.dp(4), 0)
+            })
+        }
+        for ((i, level) in path.withIndex()) {
+            if (i > 0) crumbs.addView(ui.icon(R.drawable.ic_chevron_right, p.onSurfaceVariant, 18))
+            val last = i == path.size - 1
+            crumbs.addView(ui.text(level.name, 15f, if (last) p.onSurface else p.onSurfaceVariant, if (last) ui.medium else null).apply {
+                maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
+                if (!last) { isClickable = true; background = ui.touchable(0x00000000, 50); setOnClickListener { go(i) } }
+            })
+        }
+        crumbsScroll.post { crumbsScroll.fullScroll(View.FOCUS_RIGHT) }
+    }
+
+    private fun row(title: String, subtitle: String, checked: Boolean, state: String?, folders: Int, onEnter: (() -> Unit)?, onClick: () -> Unit): View {
         val on = checked && state == null
         return ui.horizontal().apply {
-            setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+            setPadding(ui.dp(16), ui.dp(10), ui.dp(8), ui.dp(10))
             background = ui.touchable(if (on) p.primaryContainer else 0x00000000, 18)
-            alpha = if (dim) 0.45f else 1f
             addView(ui.icon(R.drawable.ic_folder, if (on) p.onPrimaryContainer else p.primary, 24))
             addView(ui.hgap(14))
             addView(ui.vertical().apply {
                 addView(ui.text(title, 15.5f, if (on) p.onPrimaryContainer else p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
                 addView(ui.text(subtitle, 12.5f, p.onSurfaceVariant))
             }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(ui.hgap(8))
+            // Seta para entrar na pasta (só se ela tem subpastas)
+            if (onEnter != null && folders > 0) {
+                addView(ui.iconButton(R.drawable.ic_chevron_right, p.onSurfaceVariant, "Open $title", p.surfaceVariant, 40).apply {
+                    setOnClickListener { onEnter() }
+                })
+                addView(ui.hgap(10))
+            } else addView(ui.hgap(8))
             if (state != null) addView(ui.pill(state, Tone(p.surfaceVariant, p.onSurfaceVariant)))
-            else addView(ui.checkbox(checked))
+            else addView(ui.checkbox(checked).apply { (layoutParams as LinearLayout.LayoutParams).rightMargin = ui.dp(8) })
             if (state == null) { isClickable = true; setOnClickListener { onClick() } }
+            alpha = if (state == "Included") 0.55f else 1f
+            gravity = Gravity.CENTER_VERTICAL
         }.also { it.layoutParams = ui.lp().apply { bottomMargin = ui.dp(2) } }
     }
 
-    private fun toggleAll() {
-        val open = subs.filter { it.docId !in saved }
-        val all = open.all { it.checked }
-        open.forEach { it.checked = !all }
-        if (!all) whole = false
+    private fun toggle(docId: String) {
+        if (!selected.remove(docId)) {
+            selected += docId
+            selected.removeAll { inside(it, docId) } // marcar a pasta de cima já inclui as de dentro
+        }
         render()
     }
 
+    private fun toggleAll() {
+        val open = listings[path.last().docId].orEmpty().filter { stateOf(it.docId) == null }
+        if (open.all { it.docId in selected }) open.forEach { selected.remove(it.docId) }
+        else open.forEach { s -> selected += s.docId; selected.removeAll { inside(it, s.docId) } }
+        render()
+    }
+
+    /** O que será adicionado: o que foi marcado, sem o que já está no app e sem pastas dentro de outras marcadas. */
     private fun selection(): List<MusicFolder> {
         val t = tree ?: return emptyList()
-        val rootId = DocumentsContract.getTreeDocumentId(t)
-        if (whole && rootId !in saved) return listOf(MusicFolder(t, rootId))
-        if (whole || rootId in saved) return emptyList()
-        return subs.filter { it.checked && it.docId !in saved }.map { MusicFolder(t, it.docId) }
+        return selected.filter { id -> id !in saved && saved.none { inside(id, it) } && selected.none { inside(id, it) } }
+            .map { MusicFolder(t, it) }
     }
 
     private fun addSelected() {
