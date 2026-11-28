@@ -8,4 +8,4 @@ An Android app that downloads synced lyrics for the music on your phone.
 - Downloads TTML lyrics (word-synced, with voices and background vocals) from [lrc.red](https://lrc.red).
 - Converts every TTML to the standard TTML format, or to the Apple Music format, which works in more players.
 - Uses [LRCLIB](https://lrclib.net) as a fallback: it saves an `.lrc` when lrc.red has no lyrics, replaces censored words (`****`), and prefers word-synced lyrics when their timing matches.
-- Never overwrites an existing `.lrc`, writes each file as `.part` first, and keeps downloading in the background.
+- Keeps existing lyrics unless **Download and replace** is on, writes each file as `.part` first, and keeps downloading in the background.
