@@ -278,7 +278,8 @@ private fun testDecision() {
     val libWordOff = lyrics(LINE_LRC, true, lyricsfile(13000), true)
     fun name(c: Decision.Choice) = c::class.simpleName
     test("regra 1: TTML por palavra é gravado, mesmo com LRCLIB por palavra") {
-        eq(name(Decision.choose(word, null, true, libWord, "T", "converted", "")), "Ttml")
+        val c = Decision.choose(word, null, true, libWord, "T", "")
+        eq(name(c), "Ttml"); eq((c as Decision.Choice.Ttml).how, "", "sem texto extra na mensagem")
     }
     test("regra 5: .lrc por palavra fica se o TTML não tem mais vozes") {
         val oneVoice = TtmlInfo.of(std(RAW_WORD.replace("ttm:agent=\"v2\"", "ttm:agent=\"v1\"").replace("<span ttm:role=\"x-bg\"><span begin=\"21.500\" end=\"22.000\">(yeah)</span></span>", "")))
@@ -289,29 +290,30 @@ private fun testDecision() {
         eq(Decision.keepWordLrc(word, LrcInfo.of(LINE_LRC)), false, ".lrc por linha não entra na regra 5")
     }
     test("regra 2: TTML sem tempo perde para o .lrc sincronizado que já existe") {
-        eq(name(Decision.choose(none, LrcInfo.of(LINE_LRC), false, libLine, "T", "", "")), "Keep")
+        eq(name(Decision.choose(none, LrcInfo.of(LINE_LRC), false, libLine, "T", "")), "Keep")
     }
     test("regra 2: TTML sem tempo perde para o LRCLIB sincronizado") {
-        val c = Decision.choose(none, null, true, libLine, "T", "", "")
+        val c = Decision.choose(none, null, true, libLine, "T", "")
         eq(name(c), "Lrc"); eq((c as Decision.Choice.Lrc).how, "line-synced, the TTML had no timing")
     }
     test("regra 2: sem tempo em nenhum lugar, grava o TTML pelo texto") {
-        eq(name(Decision.choose(none, null, true, null, "T", "", "")), "Ttml")
-        eq(name(Decision.choose(none, null, false, libLine, "T", "", "")), "Ttml", "não pode trocar o .lrc que já existe")
+        val c = Decision.choose(none, null, true, null, "T", "")
+        eq(name(c), "Ttml"); eq((c as Decision.Choice.Ttml).how, ", no timing anywhere")
+        eq(name(Decision.choose(none, null, false, libLine, "T", "")), "Ttml", "não pode trocar o .lrc que já existe")
     }
     test("regra 3: TTML por linha perde para o LRCLIB por palavra com tempos certos") {
-        val c = Decision.choose(line, null, true, libWord, "T", "converted", "")
+        val c = Decision.choose(line, null, true, libWord, "T", "")
         eq(name(c), "Lrc"); eq(LrcInfo.of((c as Decision.Choice.Lrc).text).sync, Sync.WORD)
     }
     test("regra 3: LRCLIB por palavra com tempos de outra versão é recusado") {
-        eq(name(Decision.choose(line, null, true, libWordOff, "T", "converted", "")), "Ttml")
+        eq(name(Decision.choose(line, null, true, libWordOff, "T", "")), "Ttml")
     }
     test("regra 3: sem poder gravar .lrc (já existe um), fica o TTML") {
-        eq(name(Decision.choose(line, null, false, libWord, "T", "converted", "")), "Ttml")
+        eq(name(Decision.choose(line, null, false, libWord, "T", "")), "Ttml")
     }
     test("regra 4: os dois por linha, grava o TTML") {
-        val c = Decision.choose(line, null, true, libLine, "T", "converted to standard TTML", ", 1 of 1 censored words fixed")
-        eq((c as Decision.Choice.Ttml).how, "converted to standard TTML, line-synced, 1 of 1 censored words fixed")
+        val c = Decision.choose(line, null, true, libLine, "T", ", 1 of 1 censored words fixed")
+        eq((c as Decision.Choice.Ttml).how, ", line-synced, 1 of 1 censored words fixed")
     }
     test("o LRCLIB só é consultado quando ajuda") {
         eq(Decision.needsLrclib(word), true, "TTML por palavra com asteriscos")

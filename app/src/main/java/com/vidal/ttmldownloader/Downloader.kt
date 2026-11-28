@@ -213,7 +213,7 @@ class Downloader(private val ctx: Context) {
         }
 
         // Regras 1 a 4 (Decision.kt)
-        when (val ch = Decision.choose(info, oldInfo, t.lrcId == null || force, lib, t.title, std.action.label, note)) {
+        when (val ch = Decision.choose(info, oldInfo, t.lrcId == null || force, lib, t.title, note)) {
             is Decision.Choice.Ttml -> writeTtml(t, ttml, ch.how)
             is Decision.Choice.Lrc -> writeLrc(t, ch.text, ch.how)
             is Decision.Choice.Keep -> { c.keptLrc++; update(t, State.HAS_LRC, ch.why) }
@@ -234,7 +234,8 @@ class Downloader(private val ctx: Context) {
         t.ttmlId = writeSafely(t, t.base + ".ttml", out.toByteArray(Charsets.UTF_8), t.ttmlId)
         if (force) t.lrcId = deleteOld(t, t.lrcId) // a letra nova substitui o .lrc antigo
         c.ttml++
-        update(t, State.TTML, "Downloaded from lrc.red, " + (if (apple) "saved in Apple Music format, " else "") + how)
+        // Mostra só o formato final do arquivo, sem a conversão intermediária para o padrão
+        update(t, State.TTML, "Downloaded from lrc.red, saved in " + (if (apple) "Apple Music format" else "standard TTML format") + how)
     }
 
     private fun writeLrc(t: Track, lrc: String, how: String) {

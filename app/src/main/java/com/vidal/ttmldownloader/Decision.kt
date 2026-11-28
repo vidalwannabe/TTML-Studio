@@ -13,7 +13,7 @@ package com.vidal.ttmldownloader
 object Decision {
 
     sealed class Choice {
-        /** Gravar o TTML. [how] vai na mensagem da música. */
+        /** Gravar o TTML. [how] completa a mensagem da música (por exemplo ", line-synced"), ou fica vazio. */
         class Ttml(val how: String) : Choice()
         /** Gravar este .lrc do LRCLIB. */
         class Lrc(val text: String, val how: String) : Choice()
@@ -31,25 +31,25 @@ object Decision {
     /**
      * Regras 1 a 4. [old] é o .lrc que a música já tem (null se não tem ou no "Download and replace").
      * [canWriteLrc]: pode gravar um .lrc (não existe nenhum, ou o "Download and replace" está ligado).
-     * [label] e [note] completam a mensagem (o que a conversão fez, quantos asteriscos foram trocados).
+     * [note] completa a mensagem (quantos asteriscos foram trocados), ou fica vazio.
      */
-    fun choose(info: TtmlInfo, old: LrcInfo?, canWriteLrc: Boolean, lib: Lrclib.Lyrics?, title: String?, label: String, note: String): Choice =
+    fun choose(info: TtmlInfo, old: LrcInfo?, canWriteLrc: Boolean, lib: Lrclib.Lyrics?, title: String?, note: String): Choice =
         when (info.sync) {
-            Sync.WORD -> Choice.Ttml(label + note)
+            Sync.WORD -> Choice.Ttml(note)
             Sync.NONE -> when {
                 old != null && old.sync != Sync.NONE -> Choice.Keep("The TTML has no timing; kept the synced LRC")
                 lib != null && lib.synced && canWriteLrc -> {
                     val (lrc, word) = bestLrc(lib, WordLrc.lrcLineStarts(lib.text), title)
                     Choice.Lrc(lrc, if (word) "word-synced, the TTML had no timing" else "line-synced, the TTML had no timing")
                 }
-                else -> Choice.Ttml("no timing anywhere, saved the text$note")
+                else -> Choice.Ttml(", no timing anywhere$note")
             }
             Sync.LINE -> {
                 val words = lib?.takeIf { it.hasWordSync && canWriteLrc }?.lyricsfile?.let { WordLrc.parse(it) }
                 if (words != null && WordLrc.agrees(words, info.lineStarts)) {
                     Choice.Lrc(WordLrc.toLrc(words, title, null), "word-synced, better than the line-synced TTML")
                 } else {
-                    Choice.Ttml("$label, line-synced$note")
+                    Choice.Ttml(", line-synced$note")
                 }
             }
         }
