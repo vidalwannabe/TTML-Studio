@@ -1,5 +1,7 @@
 # TTML Downloader
 
+> **100% made with Claude Opus 5.5.** Every line of code, the design and the icons in this app were written by [Claude](https://claude.com/claude-code) (Opus 5.5, by Anthropic).
+
 An Android app that downloads synced lyrics for the music on your phone.
 
 - Finds `.flac` and `.mp3` files in the folders you choose and reads each song's ISRC.
