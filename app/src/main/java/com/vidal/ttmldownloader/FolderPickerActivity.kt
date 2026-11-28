@@ -42,8 +42,11 @@ class FolderPickerActivity : Activity() {
     private val selected = linkedSetOf<String>()
     private var saved: Set<String> = emptySet()
     private var loading = false
+    /** Subpasta que está sendo lida para abrir (a tela só troca quando a leitura termina). */
+    private var opening: String? = null
 
     private lateinit var crumbs: LinearLayout
+    private lateinit var upButton: android.widget.ImageView
     private lateinit var crumbsScroll: HorizontalScrollView
     private lateinit var countText: TextView
     private lateinit var selectAll: TextView
@@ -65,9 +68,14 @@ class FolderPickerActivity : Activity() {
             isHorizontalScrollBarEnabled = false
             addView(crumbs)
         }
+        // Botão de subir fora da área que rola, sempre com a mesma largura (na pasta mãe, vira só o ícone de pasta)
+        upButton = ui.iconButton(R.drawable.ic_back, p.onSurface, "Up one folder", 0x00000000, 40).apply {
+            setOnClickListener { if (path.size > 1) go(path.size - 2) }
+        }
         val pathCard = ui.horizontal().apply {
             background = ui.rounded(p.surface, 18)
             setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
+            addView(upButton)
             addView(crumbsScroll, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(ui.textButton("Change").apply { setOnClickListener { pickParent() } })
         }
@@ -154,10 +162,26 @@ class FolderPickerActivity : Activity() {
         load()
     }
 
-    /** Entra numa subpasta da pasta aberta. */
+    /**
+     * Entra numa subpasta. Se ela ainda não foi lida, lê primeiro e só depois troca a tela, para
+     * não mostrar uma lista vazia por um instante (era o que fazia a tela piscar).
+     */
     private fun enter(s: Sub) {
-        path += Level(s.docId, s.name)
-        load()
+        if (opening != null) return
+        if (listings.containsKey(s.docId)) { path += Level(s.docId, s.name); load(); return }
+        val t = tree ?: return
+        opening = s.docId
+        render()
+        Thread {
+            val found = readLevel(t, s.docId)
+            runOnUiThread {
+                opening = null
+                if (tree != t) return@runOnUiThread
+                listings[s.docId] = found
+                path += Level(s.docId, s.name)
+                load()
+            }
+        }.start()
     }
 
     /** Mostra a pasta aberta; lê as subpastas dela (e conta o que há em cada uma) se ainda não leu. */
@@ -170,15 +194,7 @@ class FolderPickerActivity : Activity() {
         loading = true
         render()
         Thread {
-            val found = children(t, dir).filter { it.third }.map { (id, name, _) ->
-                val inside = children(t, id)
-                Sub(
-                    id, name,
-                    folders = inside.count { it.third },
-                    songs = inside.count { !it.third && isAudio(it.second) },
-                    files = inside.count { !it.third },
-                )
-            }.sortedBy { it.name.lowercase() }
+            val found = readLevel(t, dir)
             runOnUiThread {
                 if (tree != t) return@runOnUiThread
                 listings[dir] = found
@@ -187,6 +203,17 @@ class FolderPickerActivity : Activity() {
             }
         }.start()
     }
+
+    /** Subpastas de uma pasta, com o que há dentro de cada uma. */
+    private fun readLevel(t: Uri, dir: String): List<Sub> = children(t, dir).filter { it.third }.map { (id, name, _) ->
+        val inside = children(t, id)
+        Sub(
+            id, name,
+            folders = inside.count { it.third },
+            songs = inside.count { !it.third && isAudio(it.second) },
+            files = inside.count { !it.third },
+        )
+    }.sortedBy { it.name.lowercase() }
 
     private fun isAudio(name: String) = name.endsWith(".flac", true) || name.endsWith(".mp3", true)
 
@@ -240,7 +267,7 @@ class FolderPickerActivity : Activity() {
         listBox.removeAllViews()
         val here = path.lastOrNull() ?: return
         val subs = listings[here.docId]
-        spinner.visibility = if (loading) View.VISIBLE else View.GONE
+        spinner.visibility = if (loading || opening != null) View.VISIBLE else View.INVISIBLE
 
         // Primeira linha: a pasta aberta inteira (com tudo o que tem dentro)
         val hereState = stateOf(here.docId)
@@ -260,7 +287,7 @@ class FolderPickerActivity : Activity() {
             else -> info(subs.size, 0, 0).removeSuffix(" inside")
         }
         val open = subs.orEmpty().filter { stateOf(it.docId) == null }
-        selectAll.visibility = if (open.isEmpty()) View.GONE else View.VISIBLE
+        selectAll.visibility = if (open.isEmpty()) View.INVISIBLE else View.VISIBLE
         selectAll.text = if (open.all { it.docId in selected }) "Clear all" else "Select all"
 
         val n = selection().size
@@ -273,25 +300,24 @@ class FolderPickerActivity : Activity() {
     /** Caminho no topo: seta para subir e o nome de cada nível (o último em destaque). */
     private fun renderCrumbs() {
         crumbs.removeAllViews()
-        if (path.size > 1) {
-            crumbs.addView(ui.iconButton(R.drawable.ic_back, p.onSurface, "Up one folder", 0x00000000, 40).apply {
-                setOnClickListener { go(path.size - 2) }
-            })
-        } else {
-            crumbs.addView(ui.icon(R.drawable.ic_folder, p.onSurfaceVariant, 20).apply {
-                (layoutParams as LinearLayout.LayoutParams).setMargins(ui.dp(10), 0, ui.dp(4), 0)
-            })
-        }
+        val up = path.size > 1
+        upButton.setImageDrawable(getDrawable(if (up) R.drawable.ic_back else R.drawable.ic_folder)!!.mutate().apply {
+            setTint(if (up) p.onSurface else p.onSurfaceVariant)
+        })
+        upButton.isClickable = up
+        upButton.contentDescription = if (up) "Up one folder" else null
         for ((i, level) in path.withIndex()) {
             if (i > 0) crumbs.addView(ui.icon(R.drawable.ic_chevron_right, p.onSurfaceVariant, 18))
             val last = i == path.size - 1
             crumbs.addView(ui.text(level.name, 15f, if (last) p.onSurface else p.onSurfaceVariant, if (last) ui.medium else null).apply {
                 maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                if (!last) maxWidth = ui.dp(140) // nomes de cima encurtados, para o da pasta aberta caber
                 setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
                 if (!last) { isClickable = true; background = ui.touchable(0x00000000, 50); setOnClickListener { go(i) } }
             })
         }
-        crumbsScroll.post { crumbsScroll.fullScroll(View.FOCUS_RIGHT) }
+        // Rola até o fim só se o caminho não couber (sem pular quando cabe)
+        crumbsScroll.post { crumbsScroll.scrollTo(maxOf(0, crumbs.width - crumbsScroll.width), 0) }
     }
 
     private fun row(title: String, subtitle: String, checked: Boolean, state: String?, folders: Int, onEnter: (() -> Unit)?, onClick: () -> Unit): View {
@@ -309,6 +335,7 @@ class FolderPickerActivity : Activity() {
             if (onEnter != null && folders > 0) {
                 addView(ui.iconButton(R.drawable.ic_chevron_right, p.onSurfaceVariant, "Open $title", p.surfaceVariant, 40).apply {
                     setOnClickListener { onEnter() }
+                    if (opening != null) alpha = 0.4f // outra pasta está sendo aberta
                 })
                 addView(ui.hgap(10))
             } else addView(ui.hgap(8))
