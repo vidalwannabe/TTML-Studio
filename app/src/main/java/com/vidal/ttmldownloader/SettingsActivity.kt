@@ -60,7 +60,13 @@ class SettingsActivity : Activity() {
             addView(View(context).apply { setBackgroundColor(p.outline) }, ui.lp(h = 1).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
             addView(ui.switchRow(
                 "Save lyrics in Apple Music format",
-                "Some music players don't support standard TTML. Turn this on if your synced lyrics show up at the wrong time.",
+                // "Symfonium" em negrito
+                android.text.SpannableStringBuilder("Some music players don't support standard TTML, like ").apply {
+                    val start = length
+                    append("Symfonium")
+                    setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    append(". Turn this on if your synced lyrics show up at the wrong time.")
+                },
                 prefs.getBoolean("apple", false),
             ) {
                 prefs.edit().putBoolean("apple", it).apply()

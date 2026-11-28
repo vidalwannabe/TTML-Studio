@@ -166,7 +166,7 @@ class Ui(val ctx: Context, val p: Palette) {
     }
 
     /** Linha com título, explicação e uma chave liga/desliga. Toque em qualquer lugar da linha. */
-    fun switchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
+    fun switchRow(title: String, subtitle: CharSequence, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
         val sw = Switch(ctx).apply {
             isChecked = checked
             // Chave desenhada aqui, no estilo Material 3: trilho cheio quando ligada,
