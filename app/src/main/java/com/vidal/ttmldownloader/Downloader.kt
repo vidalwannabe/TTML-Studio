@@ -126,21 +126,56 @@ class Downloader(private val ctx: Context) {
         }
     }
 
-    private fun process(t: Track) {
-        if (!hasContact) { fallback(t, "LRCLIB only (no contact for lrc.red)"); return }
-        val isrc = t.isrc ?: Tags.isrc(t.name, resolver.openInputStream(doc(t, t.docId))!!)
-        t.isrc = isrc
-        if (isrc == null) {
-            fallback(t, "No ISRC in tags")
-            return
-        }
-        update(t, State.WORKING, "Downloading from lrc.red…")
+    /** No máximo 1 pedido por segundo ao lrc.red (TTML e busca). */
+    private fun paceLrcRed() {
         val wait = 1050 - (System.currentTimeMillis() - last)
         if (wait > 0) Thread.sleep(wait)
         last = System.currentTimeMillis()
-        val body = fromLrcRed(t, isrc) ?: return
+    }
+
+    private val lrcRedSearch = LrcRedSearch(ua) { paceLrcRed() }
+
+    /**
+     * ISRC que o lrc.red usa para esta música, achado pela busca por título e artista
+     * (com a duração conferida). Null se não achar ou se faltar título, artista ou duração.
+     */
+    private fun searchLrcRed(t: Track): String? {
+        val m = meta(t)
+        if (m.title.isNullOrBlank() || m.artist.isNullOrBlank()) return null
+        update(t, State.WORKING, "Searching lrc.red by title…")
+        return lrcRedSearch.find(m.title, m.artist, m.durationSec)
+    }
+
+    private fun process(t: Track) {
+        if (!hasContact) { fallback(t, "LRCLIB only (no contact for lrc.red)"); return }
+        val tagIsrc = t.isrc ?: Tags.isrc(t.name, resolver.openInputStream(doc(t, t.docId))!!)
+        t.isrc = tagIsrc
+        var via = ""
+        var body: ByteArray
+        if (tagIsrc == null) {
+            // Sem ISRC nas tags: tenta achar a música no lrc.red pelo título e pelo artista
+            val found = searchLrcRed(t) ?: run { fallback(t, "No ISRC in tags"); return }
+            update(t, State.WORKING, "Downloading from lrc.red…")
+            paceLrcRed()
+            body = fromLrcRed(t, found) ?: return
+            via = ", found by title (no ISRC in tags)"
+        } else {
+            update(t, State.WORKING, "Downloading from lrc.red…")
+            paceLrcRed()
+            body = fromLrcRed(t, tagIsrc) ?: return
+            if (body.isEmpty()) {
+                // O ISRC das tags não está no lrc.red: a música pode estar lá com outro ISRC
+                val found = searchLrcRed(t)
+                if (found != null && found != tagIsrc) {
+                    update(t, State.WORKING, "Downloading from lrc.red…")
+                    paceLrcRed()
+                    body = fromLrcRed(t, found) ?: return
+                    via = ", found by title (lrc.red uses another ISRC)"
+                }
+            }
+        }
         if (body.isEmpty()) { fallback(t, "Not on lrc.red"); return }
-        decide(t, body)
+        decide(t, body, via)
     }
 
     /**
@@ -185,7 +220,7 @@ class Downloader(private val ctx: Context) {
      * Com asteriscos no TTML, troca as palavras censuradas pelas do LRCLIB, quando batem.
      * O .lrc que já existe nunca é apagado nem trocado, a não ser no Force download.
      */
-    private fun decide(t: Track, body: ByteArray) {
+    private fun decide(t: Track, body: ByteArray, via: String = "") {
         // Formato padrão TTML (não converte de novo o que já está no padrão)
         val std = try {
             TtmlStandard.standardize(body)
@@ -206,10 +241,10 @@ class Downloader(private val ctx: Context) {
 
         val lib = if (lrclib != null && Decision.needsLrclib(info)) lookup(t) else null
 
-        var note = ""
+        var note = via
         if (info.censored > 0 && lib != null) {
             val r = Uncensor.apply(ttml, lib.plain ?: lib.text)
-            if (r.replaced > 0) { ttml = r.text; c.uncensored += r.replaced; note = ", ${r.replaced} of ${r.censored} censored words fixed" }
+            if (r.replaced > 0) { ttml = r.text; c.uncensored += r.replaced; note += ", ${r.replaced} of ${r.censored} censored words fixed" }
         }
 
         // Regras 1 a 4 (Decision.kt)

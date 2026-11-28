@@ -1,7 +1,8 @@
 #!/bin/bash
 # Testa no computador as partes do app que não dependem do Android, com o próprio código do app.
 # Uso: tools/pc-tests/run.sh [--online] [--corpus]
-#   --online  também faz pedidos reais ao LRCLIB (alguns segundos, 1 pedido por vez)
+#   --online  também faz pedidos reais ao LRCLIB e à busca do lrc.red (esta só com a variável
+#             LRCRED_CONTACT, o e-mail que o lrc.red exige no User-Agent)
 #   --corpus  também roda nos arquivos reais da biblioteca, se as pastas existirem (veja Tests.kt)
 set -e
 cd "$(dirname "$0")"
@@ -17,7 +18,7 @@ COMPILER=$(find "$C/org.jetbrains.kotlin/kotlin-compiler-embeddable/1.9.24" "$C/
 [ -n "$STD" ] && [ -n "$GSON" ] || { echo "Faltam jars no cache do Gradle: compile o app uma vez com ./gradlew assembleDebug"; exit 1; }
 OUT="${TMPDIR:-/tmp}/ttml-pc-tests"; rm -rf "$OUT"; mkdir -p "$OUT"
 # Só os arquivos do app que não usam o Android
-FILES="$APP/TtmlStandard.kt $APP/LyricsInfo.kt $APP/Uncensor.kt $APP/WordLrc.kt $APP/Tags.kt $APP/Lrclib.kt $APP/Decision.kt"
+FILES="$APP/TtmlStandard.kt $APP/LyricsInfo.kt $APP/Uncensor.kt $APP/WordLrc.kt $APP/Tags.kt $APP/Lrclib.kt $APP/LrcRedSearch.kt $APP/Decision.kt"
 "$T/jdk/bin/java" -cp "$COMPILER$STD" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -cp "$STD:$GSON" -d "$OUT" \
   $FILES shim/org/json/Json.kt src/*.kt 2>&1 | grep -v '^warning' || true
 "$T/jdk/bin/java" -cp "$OUT:$STD:$GSON" TestsKt "$@"

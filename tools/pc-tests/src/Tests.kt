@@ -338,6 +338,41 @@ private fun testLrclibOffline() {
     }
 }
 
+private fun testLrcRedSearchOffline() {
+    section("Busca no lrc.red por título, sem internet (escolha do resultado)")
+    val body = """{"hits":[
+      {"isrc":"GBAYE9200070","title":"Creep","artist":"Radiohead","album":"Pablo Honey","duration":238.64},
+      {"isrc":"GBAYE0800001","title":"Creep (Acoustic)","artist":"Radiohead","duration":259.0},
+      {"isrc":"USXXX0000001","title":"Creep","artist":"TLC","duration":268.0},
+      {"isrc":"GBAYE9999999","title":"Creep","artist":"Radiohead","duration":300.0}],"next":"p24"}"""
+    val hits = LrcRedSearch.parse(body)
+    test("lê os resultados da busca") { eq(hits.size, 4); eq(hits[0].isrc, "GBAYE9200070"); eq(hits[0].duration, 238.64) }
+    test("aceita mesmo título, mesmo artista e duração até 2 s") {
+        eq(LrcRedSearch.pick(hits, "Creep", "Radiohead", 237.9)?.isrc, "GBAYE9200070")
+    }
+    test("recusa outra versão, outro artista ou duração muito diferente") {
+        eq(LrcRedSearch.pick(hits, "Creep", "Radiohead", 250.0), null, "duração 11 s fora")
+        eq(LrcRedSearch.pick(hits, "Creep", "Kanye West", 238.6), null, "outro artista")
+    }
+    test("ignora (feat. ...) e diferenças de maiúsculas, acentos e pontuação") {
+        val h = LrcRedSearch.parse("""{"hits":[{"isrc":"USUM70000001","title":"São Paulo","artist":"The Weeknd, Anitta","duration":301.0}]}""")
+        eq(LrcRedSearch.pick(h, "Sao Paulo (feat. Anitta)", "The Weeknd", 300.2)?.isrc, "USUM70000001")
+    }
+    test("resposta sem resultados") { eq(LrcRedSearch.parse("""{"hits":[]}""").size, 0) }
+}
+
+private fun testLrcRedSearchOnline() {
+    val contact = System.getenv("LRCRED_CONTACT")
+    if (contact.isNullOrBlank()) { println("\n(sem LRCRED_CONTACT: pulei a busca real no lrc.red)"); return }
+    section("Busca no lrc.red por título, com internet")
+    var last = 0L
+    val s = LrcRedSearch("TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader; $contact)") {
+        val w = 1050 - (System.currentTimeMillis() - last); if (w > 0) Thread.sleep(w); last = System.currentTimeMillis()
+    }
+    test("Creep (Radiohead), 238,6 s: acha o ISRC GBAYE9200070") { eq(s.find("Creep", "Radiohead", 238.6), "GBAYE9200070") }
+    test("a mesma música com duração errada não é aceita") { eq(s.find("Creep", "Radiohead", 300.0), null) }
+}
+
 private fun testLrclibOnline() {
     section("Busca no LRCLIB, com internet (pedidos reais)")
     val lib = Lrclib(Downloader_UA)
@@ -407,8 +442,8 @@ private fun testCorpus() {
 
 fun main(args: Array<String>) {
     println("Testes do TTML Downloader no computador (código do app, sem o Android)")
-    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline()
-    if ("--online" in args) testLrclibOnline() else println("\n(sem --online: pulei os pedidos reais ao LRCLIB)")
+    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline()
+    if ("--online" in args) { testLrclibOnline(); testLrcRedSearchOnline() } else println("\n(sem --online: pulei os pedidos reais ao LRCLIB e ao lrc.red)")
     if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
     println("\nResultado: $pass ok, $fail com falha")
     failures.forEach { println("  - $it") }

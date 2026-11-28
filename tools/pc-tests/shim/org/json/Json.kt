@@ -19,6 +19,7 @@ class JSONObject(private val o: JsonObject) {
     fun optDouble(k: String, def: Double) = el(k)?.let { runCatching { it.asDouble }.getOrNull() } ?: def
     fun optString(k: String) = el(k)?.let { if (it.isJsonPrimitive) it.asString else it.toString() } ?: ""
     fun optJSONObject(k: String) = el(k)?.takeIf { it.isJsonObject }?.let { JSONObject(it.asJsonObject) }
+    fun optJSONArray(k: String) = el(k)?.takeIf { it.isJsonArray }?.let { JSONArray(it.asJsonArray) }
 }
 
 class JSONArray(private val a: JsonArray) {
