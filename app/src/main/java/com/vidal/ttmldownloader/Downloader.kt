@@ -59,7 +59,7 @@ class Downloader(private val ctx: Context) {
     private val ua = if (hasContact) "TtmlDownloader/1.0 (+${prefs.getString("link", "")}; ${prefs.getString("email", "")})"
         else "TtmlDownloader/1.0"
     /**
-     * Force download: baixa de novo e substitui as letras que a música já tem. As decisões ignoram
+     * "Download and replace" (Force download): baixa de novo e substitui as letras que a música já tem. As decisões ignoram
      * o .lrc antigo, e a letra nova toma o lugar das antigas (.ttml e .lrc) depois de gravada.
      */
     private val force = prefs.getBoolean("force", false)

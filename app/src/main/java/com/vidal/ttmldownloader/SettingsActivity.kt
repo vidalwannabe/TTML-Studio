@@ -64,8 +64,8 @@ class SettingsActivity : Activity() {
             })
             addView(View(context).apply { setBackgroundColor(p.outline) }, ui.lp(h = 1).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
             addView(ui.switchRow(
-                "Force download",
-                "Download again and replace the lyrics a song already has, even when they look better. Ignores “Skip songs that already have TTML”.",
+                "Download and replace",
+                "Replace existing lyrics instead of skipping them.",
                 prefs.getBoolean("force", false),
             ) {
                 prefs.edit().putBoolean("force", it).apply()
