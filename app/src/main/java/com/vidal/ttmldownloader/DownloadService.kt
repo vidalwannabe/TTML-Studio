@@ -1,0 +1,137 @@
+package com.vidal.ttmldownloader
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import java.text.NumberFormat
+import java.util.Locale
+
+/**
+ * Serviço que roda o download. Por ser um serviço em primeiro plano (com notificação), o Android
+ * não corta a internet do app quando você sai dele ou apaga a tela.
+ */
+class DownloadService : Service() {
+
+    private val nf = NumberFormat.getIntegerInstance(Locale.US)
+    private lateinit var nm: NotificationManager
+    private var wake: PowerManager.WakeLock? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Progress while lyrics are downloading"
+            setShowBadge(false)
+        })
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_DONE, "Finished downloads", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "Summary when a download finishes"
+        })
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            Job.stop = true
+            Job.main.post { Job.listener?.onProgress() }
+            notifyProgress()
+            return START_NOT_STICKY
+        }
+        if (active) return START_NOT_STICKY
+        active = true
+
+        Job.running = true; Job.stop = false; Job.finished = false
+        Job.done = 0; Job.total = Job.tracks.size; Job.counts = Counts(); Job.current = null
+        for (t in Job.tracks) { t.status = ""; t.state = State.PENDING }
+        Job.onNotify = { notifyProgress() }
+
+        if (Build.VERSION.SDK_INT >= 29) startForeground(ID, progressNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        else startForeground(ID, progressNotification())
+        // Mantém o processador acordado com a tela apagada (no máximo 6 horas).
+        wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TtmlDownloader:download").apply {
+            setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L)
+        }
+
+        Thread {
+            try {
+                Downloader(this).run()
+            } finally {
+                Job.main.post { finish() }
+            }
+        }.start()
+        return START_NOT_STICKY
+    }
+
+    private fun finish() {
+        active = false
+        Job.running = false
+        Job.finished = true
+        Job.onNotify = null
+        Job.listener?.onProgress()
+        Job.listener?.onTrackChanged()
+        try { wake?.release() } catch (_: Exception) { }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        nm.notify(ID_DONE, doneNotification())
+        stopSelf()
+    }
+
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+        this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun progressNotification(): Notification {
+        val stopIntent = PendingIntent.getService(
+            this, 1, Intent(this, DownloadService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val title = if (Job.stop) "Stopping after this song…" else "Downloading lyrics"
+        val text = "${nf.format(Job.done)} of ${nf.format(Job.total)}" + (Job.current?.let { "  ·  ${it.title}" } ?: "")
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_download)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setProgress(maxOf(Job.total, 1), Job.done, false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp())
+            .apply { if (!Job.stop) addAction(Notification.Action.Builder(null, "Stop", stopIntent).build()) }
+            .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
+            .build()
+    }
+
+    private fun notifyProgress() {
+        if (Job.running) nm.notify(ID, progressNotification())
+    }
+
+    private fun doneNotification(): Notification {
+        val c = Job.counts
+        val parts = mutableListOf("${nf.format(c.ttml)} TTML", "${nf.format(c.lrcSynced + c.lrcPlain)} LRC")
+        if (c.none > 0) parts += "${nf.format(c.none)} missing"
+        if (c.errors > 0) parts += "${nf.format(c.errors)} errors"
+        return Notification.Builder(this, CHANNEL_DONE)
+            .setSmallIcon(if (c.errors > 0) R.drawable.ic_error else R.drawable.ic_check)
+            .setContentTitle(if (Job.stop) "Download stopped" else "Lyrics downloaded")
+            .setContentText(parts.joinToString("  ·  "))
+            .setAutoCancel(true)
+            .setContentIntent(openApp())
+            .build()
+    }
+
+    companion object {
+        /** O serviço já está baixando (a tela marca Job.running antes de o serviço começar). */
+        @Volatile private var active = false
+        const val ACTION_STOP = "com.vidal.ttmldownloader.STOP"
+        private const val CHANNEL = "downloads"
+        private const val CHANNEL_DONE = "done"
+        private const val ID = 1
+        private const val ID_DONE = 2
+    }
+}

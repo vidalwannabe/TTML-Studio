@@ -1,0 +1,15 @@
+# Gradle e compilação
+.gradle/
+build/
+app/build/
+*.apk
+*.aab
+
+# Caminho do Android SDK nesta máquina
+local.properties
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.DS_Store
