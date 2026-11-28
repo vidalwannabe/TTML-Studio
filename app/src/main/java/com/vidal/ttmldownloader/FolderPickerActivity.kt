@@ -30,7 +30,46 @@ class FolderPickerActivity : Activity() {
     private lateinit var ui: Ui
     private val p get() = ui.p
 
-    private class Sub(val docId: String, val name: String, val folders: Int, val songs: Int, val files: Int)
+    /** Uma subpasta: id, nome, data de modificação e o que há dentro dela. */
+    private data class Sub(val docId: String, val name: String, val mtime: Long, val folders: Int, val songs: Int, val files: Int)
+    private class Child(val id: String, val name: String, val isDir: Boolean, val mtime: Long)
+
+    /**
+     * O que a tela já leu, guardado em `folder_cache.json` (sobrevive ao fechar a tela e o app).
+     * Ao abrir uma pasta, a tela mostra o guardado na hora e, em segundo plano, lê só a pasta aberta
+     * (uma leitura); as subpastas com a mesma data de modificação não são lidas de novo.
+     */
+    private class DiskCache(private val file: java.io.File) {
+        private val map: MutableMap<String, List<Sub>> = load()
+
+        fun get(key: String): List<Sub>? = map[key]
+        fun put(key: String, subs: List<Sub>) { map[key] = subs }
+
+        private fun load(): MutableMap<String, List<Sub>> = try {
+            val o = org.json.JSONObject(file.readText())
+            val out = mutableMapOf<String, List<Sub>>()
+            for (k in o.keys()) {
+                val arr = o.getJSONArray(k)
+                out[k] = (0 until arr.length()).map {
+                    val e = arr.getJSONArray(it)
+                    Sub(e.getString(0), e.getString(1), e.getLong(2), e.getInt(3), e.getInt(4), e.getInt(5))
+                }
+            }
+            out
+        } catch (_: Exception) { mutableMapOf() }
+
+        fun save() {
+            val o = org.json.JSONObject()
+            for ((k, subs) in map) {
+                val arr = org.json.JSONArray()
+                for (s in subs) arr.put(org.json.JSONArray().put(s.docId).put(s.name).put(s.mtime).put(s.folders).put(s.songs).put(s.files))
+                o.put(k, arr)
+            }
+            val tmp = java.io.File(file.path + ".part")
+            tmp.writeText(o.toString())
+            tmp.renameTo(file)
+        }
+    }
     private class Level(val docId: String, val name: String)
 
     private var tree: Uri? = null
@@ -42,6 +81,9 @@ class FolderPickerActivity : Activity() {
     private val selected = linkedSetOf<String>()
     private var saved: Set<String> = emptySet()
     private var loading = false
+    private val disk by lazy { DiskCache(java.io.File(filesDir, "folder_cache.json")) }
+    /** Pastas já conferidas nesta visita (não precisam ser lidas de novo até fechar a tela). */
+    private val fresh = mutableSetOf<String>()
     /** Subpasta que está sendo lida para abrir (a tela só troca quando a leitura termina). */
     private var opening: String? = null
 
@@ -150,7 +192,7 @@ class FolderPickerActivity : Activity() {
 
     private fun openTree(t: Uri) {
         tree = t
-        listings.clear(); selected.clear(); path.clear()
+        listings.clear(); fresh.clear(); selected.clear(); path.clear()
         val rootId = DocumentsContract.getTreeDocumentId(t)
         path += Level(rootId, MusicFolder(t, rootId).name)
         load()
@@ -168,69 +210,95 @@ class FolderPickerActivity : Activity() {
      */
     private fun enter(s: Sub) {
         if (opening != null) return
-        if (listings.containsKey(s.docId)) { path += Level(s.docId, s.name); load(); return }
         val t = tree ?: return
+        // Já lida (nesta visita ou numa anterior): abre na hora e confere em segundo plano
+        if (listings.containsKey(s.docId) || disk.get(key(t, s.docId)) != null) { path += Level(s.docId, s.name); load(); return }
         opening = s.docId
         render()
         Thread {
-            val found = readLevel(t, s.docId)
+            val found = readLevel(t, s.docId, null)
             runOnUiThread {
                 opening = null
                 if (tree != t) return@runOnUiThread
-                listings[s.docId] = found
+                remember(t, s.docId, found)
                 path += Level(s.docId, s.name)
                 load()
             }
         }.start()
     }
 
-    /** Mostra a pasta aberta; lê as subpastas dela (e conta o que há em cada uma) se ainda não leu. */
+    private fun key(t: Uri, dir: String) = "$t|$dir"
+
+    private fun remember(t: Uri, dir: String, subs: List<Sub>) {
+        listings[dir] = subs
+        fresh += dir
+        disk.put(key(t, dir), subs)
+        disk.save()
+    }
+
+    /**
+     * Mostra a pasta aberta. Se já foi lida antes (mesmo em outra visita), mostra o guardado na hora
+     * e confere em segundo plano; só relê as subpastas cuja data de modificação mudou.
+     */
     private fun load() {
         val t = tree ?: return
         val dir = path.last().docId
+        if (!listings.containsKey(dir)) disk.get(key(t, dir))?.let { listings[dir] = it }
         render()
         scroll.scrollTo(0, 0)
-        if (listings.containsKey(dir)) return
+        if (dir in fresh) return
+        val before = listings[dir]
         loading = true
         render()
         Thread {
-            val found = readLevel(t, dir)
+            val found = readLevel(t, dir, before)
             runOnUiThread {
                 if (tree != t) return@runOnUiThread
-                listings[dir] = found
+                remember(t, dir, found)
                 if (path.last().docId == dir) loading = false
                 render()
             }
         }.start()
     }
 
-    /** Subpastas de uma pasta, com o que há dentro de cada uma. */
-    private fun readLevel(t: Uri, dir: String): List<Sub> = children(t, dir).filter { it.third }.map { (id, name, _) ->
-        val inside = children(t, id)
-        Sub(
-            id, name,
-            folders = inside.count { it.third },
-            songs = inside.count { !it.third && isAudio(it.second) },
-            files = inside.count { !it.third },
-        )
-    }.sortedBy { it.name.lowercase() }
+    /**
+     * Subpastas de uma pasta, com o que há dentro de cada uma. Uma subpasta que já estava em
+     * [previous] com a mesma data de modificação não é lida de novo (nada entrou nem saiu dela).
+     */
+    private fun readLevel(t: Uri, dir: String, previous: List<Sub>?): List<Sub> {
+        val prev = previous?.associateBy { it.docId }.orEmpty()
+        return children(t, dir).filter { it.isDir }.map { c ->
+            val old = prev[c.id]
+            if (old != null && c.mtime > 0 && old.mtime == c.mtime) old.copy(name = c.name)
+            else {
+                val inside = children(t, c.id)
+                Sub(
+                    c.id, c.name, c.mtime,
+                    folders = inside.count { it.isDir },
+                    songs = inside.count { !it.isDir && isAudio(it.name) },
+                    files = inside.count { !it.isDir },
+                )
+            }
+        }.sortedBy { it.name.lowercase() }
+    }
 
     private fun isAudio(name: String) = name.endsWith(".flac", true) || name.endsWith(".mp3", true)
 
-    /** Filhos de uma pasta: (id, nome, é pasta). */
-    private fun children(t: Uri, id: String): List<Triple<String, String, Boolean>> {
-        val out = mutableListOf<Triple<String, String, Boolean>>()
+    /** Filhos de uma pasta: id, nome, se é pasta e data de modificação. */
+    private fun children(t: Uri, id: String): List<Child> {
+        val out = mutableListOf<Child>()
         val cols = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
         )
         try {
             contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(t, id), cols, null, null, null)?.use { c ->
                 while (c.moveToNext()) {
                     val name = c.getString(1) ?: continue
                     if (name.startsWith(".")) continue
-                    out.add(Triple(c.getString(0), name, c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR))
+                    out.add(Child(c.getString(0), name, c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR, if (c.isNull(3)) 0 else c.getLong(3)))
                 }
             }
         } catch (_: Exception) { }
