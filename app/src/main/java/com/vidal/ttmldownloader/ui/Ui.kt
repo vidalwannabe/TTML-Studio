@@ -426,11 +426,15 @@ class Ui(val ctx: Context, val p: Palette) {
                     if (check) ctx.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(p.primary) } else null,
                 ).toTypedArray<Drawable>(),
             ).apply {
-                setLayerInset(0, dp((26 - size) / 2.0), dp((32 - size) / 2.0), dp((26 - size) / 2.0), dp((32 - size) / 2.0))
-                // O visto tem tamanho fixo (14 dp) dentro dos mesmos 26 x 32 dp: antes, o ícone de
-                // 24 dp mais as margens deixava a bolinha ligada com 34 x 40 dp, e a chave medida
-                // ligada saía maior que a medida desligada
-                if (check) { setLayerSize(1, dp(14), dp(14)); setLayerInset(1, dp(6), dp(9), dp(6), dp(9)) }
+                // A bolinha fica com a mesma folga em cima, embaixo e do lado da borda do trilho
+                // (M3: 4 dp ligada, com 24 dp; 8 dp desligada, com 16 dp). A área dela tem 26 dp de
+                // largura e fica encostada na borda do trilho: ligada (à direita), a bolinha anda
+                // 3 dp para dentro (margem esquerda negativa); desligada (à esquerda), 8 dp da borda.
+                // Antes, centrada na área, ficava a 1 dp da borda e 4 dp de cima e de baixo
+                val v = dp((32 - size) / 2.0)
+                if (check) setLayerInset(0, -dp(2), v, dp(4), v) else setLayerInset(0, dp(8), v, dp(26 - 16 - 8), v)
+                // O visto tem tamanho fixo (14 dp), no centro da bolinha ligada
+                if (check) { setLayerSize(1, dp(14), dp(14)); setLayerInset(1, dp(3), dp(9), dp(9), dp(9)) }
             }
             thumbDrawable = android.graphics.drawable.StateListDrawable().apply {
                 addState(on, knob(p.onPrimary, 24, true))

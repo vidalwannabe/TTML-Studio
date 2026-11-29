@@ -31,9 +31,8 @@ import java.util.Locale
 /**
  * Tela Settings: pastas de música, fontes, formato, ajustes finos, downloads, atualizações e "About".
  *
- * Os toggles, os ajustes e as pastas ficam num rascunho e só são gravados nas preferências ao tocar
- * no botão de salvar. Sair com mudanças sem salvar pergunta antes ("Discard changes?"). Com as
- * pastas mudadas, salvar liga [Job.needsRescan] e a tela inicial relê as pastas quando volta.
+ * Cada mudança (toggles, ajustes e pastas) é gravada na hora ([commit]). Com as pastas mudadas,
+ * [Job.needsRescan] é ligado e a tela inicial relê as pastas quando volta.
  */
 class SettingsActivity : Activity() {
 
@@ -45,9 +44,8 @@ class SettingsActivity : Activity() {
     private lateinit var folderCard: LinearLayout
     private var foldersExpanded = false
     private lateinit var scroll: ScrollView
-    private lateinit var fab: LinearLayout
 
-    // Rascunho: o que está na tela, ainda não salvo
+    // O que está na tela (gravado a cada mudança por [commit])
     private var lrcred = true
     private var lrclib = true
     private var apple = false
@@ -60,11 +58,16 @@ class SettingsActivity : Activity() {
     private var shiftRange = 5
     private var black = false
     /** Cores dinâmicas (do papel de parede); desligado, as cores do ícone do app. */
-    private var dynamic = true
-    private var byArtist = false
+    private var dynamic = false
+    /** Agrupar por tags (artista e álbum do MediaStore) em vez das pastas. */
+    private var byTags = false
+    /** Animação das letras sincronizadas na tela de letra. */
+    private var animateLyrics = false
+    /** Linha de "Group using tags" (a chave volta a desligar se a permissão for negada). */
+    private lateinit var tagsRow: LinearLayout
     /** Preto puro das cores desta tela (salvar com outro valor recria a tela). */
     private var blackShown = false
-    private var dynamicShown = true
+    private var dynamicShown = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,14 +82,14 @@ class SettingsActivity : Activity() {
         autoUpdate = prefs.getBoolean("autoUpdate", false)
         shiftRange = prefs.getInt("shiftRange", 5)
         black = prefs.getBoolean("black", false)
-        dynamic = prefs.getBoolean("dynamic", true)
+        dynamic = prefs.getBoolean("dynamic", false)
         dynamicShown = dynamic
-        byArtist = prefs.getBoolean("byArtist", false)
+        byTags = prefs.getBoolean("byTags", false)
+        animateLyrics = prefs.getBoolean("animateLyrics", false)
         blackShown = black
         foldersExpanded = intent.getBooleanExtra(EXTRA_FOLDERS_OPEN, false)
 
-        // Espaço embaixo para o botão de salvar não cobrir o fim da tela
-        val content = ui.vertical().apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(100)) }
+        val content = ui.vertical().apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(24)) }
 
         // Pastas de música (também só valem ao salvar)
         content.addView(ui.sectionHeader("Music folders"))
@@ -102,8 +105,8 @@ class SettingsActivity : Activity() {
             13f, p.onSurfaceVariant,
         ).apply { setPadding(ui.dp(6), 0, ui.dp(6), ui.dp(10)) })
         content.addView(ui.toggleCard().apply {
-            ui.addRow(this, ui.switchRow("lrc.red", lrcred) { lrcred = it; updateFab() })
-            ui.addRow(this, ui.switchRow("LRCLIB", lrclib) { lrclib = it; updateFab() })
+            ui.addRow(this, ui.switchRow("lrc.red", lrcred) { lrcred = it; commit() })
+            ui.addRow(this, ui.switchRow("LRCLIB", lrclib) { lrclib = it; commit() })
         })
 
         // Formato dos arquivos
@@ -119,7 +122,7 @@ class SettingsActivity : Activity() {
                     append(". Turn this on if your synced lyrics show up at the wrong time.")
                 },
                 apple,
-            ) { apple = it; updateFab() })
+            ) { apple = it; commit() })
         })
 
         // O que fazer com as letras que já existem
@@ -131,12 +134,12 @@ class SettingsActivity : Activity() {
                 "Download and replace",
                 "Replace existing lyrics instead of skipping them.",
                 force,
-            ) { force = it; ui.setRowEnabled(backupRow, it); updateFab() })
+            ) { force = it; ui.setRowEnabled(backupRow, it); commit() })
             backupRow = ui.switchRow(
                 "Backup instead of replacing",
                 "Move the lyrics being replaced to an old_lyrics folder instead of deleting them.",
                 backup,
-            ) { backup = it; updateFab() }
+            ) { backup = it; commit() }
             ui.setRowEnabled(backupRow, force)
             ui.addRow(this, backupRow)
         })
@@ -144,6 +147,13 @@ class SettingsActivity : Activity() {
         // Ajustes finos
         content.addView(ui.sectionHeader("Tweaks"))
         content.addView(ui.toggleCard().apply {
+            // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar
+            tagsRow = ui.switchRow("Group using tags", "Group the list by the artist and album tags of your songs instead of their folders.", byTags) { on ->
+                if (on && !com.vidal.ttmldownloader.scan.TagIndex.granted(this@SettingsActivity)) {
+                    requestPermissions(arrayOf(com.vidal.ttmldownloader.scan.TagIndex.permission()), PERMISSION_TAGS)
+                } else { byTags = on; commit() }
+            }
+            ui.addRow(this, tagsRow)
             // Alcance do slider de ajuste de tempo da prévia: −, o número e + em grupo (button
             // group do M3 Expressive), de 5 em 5 segundos; o número em destaque ("emphasized")
             val value = ui.text("", 18f, p.onSurface, ui.numbers).apply {
@@ -161,7 +171,7 @@ class SettingsActivity : Activity() {
             fun step(res: Int, description: String, by: Int) = ui.iconButton(res, p.onSecondaryContainer, description, p.secondaryContainer, 44).apply {
                 setTag(R.id.tone_now, Tone(p.secondaryContainer, p.onSecondaryContainer))
                 layoutParams = LinearLayout.LayoutParams(ui.dp(44), ui.dp(44))
-                setOnClickListener { shiftRange = (shiftRange + by).coerceIn(5, 240); showRange(); updateFab() }
+                setOnClickListener { shiftRange = (shiftRange + by).coerceIn(5, 240); showRange(); commit() }
             }
             ui.addRow(this, ui.horizontal().apply {
                 setPadding(ui.dp(20), ui.dp(14), ui.dp(12), ui.dp(14))
@@ -176,10 +186,10 @@ class SettingsActivity : Activity() {
                     step(R.drawable.ic_add, "Larger range, 5 seconds more", 5),
                 )))
             })
-            ui.addRow(this, ui.switchRow("Pure black", "Black background in dark mode, for AMOLED screens.", black) { black = it; updateFab() })
+            ui.addRow(this, ui.switchRow("Animate lyrics", "On the lyrics screen, zoom into the line being sung and fill word synced lyrics as they're sung.", animateLyrics) { animateLyrics = it; commit() })
+            ui.addRow(this, ui.switchRow("Pure black", "Black background in dark mode, for AMOLED screens.", black) { black = it; commit() })
             // Cores do papel de parede (Android 12+) ou as do ícone do app
-            if (android.os.Build.VERSION.SDK_INT >= 31) ui.addRow(this, ui.switchRow("Dynamic colors", "Use colors from your wallpaper. Turn off to use the app's own colors.", dynamic) { dynamic = it; updateFab() })
-            ui.addRow(this, ui.switchRow("Group by artist", "Group the list by artist > album > song.", byArtist) { byArtist = it; updateFab() })
+            if (android.os.Build.VERSION.SDK_INT >= 31) ui.addRow(this, ui.switchRow("Dynamic colors", "Use colors from your wallpaper. Turn off to use the app's own colors.", dynamic) { dynamic = it; commit() })
         })
 
         // Atualização automática pelos releases do GitHub
@@ -189,7 +199,7 @@ class SettingsActivity : Activity() {
                 "Auto update",
                 "Check for a new version when the app opens.",
                 autoUpdate,
-            ) { autoUpdate = it; updateFab() })
+            ) { autoUpdate = it; commit() })
         })
 
         content.addView(ui.sectionHeader("About"))
@@ -211,42 +221,26 @@ class SettingsActivity : Activity() {
             })
         })
 
-        // Botão de salvar fixo no canto de baixo à direita: FAB do M3 Expressive (quadrado de
-        // cantos arredondados) que, com mudanças, cresce e vira o extended FAB "Save"
-        fab = ui.button("Save", R.drawable.ic_save, Tone(p.primaryContainer, p.onPrimaryContainer), 56, 16f).apply {
-            ui.shape(this, FloatArray(8) { ui.dp(18).toFloat() })
-            elevation = ui.dp(6).toFloat()
-            contentDescription = "Save settings"
-            setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); save() }
-        }
-        ui.squish(fab)
-        updateFab()
-
         val root = FrameLayout(this)
         setContentView(root.apply {
             setBackgroundColor(p.bg)
             addView(ui.vertical().apply {
-                addView(ui.topBar(R.drawable.ic_back, "Back", "Settings", large = true) { leave() })
+                addView(ui.topBar(R.drawable.ic_back, "Back", "Settings", large = true) { finish() })
                 scroll = ScrollView(context)
                 addView(scroll.apply {
                     isVerticalScrollBarEnabled = false
                     addView(content)
                 }, ui.lp(h = 0, weight = 1f))
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(fab, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(56), Gravity.BOTTOM or Gravity.END).apply {
-                setMargins(0, 0, ui.dp(20), ui.dp(24))
-            })
         })
-        // Barras do sistema transparentes: o topo abaixo da barra de status; o fim da lista e o
-        // botão de salvar acima da barra de navegação (e do teclado)
+        // Barras do sistema transparentes: o topo abaixo da barra de status; o fim da lista acima
+        // da barra de navegação (e do teclado)
         ui.edgeToEdge(this)
         // Aberta de novo pelo preto puro: volta ao mesmo ponto da rolagem
         intent.getIntExtra(EXTRA_SCROLL, -1).takeIf { it > 0 }?.let { y -> scroll.post { scroll.scrollTo(0, y) } }
         ui.onInsets(root) { b ->
             root.setPadding(b.left, b.top, b.right, 0)
-            content.setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(100) + b.bottom)
-            (fab.layoutParams as FrameLayout.LayoutParams).bottomMargin = ui.dp(24) + b.bottom
-            fab.requestLayout()
+            content.setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(24) + b.bottom)
         }
     }
 
@@ -254,46 +248,12 @@ class SettingsActivity : Activity() {
 
     private fun foldersChanged() = folders.map { it.encode() }.toSet() != MusicFolder.load(prefs).map { it.encode() }.toSet()
 
-    /** O rascunho é diferente do que está gravado. */
-    private fun dirty(): Boolean =
-        foldersChanged() ||
-            lrcred != prefs.getBoolean("lrcred", true) ||
-            lrclib != prefs.getBoolean("lrclib", true) ||
-            apple != prefs.getBoolean("apple", false) ||
-            force != prefs.getBoolean("force", false) ||
-            backup != prefs.getBoolean("backup", false) ||
-            autoUpdate != prefs.getBoolean("autoUpdate", false) ||
-            shiftRange != prefs.getInt("shiftRange", 5) ||
-            black != prefs.getBoolean("black", false) ||
-            dynamic != prefs.getBoolean("dynamic", true) ||
-            byArtist != prefs.getBoolean("byArtist", false)
-
     /**
-     * Com mudanças pendentes, o botão de salvar fica na cor principal e ganha o texto "Save"
-     * (extended FAB); sem mudanças, volta a ser só o ícone, no primary container.
+     * Grava o que está na tela (a cada mudança). Pastas mudadas ligam [Job.needsRescan]; o Pure
+     * black e as Dynamic colors refazem a tela na hora com as cores novas, no mesmo ponto da
+     * rolagem; ligar o Auto update já procura uma versão nova.
      */
-    private fun updateFab() {
-        if (!::fab.isInitialized) return
-        val dirty = dirty()
-        val tone = if (dirty) Tone(p.primary, p.onPrimary) else Tone(p.primaryContainer, p.onPrimaryContainer)
-        ui.setTone(fab, tone)
-        val label = fab.findViewWithTag<View>("label")
-        val show = if (dirty) View.VISIBLE else View.GONE
-        if (label != null && label.visibility != show) {
-            (fab.parent as? ViewGroup)?.takeIf { fab.isLaidOut }?.let { parent ->
-                android.transition.TransitionManager.beginDelayedTransition(parent, android.transition.TransitionSet().apply {
-                    ordering = android.transition.TransitionSet.ORDERING_TOGETHER
-                    addTransition(android.transition.ChangeBounds()); addTransition(android.transition.Fade())
-                    duration = 400; interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(400)
-                })
-            }
-            label.visibility = show
-            fab.getChildAt(1)?.visibility = show // espaço entre o ícone e o texto
-            if (dirty) fab.setPadding(ui.dp(16), 0, ui.dp(20), 0) else fab.setPadding(ui.dp(18), 0, ui.dp(18), 0)
-        }
-    }
-
-    private fun save() {
+    private fun commit() {
         val newFolders = foldersChanged()
         if (newFolders && Job.running) { toast("Wait until the download finishes to change the folders, or tap Stop."); return }
         // Auto update acabou de ser ligado: procura uma versão nova agora (e avisa o resultado)
@@ -315,37 +275,36 @@ class SettingsActivity : Activity() {
             .putInt("shiftRange", shiftRange)
             .putBoolean("black", black)
             .putBoolean("dynamic", dynamic)
-            .putBoolean("byArtist", byArtist)
+            .putBoolean("byTags", byTags)
+            .putBoolean("animateLyrics", animateLyrics)
             .apply()
         if (updateTurnedOn) Updater.checkAndOffer(this, ui, quiet = false)
         if (black != blackShown || dynamic != dynamicShown) {
-            // Preto puro ou cores dinâmicas mudaram: abre a tela de novo com as cores novas, num fade rápido, no mesmo
-            // ponto da rolagem e com as pastas abertas ou fechadas como estavam
-            Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
-            startActivity(Intent(this, SettingsActivity::class.java)
-                .putExtra(EXTRA_SCROLL, scroll.scrollY)
-                .putExtra(EXTRA_FOLDERS_OPEN, foldersExpanded))
-            finish()
-            @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
-            return
+            // Cores mudaram: abre a tela de novo com as cores novas, num fade rápido, no mesmo
+            // ponto da rolagem e com as pastas abertas ou fechadas como estavam (depois de a
+            // chave terminar de mexer)
+            blackShown = black; dynamicShown = dynamic
+            scroll.postDelayed({
+                if (isFinishing) return@postDelayed
+                startActivity(Intent(this, SettingsActivity::class.java)
+                    .putExtra(EXTRA_SCROLL, scroll.scrollY)
+                    .putExtra(EXTRA_FOLDERS_OPEN, foldersExpanded))
+                finish()
+                @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+            }, 250)
         }
-        updateFab()
-        Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
     }
 
-    /** Sair (barra de cima ou Voltar do Android): com mudanças não salvas, pergunta antes. */
-    private fun leave() {
-        if (!dirty()) { finish(); return }
-        ui.dialog()
-            .setTitle("Discard changes?")
-            .setMessage("Your changes to the settings aren't saved yet.")
-            .setPositiveButton("Discard") { _, _ -> finish() }
-            .setNegativeButton("Keep editing", null)
-            .show()
+    /** Resposta ao pedido de acesso às músicas ("Group using tags"). Negado: a chave volta a desligar. */
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != PERMISSION_TAGS) return
+        val ok = grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (ok) { byTags = true; commit(); return }
+        toast("Group using tags needs access to your music files.")
+        (tagsRow.getChildAt(tagsRow.childCount - 1) as? android.widget.Switch)?.isChecked = false
+        byTags = false; commit()
     }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() { leave() }
 
     override fun onStop() {
         super.onStop()
@@ -428,7 +387,7 @@ class SettingsActivity : Activity() {
     private fun removeFolder(f: MusicFolder) {
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
         folders = folders.filter { it.docId != f.docId }
-        animateFolders(); renderFolders(); updateFab()
+        animateFolders(); renderFolders(); commit()
     }
 
     /** Abre o seletor com o rascunho; as pastas escolhidas voltam para o rascunho (vale ao salvar). */
@@ -447,7 +406,7 @@ class SettingsActivity : Activity() {
         if (requestCode == 2 && resultCode == RESULT_OK) {
             val added = data?.getStringArrayListExtra(FolderPickerActivity.EXTRA_ADDED).orEmpty().mapNotNull { MusicFolder.decode(it) }
             folders = MusicFolder.normalize(folders + added)
-            animateFolders(); renderFolders(); updateFab()
+            animateFolders(); renderFolders(); commit()
         }
     }
 
@@ -476,5 +435,6 @@ class SettingsActivity : Activity() {
         /** Posição da rolagem e pastas abertas, ao abrir a tela de novo depois de mudar o preto puro. */
         private const val EXTRA_SCROLL = "scrollY"
         private const val EXTRA_FOLDERS_OPEN = "foldersOpen"
+        private const val PERMISSION_TAGS = 5
     }
 }

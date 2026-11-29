@@ -20,7 +20,7 @@ import com.vidal.ttmldownloader.ui.Tone
 import com.vidal.ttmldownloader.ui.Ui
 
 /**
- * Lista agrupada por álbum (ou, com [byArtist], por artista → álbum → música): cada grupo é um
+ * Lista agrupada por pasta (ou, com [byTags], pelas tags: artista → álbum → música): cada grupo é um
  * cabeçalho com capa, nome e quantas músicas têm letra; tocar abre ou fecha o que está dentro, com
  * uma animação curta. Cada nível aninhado tem um pequeno recuo à esquerda. Com uma busca digitada,
  * os grupos com resultado abrem sozinhos. Tocar numa música com letra abre a prévia.
@@ -52,14 +52,14 @@ class TrackAdapter(
     /** Crescente: A→Z, mais antigo primeiro, menos músicas (ou menos letras faltando) primeiro. */
     var ascending = true
         set(v) { field = v; refresh() }
-    /** Lista por artista (Tweaks): artista → álbuns → músicas. */
-    var byArtist = false
-        set(v) { field = v; refresh() }
+    /** "Group using tags" (Tweaks): artista → álbuns → músicas, pelas tags; desligado, um grupo por pasta. */
+    var byTags = false
+        set(v) { field = v; com.vidal.ttmldownloader.model.Track.useTags = v; invalidate(); refresh() }
     /**
      * Ordem usada de fato: com a lista por artista, a opção Artist some do menu e, se era a
      * escolhida, a lista fica por nome (a preferência guardada não muda).
      */
-    val effectiveSort get() = if (byArtist && sort == Sort.ARTIST) Sort.ALBUM else sort
+    val effectiveSort get() = if (byTags && sort == Sort.ARTIST) Sort.ALBUM else sort
 
     private val expanded = mutableSetOf<String>()
     private var rows: List<Row> = emptyList()
@@ -176,10 +176,10 @@ class TrackAdapter(
     private fun albumsOf(tracks: List<Track>) = sorted(tracks.groupBy { it.albumKey }) { it.first().albumSort }
 
     private fun regroup() {
-        val key = listOf(version, all.size, all.firstOrNull()?.let { System.identityHashCode(it) }, all.lastOrNull()?.let { System.identityHashCode(it) }, effectiveSort, ascending, byArtist)
+        val key = listOf(version, all.size, all.firstOrNull()?.let { System.identityHashCode(it) }, all.lastOrNull()?.let { System.identityHashCode(it) }, effectiveSort, ascending, byTags)
         if (key == groupsKey && effectiveSort != Sort.MISSING) return
         groupsKey = key
-        if (byArtist) {
+        if (byTags) {
             artistGroups = sorted(all.groupBy { "artist:" + it.artistSort }) { it.first().artistSort }.map { it to albumsOf(it.value) }
             albumGroups = emptyList()
         } else {
@@ -200,7 +200,7 @@ class TrackAdapter(
                 if (key in expanded || open) shown.forEach { out += Row.Song(it, depth + 1, key, parent) }
             }
         }
-        if (byArtist) {
+        if (byTags) {
             for ((artist, albumsInside) in artistGroups) {
                 val (key, group) = artist
                 if (group.none { matches(it) }) continue

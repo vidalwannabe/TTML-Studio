@@ -235,7 +235,7 @@ internal class LibraryHeader(private val a: MainActivity) {
         box.addView(toggle, ui.lp().apply { leftMargin = ui.dp(4); rightMargin = ui.dp(4); bottomMargin = ui.dp(6) })
         for (s in Sort.values()) {
             // Com a lista por artista, ordenar por artista não muda nada: a opção não aparece
-            if (s == Sort.ARTIST && adapter.byArtist) continue
+            if (s == Sort.ARTIST && adapter.byTags) continue
             val on = adapter.effectiveSort == s
             box.addView(ui.horizontal().apply {
                 isClickable = true

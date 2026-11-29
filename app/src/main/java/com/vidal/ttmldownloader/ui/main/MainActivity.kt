@@ -124,14 +124,14 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         reloadFolders()
 
         blackAtCreate = prefs.getBoolean("black", false)
-        dynamicAtCreate = prefs.getBoolean("dynamic", true)
+        dynamicAtCreate = prefs.getBoolean("dynamic", false)
         covers = CoverLoader(this, ui.dp(52))
         adapter = TrackAdapter(ui, tracks, covers) { openPreview(it) }
         adapter.canSelect = { !running }
         // Instalação nova: Date modified, mais recente primeiro (quem já escolheu fica com a sua)
         adapter.sort = Sort.of(prefs.getString("sort", null) ?: Sort.MODIFIED.key)
         adapter.ascending = prefs.getBoolean("sortAsc", adapter.sort.natural)
-        adapter.byArtist = prefs.getBoolean("byArtist", false)
+        adapter.byTags = prefs.getBoolean("byTags", false)
         adapter.onSelectionChanged = { renderSelection() }
         // Álbum aberto: as músicas dele vão para a frente da leitura da sincronia
         adapter.onAlbumOpened = { InfoJob.reader?.prioritize(it) }
@@ -224,7 +224,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         // Ao abrir: mostra a lista guardada, sem procurar de novo (a procura completa é o botão Rescan)
         if (!running) {
             if (tracks.isEmpty()) openFromCache()
-            else { adapter.refresh(); adapter.prewarm(); header.renderLibrary(); InfoJob.request(this) } // o app continuava aberto na memória: mantém a lista
+            else { adapter.refresh(); adapter.prewarm(); header.renderLibrary(); InfoJob.request(this); loadTags(refresh = false) } // o app continuava aberto na memória: mantém a lista
         }
         maybeReleaseNotes()
     }
@@ -430,6 +430,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     override fun onScanDone(r: Scanner.Result, full: Boolean) {
         adapter.invalidate()
         adapter.refresh()
+        // Agrupando por tags: lê as tags das músicas novas (no Rescan, pedindo ao Android que releia as que mudaram)
+        loadTags(refresh = full)
         adapter.prewarm()
         renderLayout()
         header.updateRescanButton()
@@ -437,6 +439,24 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         if (ScanJob.running) return // outra procura agendada já começou
         // Pastas mudaram em Settings durante a procura: procura de novo
         if (Job.needsRescan) { Job.needsRescan = false; rescan() }
+    }
+
+    /**
+     * "Group using tags": lê o artista e o álbum das tags pelo MediaStore ([TagIndex]) fora da
+     * thread principal e regrupa a lista. Com [refresh] (Rescan), o Android relê antes as músicas
+     * modificadas depois de indexadas.
+     */
+    internal fun loadTags(refresh: Boolean) {
+        if (!adapter.byTags || tracks.isEmpty()) return
+        val all = tracks.toList()
+        val app = applicationContext
+        Thread {
+            val ok = com.vidal.ttmldownloader.scan.TagIndex.load(app, all, refresh)
+            runOnUiThread {
+                if (isDestroyed || !ok) return@runOnUiThread
+                adapter.invalidate(); adapter.refresh(); header.renderLibrary()
+            }
+        }.start()
     }
 
     /** A leitura da sincronia ([InfoJob]) avançou ou terminou: atualiza os chips e, com um filtro lento escolhido, a lista. */
@@ -551,13 +571,18 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         super.onStart()
         // Preto puro mudou em Settings: recria a tela com as cores novas (a procura e o download
         // continuam fora da tela)
-        if (prefs.getBoolean("black", false) != blackAtCreate || prefs.getBoolean("dynamic", true) != dynamicAtCreate) { recreate(); return }
+        if (prefs.getBoolean("black", false) != blackAtCreate || prefs.getBoolean("dynamic", false) != dynamicAtCreate) { recreate(); return }
         reloadFolders() // podem ter mudado em Settings
         Updater.onScreenStart(this, ui) // voltou para o app: procura atualização (com Auto update ligado)
         Job.listener = this
         ScanJob.listener = this
         InfoJob.listener = this
-        if (adapter.byArtist != prefs.getBoolean("byArtist", false)) { adapter.byArtist = prefs.getBoolean("byArtist", false); header.updateSortButton() }
+        // "Group using tags" mudou em Settings: regrupa (e, ligado, lê as tags do MediaStore)
+        if (adapter.byTags != prefs.getBoolean("byTags", false)) {
+            adapter.byTags = prefs.getBoolean("byTags", false)
+            header.updateSortButton()
+            loadTags(refresh = false)
+        }
         // Voltou da tela de permissão de instalar apps: abre a instalação da atualização
         Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
         // Ao voltar para o app, mostra o que aconteceu enquanto ele estava fechado.

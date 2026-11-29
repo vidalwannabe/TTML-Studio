@@ -7,7 +7,7 @@ import android.os.Build
 /**
  * Cores do app, nos papéis do Material 3 (Expressive).
  *
- * Com "Dynamic colors" ligado (Settings › Tweaks, o padrão) e a paleta de cores do sistema ligada
+ * Com "Dynamic colors" ligado (Settings › Tweaks; desligado numa instalação nova) e a paleta de cores do sistema ligada
  * (no Samsung: Papel de parede e estilo › Paleta de cores), elas vêm do papel de parede:
  * - Android 14 ou mais novo: os papéis prontos do sistema (system_primary_light e afins);
  * - Android 12 e 13: os tons equivalentes das paletas do sistema (system_accent1_600 e afins).
@@ -18,7 +18,7 @@ import android.os.Build
 class Palette(ctx: Context) {
     val dark = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     private val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-    private val dynamic = Build.VERSION.SDK_INT >= 31 && prefs.getBoolean("dynamic", true)
+    private val dynamic = Build.VERSION.SDK_INT >= 31 && prefs.getBoolean("dynamic", false)
     private val roles = dynamic && Build.VERSION.SDK_INT >= 34
 
     private fun pick(light: Int, dark: Int) = if (this.dark) dark else light

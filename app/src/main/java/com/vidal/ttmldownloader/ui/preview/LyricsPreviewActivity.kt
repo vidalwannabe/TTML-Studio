@@ -74,12 +74,20 @@ class LyricsPreviewActivity : Activity() {
     private lateinit var saveButton: ImageView
     private var saving = false
     /** Ajuste máximo para cada lado (ms): o "Timing range" de Settings → Tweaks (padrão 5 s). */
+    /**
+     * "Animate lyrics" (Settings › Tweaks, desligado por padrão), só com letra sincronizada: a linha
+     * do momento cresce um pouco (e a anterior volta ao tamanho normal) e, por palavra, a cor corre
+     * por dentro de cada palavra no tempo do canto.
+     */
+    private var animate = false
+
     private val maxOffset by lazy { getSharedPreferences("app", MODE_PRIVATE).getInt("shiftRange", 5).coerceIn(5, 240) * 1000L }
 
     private val tick = object : Runnable {
         override fun run() {
             update()
-            handler.postDelayed(this, 50)
+            // Com a animação das letras, a cor que corre nas palavras precisa de passos menores
+            handler.postDelayed(this, if (animate) 25 else 50)
         }
     }
 
@@ -106,6 +114,7 @@ class LyricsPreviewActivity : Activity() {
 
         val words = lines.any { it.words.isNotEmpty() }
         val synced = lines.any { it.startMs != null }
+        animate = synced && !unreadable && getSharedPreferences("app", MODE_PRIVATE).getBoolean("animateLyrics", false)
         val kind = when {
             unreadable -> "Unknown format"
             words -> "Word synced"
@@ -491,16 +500,78 @@ class LyricsPreviewActivity : Activity() {
             current = idx
             // Pulos para trás ou para frente: repinta todas (as que passaram, a do momento e as próximas)
             restyle()
+            if (animate) zoom()
             lineViews.getOrNull(idx)?.let { tv -> scroll.smoothScrollTo(0, maxOf(0, tv.top - scroll.height / 3)) }
         }
         // Por palavra: as palavras já cantadas ficam na cor de destaque; as outras, no cinza das próximas linhas
         val line = lines.getOrNull(idx) ?: return
         if (line.words.isEmpty()) return
+        if (animate) { fill(idx, line, pos); return }
         // Só refaz o texto quando mais uma palavra começa (antes, a cada 50 ms)
         val sung = line.words.count { it.startMs <= pos }
         if (idx == lastWordsLine && sung == lastSung) return
         lastWordsLine = idx; lastSung = sung
         lineViews[idx].text = wordSpans(line) { w -> if (w.startMs <= pos) p.primary else upcoming }
+    }
+
+    // ---------------------------------------------------------------- animação das letras
+
+    /**
+     * Zoom sutil na troca de linha: a linha do momento cresce até [ZOOM] e as outras voltam ao
+     * tamanho normal, com uma mola. As linhas longe da tela mudam sem animação.
+     */
+    private fun zoom() {
+        for ((i, tv) in lineViews.withIndex()) {
+            val target = if (i == current) ZOOM else 1f
+            tv.pivotX = 0f
+            tv.pivotY = tv.height / 2f
+            if (tv.scaleX == target) continue
+            val near = current >= 0 && kotlin.math.abs(i - current) <= 2
+            tv.animate().cancel()
+            if (near && tv.isLaidOut) tv.animate().scaleX(target).scaleY(target).setDuration(450)
+                .setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(450)).start()
+            else { tv.scaleX = target; tv.scaleY = target }
+        }
+    }
+
+    /** Assinatura do último preenchimento (para não refazer o texto sem mudança). */
+    private var lastFill = -1L
+
+    /**
+     * Por palavra, com a animação: a cor de destaque corre por dentro de cada palavra do começo ao
+     * fim dela, letra por letra, com a letra da ponta numa cor intermediária (o preenchimento anda
+     * suave em vez de pular de letra em letra).
+     */
+    private fun fill(idx: Int, line: LyricsTimeline.Line, pos: Long) {
+        val sb = SpannableStringBuilder()
+        var sig = idx.toLong() * 1_000_003L
+        for ((i, w) in line.words.withIndex()) {
+            val text = w.text.trimEnd()
+            val start = sb.length
+            sb.append(text)
+            // Fim da palavra: o dela; sem ele, o começo da próxima, o fim da linha ou 300 ms
+            val end = w.endMs ?: line.words.getOrNull(i + 1)?.startMs ?: line.endMs ?: (w.startMs + 300)
+            val f = when {
+                pos >= end -> 1f
+                pos <= w.startMs -> 0f
+                else -> (pos - w.startMs).toFloat() / maxOf(1L, end - w.startMs)
+            }
+            val dim = { c: Int -> if (w.background) ui.alpha(c, Color.alpha(c) / 255f * 0.6f) else c }
+            val x = f * text.length
+            val full = x.toInt().coerceAtMost(text.length)
+            val frac = x - full
+            if (full > 0) sb.setSpan(ForegroundColorSpan(dim(p.primary)), start, start + full, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (full < text.length) {
+                val edge = android.animation.ArgbEvaluator().evaluate(frac, upcoming, p.primary) as Int
+                sb.setSpan(ForegroundColorSpan(dim(edge)), start + full, start + full + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (full + 1 < text.length) sb.setSpan(ForegroundColorSpan(dim(upcoming)), start + full + 1, start + text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            sig = sig * 31 + full * 8 + (frac * 8).toInt()
+            if (i < line.words.size - 1) sb.append(' ')
+        }
+        if (sig == lastFill) return
+        lastFill = sig
+        lineViews[idx].text = sb
     }
 
     /** Segundo mostrado no tempo, e a linha e o número de palavras já pintados (para não refazer à toa). */
@@ -518,6 +589,7 @@ class LyricsPreviewActivity : Activity() {
      */
     private fun restyle() {
         lastWordsLine = -1 // a linha do momento precisa ser pintada de novo
+        lastFill = -1L
         for ((i, tv) in lineViews.withIndex()) {
             val l = lines.getOrNull(i) ?: continue
             tv.alpha = 1f
@@ -577,5 +649,7 @@ class LyricsPreviewActivity : Activity() {
     companion object {
         /** Passo do slider e dos botões (ms). */
         private const val STEP = 50L
+        /** Tamanho da linha do momento com "Animate lyrics" (zoom sutil). */
+        private const val ZOOM = 1.05f
     }
 }

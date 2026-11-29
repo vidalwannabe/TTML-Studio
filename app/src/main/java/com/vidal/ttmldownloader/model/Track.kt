@@ -69,22 +69,62 @@ class Track(
     /** Nome sem o número da faixa no começo ("07 - Viva La Vida - Coldplay" → "Viva La Vida - Coldplay"). */
     val title by lazy { base.replace(TRACK_NUMBER, "").ifEmpty { base } }
 
-    /** Chave do álbum (a pasta da música). */
-    val albumKey by lazy { "$tree|$dirId" }
     /** Chave da música (pasta mãe + id), montada uma vez (era refeita várias vezes por linha). */
     val key by lazy { "$tree|$docId" }
-    val albumName get() = folder.substringAfterLast("  ·  ")
-    val artistName get() = if ("  ·  " in folder) folder.substringBefore("  ·  ") else ""
+
+    // ---------------------------------------------------------------- artista e álbum
+
+    /** Artista (do álbum) e álbum das tags, do MediaStore ([com.vidal.ttmldownloader.scan.TagIndex]). */
+    @Volatile var tagArtist: String? = null
+        private set
+    @Volatile var tagAlbum: String? = null
+        private set
+
+    fun setTags(artist: String?, album: String?) {
+        if (artist == tagArtist && album == tagAlbum) return
+        tagArtist = artist; tagAlbum = album; group = null
+    }
+
+    /** A música é agrupada pelas tags agora ("Group using tags" ligado e tags lidas). */
+    private val tagged get() = useTags && (tagArtist != null || tagAlbum != null)
+
+    /** Nomes e chaves do grupo, calculados uma vez para cada modo (pasta ou tags). */
+    private class Group(val tagged: Boolean, val albumName: String, val artistName: String, val albumKey: String, val albumSort: String, val artistSort: String)
+    @Volatile private var group: Group? = null
+
+    private fun group(): Group {
+        val t = tagged
+        group?.takeIf { it.tagged == t }?.let { return it }
+        val folderAlbum = folder.substringAfterLast("  ·  ")
+        val folderArtist = if ("  ·  " in folder) folder.substringBefore("  ·  ") else ""
+        val g = if (t) {
+            val artist = tagArtist ?: folderArtist
+            val album = tagAlbum ?: folderAlbum
+            // Mesmo artista e álbum nas tags = um grupo só, em qualquer pasta
+            Group(true, album, artist, "tags|" + norm(artist) + "|" + norm(album), norm(album), norm(artist.ifEmpty { "Unknown artist" }))
+        } else {
+            Group(false, folderAlbum, folderArtist, "$tree|$dirId", norm(folderAlbum), norm(folderArtist.ifEmpty { "Unknown artist" }))
+        }
+        group = g
+        return g
+    }
+
+    /** Chave do álbum: a pasta da música ou, agrupando por tags, o artista e o álbum das tags. */
+    val albumKey get() = group().albumKey
+    val albumName get() = group().albumName
+    val artistName get() = group().artistName
 
     val hasLyrics get() = ttmlId != null || lrcId != null
 
     /** Título e pasta sem acentos e em minúsculas, calculado uma vez, para a busca e a ordem. */
     val searchText by lazy { norm(title + "\n" + folder) }
     /** Nome do álbum e do artista sem acentos e em minúsculas, calculados uma vez (agrupar e ordenar a lista). */
-    val albumSort by lazy { norm(albumName) }
-    val artistSort by lazy { norm(artistName.ifEmpty { "Unknown artist" }) }
+    val albumSort get() = group().albumSort
+    val artistSort get() = group().artistSort
 
     companion object {
+        /** "Group using tags" ligado (Settings › Tweaks): grupos pelas tags, não pelas pastas. */
+        @Volatile var useTags = false
         private val MARKS = Regex("\\p{M}")
         private val TRACK_NUMBER = Regex("""^\d{1,3}\s*[-.]\s*""")
         fun norm(s: String): String = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "")

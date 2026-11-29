@@ -6,6 +6,13 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.18" to listOf(
+            "New option Group using tags: groups the list by the artist and album tags of your songs instead of their folders.",
+            "With Group using tags on, Rescan asks Android to reread the tags of songs changed since they were indexed.",
+            "Settings are saved as soon as you change them.",
+            "New option Animate lyrics: on the lyrics screen, the line being sung zooms in and word synced lyrics fill as they are sung.",
+            "New installs start with every option off except the lyrics sources.",
+        ),
         "3.12" to listOf(
             "New button to select all the songs shown; tap it again to clear the selection.",
             "When you scroll, a bar at the top keeps search, Rescan and Settings at hand.",
