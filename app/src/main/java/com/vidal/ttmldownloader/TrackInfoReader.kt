@@ -1,0 +1,201 @@
+package com.vidal.ttmldownloader
+
+import android.content.Context
+import android.provider.DocumentsContract
+import org.json.JSONArray
+import org.json.JSONObject
+import android.util.Log
+import java.io.File
+import java.util.LinkedList
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Lê, em segundo plano, o que as etiquetas de sincronia e os filtros mais lentos precisam: de cada
+ * letra (.ttml e .lrc), a sincronia (Word/Line synced) e os asteriscos (Censored).
+ *
+ * Guarda o resultado de cada arquivo em `info_cache.json`, junto com a data de modificação dele.
+ * Na próxima vez, só lê de novo os arquivos cuja data mudou. Arquivos com data desconhecida (0, como
+ * uma letra que acabou de ser baixada) não entram no cache.
+ *
+ * Lê 4 músicas ao mesmo tempo: a maior parte do tempo é a espera para abrir cada arquivo. As músicas
+ * ficam numa fila; [prioritize] passa as de um álbum aberto para a frente.
+ */
+class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean = false) {
+
+    private val file = cacheFile(ctx)
+    private val old: Map<String, Pair<Long, String>> = if (ignoreCache) emptyMap() else load(file)
+    private val fresh: MutableMap<String, Pair<Long, String>> = ConcurrentHashMap()
+    /** Músicas que ainda faltam ler, na ordem de leitura. Sempre usada dentro de synchronized(queue). */
+    private val queue = LinkedList<Track>()
+
+    /** Músicas já lidas (inclusive as que já estavam lidas antes) e o total, para mostrar o avanço. */
+    val done = AtomicInteger(0)
+    @Volatile var total = 0
+
+    /**
+     * Lê as músicas de [tracks] que ainda não foram lidas. Para quando [cancelled] devolver true.
+     * [onProgress] é chamado de tempos em tempos (na thread de leitura).
+     * Devolve true se leu todas.
+     */
+    fun run(tracks: List<Track>, cancelled: () -> Boolean, onProgress: () -> Unit): Boolean {
+        val start = System.currentTimeMillis()
+        total = tracks.size
+        done.set(0)
+        val lastReport = AtomicLong(start)
+        val read = AtomicInteger(0)
+        // Já lidas antes (pelo cache ou pelo download): só guarda o que se sabe delas, sem abrir nada
+        val pending = ArrayList<Track>()
+        for (t in tracks) {
+            if (t.lyricsRead) { remember(t); done.incrementAndGet() } else pending += t
+        }
+        synchronized(queue) { queue.clear(); queue.addAll(pending) }
+        val workers = (1..4).map {
+            Thread {
+                while (!cancelled()) {
+                    val t: Track = synchronized(queue) { queue.pollFirst() } ?: break
+                    try {
+                        if (!t.lyricsRead) { readLyrics(t); read.incrementAndGet() } else remember(t)
+                    } catch (e: Throwable) {
+                        // Um arquivo com problema não pode travar a leitura: fica marcado como lido, sem informação
+                        Log.w(TAG, "can't read ${t.name}", e)
+                        if (t.ttmlId != null && t.ttmlFacts == null) t.ttmlFacts = Track.Facts(Sync.NONE, false)
+                        if (t.lrcId != null && t.lrcFacts == null) t.lrcFacts = Track.Facts(Sync.NONE, false)
+                    }
+                    done.incrementAndGet()
+                    val now = System.currentTimeMillis(); val last = lastReport.get()
+                    if (now - last >= 400 && lastReport.compareAndSet(last, now)) onProgress()
+                }
+            }
+        }
+        workers.forEach { it.start() }
+        workers.forEach { it.join() }
+        val ok = !cancelled() && done.get() == tracks.size
+        save(complete = ok)
+        Log.i(TAG, "read ${read.get()} new of ${tracks.size} songs in ${System.currentTimeMillis() - start} ms" + if (ok) "" else " (stopped)")
+        return ok
+    }
+
+    /** Passa as músicas de [first] (um álbum aberto) para a frente da fila, na ordem em que estão. */
+    fun prioritize(first: List<Track>) {
+        val set = first.toHashSet()
+        synchronized(queue) {
+            val moved = ArrayList<Track>()
+            val iter = queue.iterator()
+            while (iter.hasNext()) { val t = iter.next(); if (t in set) { iter.remove(); moved += t } }
+            for (t in moved.asReversed()) queue.addFirst(t)
+        }
+    }
+
+    companion object {
+        private const val TAG = "TrackInfoReader"
+        private val LRC_MARKS = Regex("""\[[^\]]*]|<[^>]*>""")
+
+        fun cacheFile(ctx: Context) = File(ctx.filesDir, "info_cache.json")
+
+        fun key(t: Track, id: String) = t.tree.toString() + "|" + id
+
+        /** Valor guardado: "W", "L" ou "N" (sincronia), "1" se tiver asteriscos e "1" se foi gravado pelo app. */
+        fun code(f: Track.Facts): String = f.sync.name.first() + (if (f.censored) "1" else "0") + (if (f.byApp) "1" else "0")
+
+        /** Lê o valor guardado (os antigos, de 2 letras, valem como "não gravado pelo app"). */
+        fun facts(v: String) = Track.Facts(
+            when (v.firstOrNull()) { 'W' -> Sync.WORD; 'L' -> Sync.LINE; else -> Sync.NONE },
+            v.getOrNull(1) == '1',
+            v.getOrNull(2) == '1',
+        )
+
+        /** Asteriscos num .lrc: tira os tempos ([00:12.34] e <00:12.34>) e as etiquetas ([ar:…]) antes de contar. */
+        fun lrcCensored(text: String) = Censor.count(text.replace(LRC_MARKS, " ")) > 0
+
+        fun ttmlFacts(text: String): Track.Facts = TtmlInfo.of(text).let { Track.Facts(it.sync, it.censored > 0, AppMark.inTtml(text)) }
+
+        fun lrcFacts(text: String): Track.Facts = Track.Facts(LrcInfo.of(text).sync, lrcCensored(text), AppMark.inLrc(text))
+
+        /**
+         * Aplica de uma vez o que já está no cache (sem abrir nenhum arquivo): cada letra cuja data
+         * não mudou ganha a sincronia e os asteriscos guardados. As que faltarem ficam para [run].
+         */
+        fun applyCached(ctx: Context, tracks: List<Track>) {
+            val old = load(cacheFile(ctx))
+            if (old.isEmpty()) return
+            for (t in tracks) {
+                val ttml = t.ttmlId
+                if (ttml != null && t.ttmlFacts == null && t.ttmlMtime > 0) {
+                    val e = old[key(t, ttml)]
+                    if (e != null && e.first == t.ttmlMtime) t.ttmlFacts = facts(e.second)
+                }
+                val lrc = t.lrcId
+                if (lrc != null && t.lrcFacts == null && t.lrcMtime > 0) {
+                    val e = old[key(t, lrc)]
+                    if (e != null && e.first == t.lrcMtime) t.lrcFacts = facts(e.second)
+                }
+            }
+        }
+
+        private fun load(file: File): Map<String, Pair<Long, String>> = try {
+            val o = JSONObject(file.readText())
+            o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { it.getLong(0) to it.getString(1) } }
+        } catch (_: Exception) { emptyMap() }
+    }
+
+    /** Guarda o que já se sabe da música (sem abrir arquivos), para não sumir do cache. */
+    private fun remember(t: Track) {
+        t.ttmlId?.let { id -> store(key(t, id), t.ttmlMtime, t.ttmlFacts) }
+        t.lrcId?.let { id -> store(key(t, id), t.lrcMtime, t.lrcFacts) }
+    }
+
+    private fun store(k: String, mtime: Long, f: Track.Facts?) {
+        if (f != null && mtime > 0) fresh[k] = mtime to code(f) else old[k]?.let { fresh[k] = it }
+    }
+
+    /** Valor guardado para o arquivo, se a data dele não mudou; senão, [compute] e guarda. */
+    private fun cached(k: String, mtime: Long, compute: () -> String): String {
+        if (mtime > 0) {
+            val e = old[k]
+            if (e != null && e.first == mtime) { fresh[k] = e; return e.second }
+        }
+        val v = compute()
+        if (mtime > 0) fresh[k] = mtime to v
+        return v
+    }
+
+    private fun readText(t: Track, id: String): String =
+        ctx.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(t.tree, id))
+            ?.use { String(it.readBytes(), Charsets.UTF_8) } ?: ""
+
+    /** Lê o .ttml e o .lrc que ainda não foram lidos (cada um com a própria sincronia). */
+    private fun readLyrics(t: Track) {
+        val ttml = t.ttmlId
+        if (ttml != null && t.ttmlFacts == null) {
+            val v = cached(key(t, ttml), t.ttmlMtime) {
+                try { code(ttmlFacts(readText(t, ttml))) } catch (_: Exception) { "N0" }
+            }
+            t.ttmlFacts = facts(v)
+        }
+        val lrc = t.lrcId
+        if (lrc != null && t.lrcFacts == null) {
+            val v = cached(key(t, lrc), t.lrcMtime) {
+                try { code(lrcFacts(readText(t, lrc))) } catch (_: Exception) { "N0" }
+            }
+            t.lrcFacts = facts(v)
+        }
+    }
+
+    /**
+     * Grava o cache. Com a leitura completa, fica só o que foi usado agora (some o que é de arquivos
+     * que não existem mais). Incompleta, mantém também o que já estava guardado.
+     */
+    private fun save(complete: Boolean) {
+        if (fresh.isEmpty() && !complete) return
+        val all = if (complete) fresh else old + fresh
+        val o = JSONObject()
+        for ((k, v) in all) o.put(k, JSONArray().put(v.first).put(v.second))
+        try {
+            val tmp = File(file.path + ".part")
+            tmp.writeText(o.toString())
+            tmp.renameTo(file)
+        } catch (_: Exception) {}
+    }
+}

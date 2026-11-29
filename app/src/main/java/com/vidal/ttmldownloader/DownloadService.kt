@@ -48,8 +48,11 @@ class DownloadService : Service() {
         active = true
 
         Job.running = true; Job.stop = false; Job.finished = false
-        Job.done = 0; Job.total = Job.tracks.size; Job.counts = Counts(); Job.current = null
-        for (t in Job.tracks) { t.status = ""; t.state = State.PENDING }
+        // Só as músicas selecionadas, se houver seleção
+        val only = Job.only
+        val list = Job.tracks.filter { only == null || "${it.tree}|${it.docId}" in only }
+        Job.done = 0; Job.total = list.size; Job.counts = Counts(); Job.current = null
+        for (t in list) { t.status = ""; t.state = State.PENDING }
         Job.onNotify = { notifyProgress() }
 
         if (Build.VERSION.SDK_INT >= 29) startForeground(ID, progressNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -61,7 +64,7 @@ class DownloadService : Service() {
 
         Thread {
             try {
-                Downloader(this).run()
+                if (Job.fixing) Downloader(this).runFix() else Downloader(this).run()
             } finally {
                 Job.main.post { finish() }
             }
@@ -92,7 +95,7 @@ class DownloadService : Service() {
             this, 1, Intent(this, DownloadService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val title = if (Job.stop) "Stopping after this song…" else "Downloading lyrics"
+        val title = if (Job.stop) "Stopping after this song…" else if (Job.fixing) "Fixing censored words" else "Downloading lyrics"
         val text = "${nf.format(Job.done)} of ${nf.format(Job.total)}" + (Job.current?.let { "  ·  ${it.title}" } ?: "")
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_download)
@@ -113,12 +116,13 @@ class DownloadService : Service() {
 
     private fun doneNotification(): Notification {
         val c = Job.counts
-        val parts = mutableListOf("${nf.format(c.ttml)} TTML", "${nf.format(c.lrcSynced + c.lrcPlain)} LRC")
-        if (c.none > 0) parts += "${nf.format(c.none)} missing"
+        val parts = if (Job.fixing) mutableListOf("${nf.format(c.fixed)} fixed").apply { if (c.notFixed > 0) add("${nf.format(c.notFixed)} couldn't fix") }
+            else mutableListOf("${nf.format(c.ttml)} TTML", "${nf.format(c.lrcSynced + c.lrcPlain)} LRC")
+        if (c.none > 0 && !Job.fixing) parts += "${nf.format(c.none)} missing"
         if (c.errors > 0) parts += "${nf.format(c.errors)} errors"
         return Notification.Builder(this, CHANNEL_DONE)
             .setSmallIcon(if (c.errors > 0) R.drawable.ic_error else R.drawable.ic_check)
-            .setContentTitle(if (Job.stop) "Download stopped" else "Lyrics downloaded")
+            .setContentTitle(if (Job.fixing) (if (Job.stop) "Fix stopped" else "Censored words fixed") else if (Job.stop) "Download stopped" else "Lyrics downloaded")
             .setContentText(parts.joinToString("  ·  "))
             .setAutoCancel(true)
             .setContentIntent(openApp())

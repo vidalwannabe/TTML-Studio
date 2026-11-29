@@ -10,6 +10,7 @@ import android.graphics.drawable.ColorDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.text.InputType
 import android.view.Gravity
@@ -39,58 +40,207 @@ class MainActivity : Activity(), Job.Listener {
     private lateinit var ui: Ui
     private val p get() = ui.p
     private lateinit var adapter: TrackAdapter
+    private lateinit var list: ListView
+    /** Faixa de baixo com o cartão flutuante ([dock]): o espaço que muda ([panel]) e os botões. */
+    private lateinit var fabBox: LinearLayout
+    private lateinit var dock: LinearLayout
+    private lateinit var panel: LinearLayout
+    /** O que o [panel] mostra agora. */
+    private var panelMode = Panel.NONE
+    private enum class Panel { NONE, PROGRESS, REPORT, FIX, CONVERT, CONVERT_REPORT }
+    private lateinit var deleteButton: ImageView
+    private lateinit var selBar: LinearLayout
+    private lateinit var selText: TextView
+    private lateinit var root: android.widget.FrameLayout
+    /** Destaque da primeira abertura em volta do botão de Settings; nulo quando não aparece. */
+    private var spotlight: Spotlight? = null
 
     // Partes da tela que mudam
-    private lateinit var folderCard: LinearLayout
     private lateinit var libraryHeader: LinearLayout
-    private lateinit var refreshButton: ImageView
+    private lateinit var rescanButton: ImageView
+    private lateinit var settingsButton: ImageView
+    private lateinit var sortButton: ImageView
     private lateinit var download: LinearLayout
-    private lateinit var progressCard: LinearLayout
-    private lateinit var progressBadge: ImageView
+    // Progresso (dentro do cartão flutuante)
+    private lateinit var progressView: LinearLayout
     private lateinit var progressTitle: TextView
     private lateinit var progressPercent: TextView
     private lateinit var progressBar: ProgressBar
     private lateinit var progressDetail: TextView
-    private lateinit var progressPills: LinearLayout
     private lateinit var librarySummary: TextView
+    private lateinit var scanCount: TextView
     private lateinit var scanSpinner: ProgressBar
     private lateinit var chips: LinearLayout
     private lateinit var empty: LinearLayout
     private lateinit var emptyBadge: ImageView
     private lateinit var emptyTitle: TextView
     private lateinit var emptyText: TextView
+    private lateinit var emptyAdd: LinearLayout
 
     @Volatile private var scanning = false
+    /** Músicas achadas até agora no scan em andamento; -1 quando não há contagem para mostrar. */
+    private var scanFound = -1
+    /** Geração da leitura em segundo plano ([TrackInfoReader]); mudar o número cancela a leitura em andamento. */
+    @Volatile private var infoGen = 0
+    /** Leitura em andamento (para mostrar o avanço nos chips); nulo quando não há leitura. */
+    @Volatile private var infoReader: TrackInfoReader? = null
+    private var wasRunning = false
+    private var wasConverting = false
     private val running get() = Job.running
     private val stop get() = Job.stop
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ui = Ui(this, Palette(this))
-        window.statusBarColor = p.bg
-        window.navigationBarColor = p.bg
 
-        adapter = TrackAdapter(ui, tracks)
-        val list = ListView(this).apply {
+        adapter = TrackAdapter(ui, tracks, CoverLoader(this, ui.dp(52))) { openPreview(it) }
+        adapter.canSelect = { !running && !Job.converting }
+        adapter.sort = Sort.of(prefs.getString("sort", null))
+        adapter.ascending = prefs.getBoolean("sortAsc", adapter.sort.natural)
+        adapter.onSelectionChanged = { renderSelection() }
+        // Álbum aberto: as músicas dele vão para a frente da leitura da sincronia
+        adapter.onAlbumOpened = { infoReader?.prioritize(it) }
+        list = ListView(this).apply {
             setBackgroundColor(p.bg)
             divider = ColorDrawable(0)
             dividerHeight = ui.dp(8)
             selector = ColorDrawable(0)
             clipToPadding = false
-            setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(28))
+            clipChildren = false
+            // Espaço embaixo para o botão fixo não cobrir a última música
+            setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(100))
             isVerticalScrollBarEnabled = false
+        }
+        // O botão de download fica fixo embaixo (criado antes do cabeçalho, que o usa)
+        download = ui.primaryButton("Download lyrics", R.drawable.ic_download).apply {
+            setOnClickListener {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                if (running) stopDownload() else startDownload()
+            }
         }
         list.addHeaderView(buildHeader(), null, false)
         list.addFooterView(buildFooter(), null, false)
         list.adapter = adapter
-        setContentView(list)
-        renderFolders()
-        if (!running) rescan(cacheFirst = true)
+        // Apagar todas as letras: botão pequeno, só o ícone, à direita do Download
+        deleteButton = ui.iconButton(R.drawable.ic_delete, p.error, "Delete all lyrics", p.errorContainer, 56).apply {
+            setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmDeleteLyrics() }
+        }
+        buildDock()
+        // Barra de seleção, fixa no topo: quantas músicas, "Select all" e um X para limpar
+        selText = ui.text("", 16f, p.onPrimaryContainer, ui.medium)
+        selBar = ui.horizontal().apply {
+            setBackgroundColor(p.primaryContainer)
+            setPadding(ui.dp(8), ui.dp(6), ui.dp(12), ui.dp(6))
+            elevation = ui.dp(4).toFloat()
+            visibility = View.GONE
+            addView(ui.iconButton(R.drawable.ic_close, p.onPrimaryContainer, "Clear selection", 0x00000000, 44).apply {
+                setOnClickListener { adapter.clearSelection() }
+            })
+            addView(ui.hgap(6))
+            addView(selText, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(ui.textButton("Select all").apply { setTextColor(p.onPrimaryContainer); setOnClickListener { adapter.selectAllVisible() } })
+        }
+        root = android.widget.FrameLayout(this).apply {
+            setBackgroundColor(p.bg)
+            addView(list, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(fabBox, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+            addView(selBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        }
+        setContentView(root)
+        // Barras do sistema transparentes: o topo fica abaixo da barra de status e o cartão
+        // flutuante acima da barra de navegação (a lista passa por trás dela)
+        ui.edgeToEdge(this)
+        ui.onInsets(root) { b ->
+            root.setPadding(b.left, b.top, b.right, 0)
+            fabBox.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12) + b.bottom)
+        }
+        renderLayout()
+        // Ao abrir: mostra a lista guardada, sem procurar de novo (a procura completa é o botão Rescan)
+        if (!running) {
+            if (tracks.isEmpty()) openFromCache()
+            else { adapter.refresh(); renderLibrary(); readInfo() } // o app continuava aberto na memória: mantém a lista
+        }
+        maybeSpotlight()
+    }
+
+    /**
+     * Abertura do app: monta a lista com o que está guardado ([Scanner] com useCacheOnly) e aplica a
+     * sincronia guardada ([TrackInfoReader.applyCached]) antes de mostrar, sem abrir arquivos. Só
+     * procura nas pastas quando ainda não existe lista guardada (ou ela não cobre todas as pastas).
+     */
+    private fun openFromCache() {
+        val folders = MusicFolder.load(prefs)
+        if (folders.isEmpty()) return
+        scanning = true; scanFound = -1
+        updateRescanButton(); renderLibrary()
+        Thread {
+            val r = try { Scanner(this).scan(folders, useCacheOnly = true) } catch (_: Exception) { null }
+            if (r != null) TrackInfoReader.applyCached(this, r.tracks)
+            runOnUiThread {
+                scanning = false
+                updateRescanButton()
+                if (r == null) { rescan(); return@runOnUiThread }
+                applyScan(r)
+                readInfo()
+                if (Job.needsRescan && Job.listener === this) { Job.needsRescan = false; rescan() }
+            }
+        }.start()
+    }
+
+    /** Atualiza a barra de seleção e os textos dos botões (baixar/apagar só o selecionado). */
+    private fun renderSelection() {
+        val n = adapter.selected.size
+        selBar.visibility = if (n > 0) View.VISIBLE else View.GONE
+        selText.text = plural(n, "lyric selected", "lyrics selected")
+        deleteButton.contentDescription = if (n > 0) "Delete the selected lyrics" else "Delete all lyrics"
+        setDownloadButton()
+    }
+
+    /** Voltar com músicas selecionadas: limpa a seleção em vez de sair. */
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (adapter.selecting) adapter.clearSelection() else super.onBackPressed()
+    }
+
+    /**
+     * Primeira abertura depois de instalar: escurece a tela com um recorte em volta do botão de
+     * Settings e o texto "Setup first". Tocar no botão abre Settings e o destaque não volta mais
+     * (preferência "welcomed"; quem já tinha visto o antigo aviso "Welcome" ou já tem pastas não vê).
+     */
+    private fun maybeSpotlight() {
+        if (prefs.getBoolean("welcomed", false) || MusicFolder.load(prefs).isNotEmpty()) return
+        val s = Spotlight(this, settingsButton, "Setup first") { openSettings() }
+        spotlight = s
+        root.addView(s, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        s.start()
+    }
+
+    private fun openSettings() {
+        spotlight?.let { s ->
+            prefs.edit().putBoolean("welcomed", true).apply()
+            root.removeView(s)
+            spotlight = null
+        }
+        startActivity(Intent(this, SettingsActivity::class.java))
+    }
+
+    /** Abre a prévia da letra (com a música tocando) em estilo karaokê. */
+    private fun openPreview(t: Track) {
+        val lyricsId = t.ttmlId ?: t.lrcId ?: return
+        startActivity(Intent(this, LyricsPreviewActivity::class.java)
+            .putExtra("tree", t.tree.toString())
+            .putExtra("audio", t.docId)
+            .putExtra("lyrics", lyricsId)
+            .putExtra("lyricsName", if (t.ttmlId != null) t.base + ".ttml" else t.base + ".lrc")
+            .putExtra("dir", t.dirId)
+            .putExtra("title", t.title)
+            .putExtra("album", t.folder))
     }
 
     // ---------------------------------------------------------------- tela
 
     private fun buildHeader(): View = ui.vertical().apply {
+        clipChildren = false // a faixa de chips passa da margem da lista até as bordas da tela
         // Topo: logo, nome, uma frase e a engrenagem (Settings)
         addView(ui.horizontal().apply {
             setPadding(ui.dp(4), ui.dp(22), 0, ui.dp(20))
@@ -100,7 +250,7 @@ class MainActivity : Activity(), Job.Listener {
                 contentDescription = getString(R.string.app_name)
             })
             addView(ui.hgap(12))
-            // Título e frase numa linha só, para caber ao lado dos botões de refresh e de Settings
+            // Título e frase numa linha só, para caber ao lado do botão de Settings
             addView(ui.vertical().apply {
                 addView(ui.text(getString(R.string.app_name), 20f, p.onSurface, ui.bold).apply {
                     // Encolhe o título (de 20 até 15 sp) para caber numa linha em telas estreitas
@@ -109,55 +259,17 @@ class MainActivity : Activity(), Job.Listener {
                 }, ui.lp(h = ui.dp(28)))
                 addView(ui.text("Synced lyrics for your music", 13f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
             }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            refreshButton = ui.iconButton(R.drawable.ic_refresh, p.onSurfaceVariant, "Look for changes in your folders", p.surface, 40).apply {
-                setOnClickListener { rescan(announce = true) }
+            // Rescan (relê tudo do zero) ao lado do botão de Settings, no mesmo estilo
+            rescanButton = ui.iconButton(R.drawable.ic_refresh, p.onSurfaceVariant, "Rescan all folders", p.surface, 40).apply {
+                setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); rescan(full = true) }
             }
-            addView(refreshButton)
-            addView(ui.hgap(6))
-            addView(ui.iconButton(R.drawable.ic_settings, p.onSurfaceVariant, "Settings", p.surface, 40).apply {
-                setOnClickListener { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }
-            })
+            addView(rescanButton)
+            addView(ui.hgap(8))
+            settingsButton = ui.iconButton(R.drawable.ic_settings, p.onSurfaceVariant, "Settings", p.surface, 40).apply {
+                setOnClickListener { openSettings() }
+            }
+            addView(settingsButton)
         })
-
-        folderCard = ui.card(); addView(folderCard)
-
-        // Botão principal
-        download = ui.primaryButton("Download lyrics", R.drawable.ic_download).apply {
-            setOnClickListener { if (running) stopDownload() else startDownload() }
-        }
-        addView(download, ui.lp().apply { topMargin = ui.dp(4); bottomMargin = ui.dp(16) })
-
-        // Progresso (aparece quando começa a baixar)
-        progressCard = ui.card().apply {
-            visibility = View.GONE
-            progressBadge = ui.badge(R.drawable.ic_hourglass, Tone(p.primaryContainer, p.onPrimaryContainer), 36, 18)
-            progressTitle = ui.text("", 17f, p.onSurface, ui.medium)
-            progressPercent = ui.text("", 15f, p.primary, ui.medium)
-            addView(ui.horizontal().apply {
-                addView(progressBadge); addView(ui.hgap(12))
-                addView(progressTitle, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(progressPercent)
-            })
-            progressBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-                isIndeterminate = false
-                // Barra grossa e arredondada nas pontas
-                progressDrawable = android.graphics.drawable.LayerDrawable(arrayOf(
-                    ui.rounded(p.surfaceVariant, 50),
-                    android.graphics.drawable.ClipDrawable(ui.rounded(p.primary, 50), Gravity.START, android.graphics.drawable.ClipDrawable.HORIZONTAL),
-                )).apply {
-                    setId(0, android.R.id.background); setId(1, android.R.id.progress)
-                }
-            }
-            addView(progressBar, ui.lp(h = ui.dp(8)).apply { topMargin = ui.dp(16); bottomMargin = ui.dp(10) })
-            progressDetail = ui.text("", 13.5f, p.onSurfaceVariant).apply { maxLines = 2 }
-            addView(progressDetail)
-            progressPills = ui.horizontal()
-            addView(HorizontalScrollView(context).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(progressPills)
-            }, ui.lp().apply { topMargin = ui.dp(12) })
-        }
-        addView(progressCard)
 
         // Biblioteca: título, resumo e filtros (somem quando não há pasta escolhida)
         libraryHeader = ui.vertical()
@@ -171,14 +283,67 @@ class MainActivity : Activity(), Job.Listener {
             }
             addView(scanSpinner)
         })
-        librarySummary = ui.text("", 13.5f, p.onSurfaceVariant).apply { setPadding(ui.dp(4), ui.dp(2), ui.dp(4), 0) }
-        libraryHeader.addView(librarySummary)
-        chips = ui.horizontal().apply { setPadding(ui.dp(2), ui.dp(12), ui.dp(2), ui.dp(12)) }
+        // Resumo à esquerda e, durante o scan, a contagem de músicas subindo à direita
+        librarySummary = ui.text("", 13.5f, p.onSurfaceVariant)
+        scanCount = ui.text("", 13.5f, p.primary, ui.bold).apply {
+            fontFeatureSettings = "tnum"   // números de largura fixa, para o texto não tremer ao subir
+            visibility = View.GONE
+        }
+        libraryHeader.addView(ui.horizontal().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ui.dp(4), ui.dp(2), ui.dp(4), 0)
+            addView(librarySummary, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(scanCount, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(12) })
+        })
+        // Busca por música, artista ou álbum e, à direita, o botão de ordenar
+        val searchRow = ui.horizontal()
+        libraryHeader.addView(searchRow, ui.lp().apply { topMargin = ui.dp(12) })
+        searchRow.addView(ui.horizontal().apply {
+            background = ui.rounded(p.surface, 50)
+            setPadding(ui.dp(16), 0, ui.dp(6), 0)
+            addView(ui.icon(R.drawable.ic_search, p.onSurfaceVariant, 20))
+            val box = EditText(context).apply {
+                hint = "Search songs, artists or albums"
+                setHintTextColor(ui.alpha(p.onSurfaceVariant, 0.7f))
+                setTextColor(p.onSurface)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
+                background = null
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT
+                setPadding(ui.dp(12), ui.dp(12), ui.dp(4), ui.dp(12))
+                imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            }
+            val clear = ui.iconButton(R.drawable.ic_close, p.onSurfaceVariant, "Clear search", 0x00000000, 40).apply {
+                visibility = View.GONE
+                setOnClickListener { box.setText("") }
+            }
+            box.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    clear.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                    adapter.query = s?.toString() ?: ""
+                    renderLibrary()
+                }
+            })
+            addView(box, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(clear)
+        }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        sortButton = ui.iconButton(R.drawable.ic_sort, p.onSurfaceVariant, "", p.surface, 48).apply {
+            setOnClickListener { showSortMenu(it) }
+        }
+        searchRow.addView(ui.hgap(8))
+        searchRow.addView(sortButton)
+        updateSortButton()
+        // Chips numa faixa que rola para o lado. A faixa vai de uma borda à outra da tela (passa por
+        // cima da margem da lista): um chip cortado na borda mostra que há mais.
+        chips = ui.horizontal().apply { setPadding(ui.dp(18), ui.dp(12), ui.dp(16), ui.dp(12)) }
+        libraryHeader.clipChildren = false
         libraryHeader.addView(HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
-            clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_NEVER
             addView(chips)
-        })
+        }, ui.lp().apply { leftMargin = -ui.dp(16); rightMargin = -ui.dp(16) })
     }
 
     private fun buildFooter(): View = ui.vertical().apply {
@@ -188,89 +353,61 @@ class MainActivity : Activity(), Job.Listener {
             emptyBadge = ui.badge(R.drawable.ic_folder, Tone(p.primaryContainer, p.onPrimaryContainer), 72, 34)
             emptyTitle = ui.text("", 17f, p.onSurface, ui.medium).apply { gravity = Gravity.CENTER }
             emptyText = ui.text("", 14f, p.onSurfaceVariant).apply { gravity = Gravity.CENTER }
+            // Sem pastas: botão que abre o seletor de pastas
+            emptyAdd = ui.tonalButton("Add folders", R.drawable.ic_add).apply {
+                visibility = View.GONE
+                setOnClickListener { pickFolders() }
+            }
             addView(emptyBadge)
             addView(emptyTitle, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(16) })
             addView(emptyText, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(4) })
+            addView(emptyAdd, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(18) })
         }
         addView(empty)
     }
 
     private fun hasContact() = prefs.getString("email", "")!!.contains('@') && prefs.getString("link", "")!!.isNotBlank()
 
-    /** Cartão das pastas: uma linha por pasta (com o número de músicas e um botão para tirar) e o botão Add folders. */
-    private fun renderFolders() {
-        folderCard.removeAllViews()
-        val folders = MusicFolder.load(prefs)
-        folderCard.addView(ui.cardTitle(
-            R.drawable.ic_folder, "Music folders",
-            if (folders.isEmpty()) null else ui.pill(nf.format(folders.size), Tone(p.surfaceVariant, p.onSurfaceVariant)),
-        ))
-        folderCard.addView(ui.space(12))
-        if (folders.isEmpty()) {
-            folderCard.addView(ui.text(
-                "Choose where your music is. The app looks for .flac and .mp3 files there and in every folder inside.",
-                14f, p.onSurfaceVariant,
-            ).apply { setPadding(0, 0, 0, ui.dp(14)) })
-        }
-        for (f in folders) {
-            val songs = folderCounts[f.docId]
-            folderCard.addView(ui.horizontal().apply {
-                background = ui.rounded(p.surfaceVariant, 18)
-                setPadding(ui.dp(14), ui.dp(6), ui.dp(6), ui.dp(6))
-                addView(ui.icon(R.drawable.ic_folder, p.primary, 22))
-                addView(ui.hgap(12))
-                addView(ui.vertical().apply {
-                    addView(ui.text(f.name, 15f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
-                    addView(ui.text(f.path + if (songs == null) "" else "  ·  " + plural(songs, "song", "songs"), 12.5f, p.onSurfaceVariant).apply {
-                        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.START
-                    })
-                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(ui.iconButton(R.drawable.ic_close, p.onSurfaceVariant, "Remove folder").apply {
-                    setOnClickListener { removeFolder(f) }
-                })
-            }, ui.lp().apply { bottomMargin = ui.dp(8) })
-        }
-        folderCard.addView(ui.horizontal().apply {
-            addView(ui.tonalButton("Add folders", R.drawable.ic_add).apply { setOnClickListener { pickFolders() } })
-            addView(View(context), ui.lp(0, 1, 1f))
-            // Apagar todas as letras das pastas, para baixar de novo do zero
-            if (folders.isNotEmpty()) addView(ui.textButton("Delete all lyrics").apply {
-                setTextColor(p.error)
-                background = ui.touchable(0x00000000, 50, p.error)
-                setOnClickListener { confirmDeleteLyrics() }
-            })
-        }, ui.lp().apply { topMargin = ui.dp(4) })
-        // Sem pasta, só o cartão "Music folders" aparece: somem o botão de download, o refresh,
-        // o progresso e a lista de músicas.
-        val none = folders.isEmpty()
-        download.visibility = if (none) View.GONE else View.VISIBLE
-        refreshButton.visibility = if (none) View.GONE else View.VISIBLE
+    /**
+     * Partes da tela que dependem de haver pastas. Sem pasta (elas ficam em Settings), somem o
+     * botão de download, o Rescan, o progresso e a lista de músicas, e aparece um aviso para
+     * adicionar pastas.
+     */
+    private fun renderLayout() {
+        val none = MusicFolder.load(prefs).isEmpty()
+        fabBox.visibility = if (none) View.GONE else View.VISIBLE
+        deleteButton.visibility = if (running) View.GONE else View.VISIBLE
         libraryHeader.visibility = if (none) View.GONE else View.VISIBLE
-        if (none && !running) progressCard.visibility = View.GONE
+        rescanButton.visibility = if (none) View.GONE else View.VISIBLE
+        renderDock()
+        updateRescanButton()
         if (::empty.isInitialized) renderLibrary()
     }
 
     /** Pergunta antes de apagar todos os .ttml e .lrc das pastas escolhidas. Não dá para desfazer. */
     private fun confirmDeleteLyrics() {
         if (running) { toast("Wait until the download finishes, or tap Stop."); return }
+        if (Job.converting) { toast("Wait for the TTML conversion to finish."); return }
         if (scanning) { toast("Wait for the song search to finish."); return }
-        val ttml = tracks.count { it.ttmlId != null }
-        val lrc = tracks.count { it.lrcId != null }
-        if (ttml + lrc == 0) { toast("There are no lyrics in these folders."); return }
+        val sel = adapter.selecting
+        val target = if (sel) adapter.selectedTracks() else tracks.toList()
+        val ttml = target.count { it.ttmlId != null }
+        val lrc = target.count { it.lrcId != null }
+        if (ttml + lrc == 0) { toast(if (sel) "The selected songs have no lyrics." else "There are no lyrics in these folders."); return }
         android.app.AlertDialog.Builder(this)
-            .setTitle("Delete all lyrics?")
+            .setTitle(if (sel) "Delete ${plural(target.size, "lyric", "lyrics")}?" else "Delete all lyrics?")
             .setMessage(
                 "This deletes ${plural(ttml, "TTML file", "TTML files")} and ${plural(lrc, "LRC file", "LRC files")} " +
-                    "from your music folders. Your music files stay. This can't be undone.",
+                    (if (sel) "of the selected lyrics. " else "from your music folders. ") + "Your music files stay. This can't be undone.",
             )
-            .setPositiveButton("Delete") { _, _ -> deleteLyrics() }
+            .setPositiveButton("Delete") { _, _ -> deleteLyrics(target) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun deleteLyrics() {
-        scanning = true; setRefreshing(true); renderLibrary()
-        val list = tracks.toList()
+    private fun deleteLyrics(list: List<Track>) {
+        adapter.clearSelection()
+        scanning = true; updateRescanButton(); renderLibrary()
         Thread {
             var deleted = 0; var failed = 0
             for (t in list) for (id in listOfNotNull(t.ttmlId, t.lrcId)) {
@@ -279,45 +416,154 @@ class MainActivity : Activity(), Job.Listener {
                 } catch (_: Exception) { failed++ }
             }
             runOnUiThread {
-                scanning = false; setRefreshing(false)
+                scanning = false; updateRescanButton()
                 toast("Deleted ${plural(deleted, "lyrics file", "lyrics files")}" + if (failed > 0) ", $failed failed." else ".")
                 rescan()
             }
         }.start()
     }
 
-    private fun removeFolder(f: MusicFolder) {
-        if (running) { toast("Wait until it finishes, or tap Stop."); return }
-        MusicFolder.save(prefs, MusicFolder.load(prefs).filter { it.docId != f.docId })
-        MusicFolder.releaseUnused(contentResolver, prefs)
-        renderFolders()
-        rescan()
+    /** Filtros da lista: os fixos e, com mais de uma pasta, um por pasta. */
+    private fun filters(): List<Filter> {
+        val folders = MusicFolder.load(prefs)
+        return Filter.FIXED + if (folders.size > 1) folders.map { Filter.folder(it) } else emptyList()
     }
 
-    /** Filtros da lista, com a contagem de cada um. */
+    /** Filtros da lista, com a contagem de cada um. Os lentos mostram um indicador até a leitura terminar. */
     private fun renderChips() {
         chips.removeAllViews()
-        for (f in Filter.values()) {
-            if (f == Filter.ERRORS && adapter.count(f) == 0 && adapter.filter != f) continue
-            val sel = adapter.filter == f
-            val tone = if (sel) Tone(p.primaryContainer, p.onPrimaryContainer) else Tone(0x00000000, p.onSurfaceVariant)
+        val all = filters()
+        // O filtro escolhido sumiu (pasta removida): volta para All
+        if (all.none { it.key == adapter.filter.key }) adapter.filter = Filter.ALL
+        val lyricsDone = tracks.all { it.lyricsRead }
+        for (f in all) {
+            val sel = adapter.filter.key == f.key
+            val loading = !scanning && f.slow && !lyricsDone
+            val n = adapter.count(f)
+            if (f.hideEmpty && n == 0 && !loading && !sel) continue
+            // Desligado: fundo branco (como a busca). Ligado: um tom de destaque mais forte.
+            val tone = if (sel) Tone(p.chipSelected, p.onPrimaryContainer) else Tone(p.surface, p.onSurfaceVariant)
             chips.addView(ui.horizontal().apply {
                 isClickable = true
-                background = ui.touchable(tone.container, 50, tone.content, if (sel) null else p.outline)
+                background = ui.touchable(tone.container, 50, tone.content)
                 setPadding(ui.dp(if (sel) 10 else 14), ui.dp(7), ui.dp(14), ui.dp(7))
                 if (sel) { addView(ui.icon(R.drawable.ic_check, tone.content, 16)); addView(ui.hgap(6)) }
-                addView(ui.text("${f.label}  ${nf.format(adapter.count(f))}", 13.5f, tone.content, ui.medium))
-                setOnClickListener { adapter.filter = f; renderLibrary() }
+                if (loading) {
+                    // Ainda lendo os arquivos: o que achou até agora, quanto da leitura já foi e um indicador
+                    val pct = infoPercent()
+                    addView(ui.text("${f.label}  ${nf.format(n)}", 13.5f, tone.content, ui.medium))
+                    addView(ui.hgap(8))
+                    addView(ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
+                        indeterminateTintList = ColorStateList.valueOf(tone.content)
+                    }, LinearLayout.LayoutParams(ui.dp(14), ui.dp(14)))
+                    if (pct != null) { addView(ui.hgap(6)); addView(ui.text("$pct%", 12.5f, ui.alpha(tone.content, 0.75f), ui.medium)) }
+                    contentDescription = "${f.label}, ${nf.format(n)} so far, checking files" + (pct?.let { ", $it percent" } ?: "")
+                } else {
+                    addView(ui.text("${f.label}  ${nf.format(n)}", 13.5f, tone.content, ui.medium))
+                }
+                contentDescription = (contentDescription ?: f.label).toString() + if (sel) ", selected" else ""
+                setOnClickListener {
+                    if (!sel) it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                    adapter.filter = f; renderLibrary()
+                }
             }, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = ui.dp(8) })
         }
     }
 
+    /** Quanto da leitura em segundo plano já foi (0 a 99), ou nulo sem leitura. */
+    private fun infoPercent(): Int? {
+        val r = infoReader ?: return null
+        if (r.total == 0) return null
+        return minOf(99, r.done.get() * 100 / r.total)
+    }
+
+    // ---------------------------------------------------------------- ordem
+
+    private fun updateSortButton() {
+        sortButton.contentDescription = "Sort: ${adapter.sort.label}, " + if (adapter.ascending) "ascending" else "descending"
+    }
+
+    private fun saveSort() {
+        prefs.edit().putString("sort", adapter.sort.key).putBoolean("sortAsc", adapter.ascending).apply()
+        updateSortButton()
+    }
+
+    /**
+     * Lista de ordenação: no topo, crescente/decrescente (muda na hora e a lista continua aberta);
+     * embaixo, as opções (escolher uma aplica e fecha). Cada opção começa na direção natural dela
+     * (A→Z, mais recente primeiro, mais letras faltando primeiro, mais músicas primeiro).
+     */
+    private fun showSortMenu(anchor: View) {
+        val box = ui.vertical().apply {
+            background = ui.rounded(p.surface, 24)
+            elevation = ui.dp(8).toFloat()
+            setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(8))
+        }
+        val popup = android.widget.PopupWindow(box, ui.dp(264), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            setBackgroundDrawable(ColorDrawable(0))
+            elevation = ui.dp(8).toFloat()
+        }
+        // Crescente / decrescente, como dois botões lado a lado
+        val toggle = ui.horizontal().apply {
+            background = ui.rounded(p.surfaceVariant, 50)
+            setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
+        }
+        fun renderToggle() {
+            toggle.removeAllViews()
+            for ((asc, label, icon) in listOf(Triple(true, "Ascending", R.drawable.ic_arrow_up), Triple(false, "Descending", R.drawable.ic_arrow_down))) {
+                val on = adapter.ascending == asc
+                val tone = if (on) Tone(p.primary, p.onPrimary) else Tone(0x00000000, p.onSurfaceVariant)
+                toggle.addView(ui.horizontal().apply {
+                    gravity = Gravity.CENTER
+                    isClickable = true
+                    background = ui.touchable(tone.container, 50, tone.content)
+                    setPadding(ui.dp(8), ui.dp(8), ui.dp(10), ui.dp(8))
+                    addView(ui.icon(icon, tone.content, 18)); addView(ui.hgap(6))
+                    addView(ui.text(label, 13.5f, tone.content, ui.medium))
+                    contentDescription = label + if (on) ", selected" else ""
+                    setOnClickListener {
+                        if (adapter.ascending != asc) {
+                            it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                            adapter.ascending = asc; saveSort(); renderToggle()
+                        }
+                    }
+                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+        }
+        renderToggle()
+        box.addView(toggle, ui.lp().apply { leftMargin = ui.dp(4); rightMargin = ui.dp(4); bottomMargin = ui.dp(6) })
+        for (s in Sort.values()) {
+            val on = adapter.sort == s
+            box.addView(ui.horizontal().apply {
+                isClickable = true
+                background = ui.touchable(if (on) p.primaryContainer else p.surface, 16)
+                setPadding(ui.dp(14), ui.dp(12), ui.dp(12), ui.dp(12))
+                addView(ui.text(s.label, 15f, if (on) p.onPrimaryContainer else p.onSurface, ui.medium), ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                if (on) addView(ui.icon(R.drawable.ic_check, p.onPrimaryContainer, 20))
+                contentDescription = s.label + if (on) ", selected" else ""
+                setOnClickListener {
+                    if (adapter.sort != s) { adapter.sort = s; adapter.ascending = s.natural; saveSort() }
+                    popup.dismiss()
+                }
+            }, ui.lp().apply { topMargin = ui.dp(2) })
+        }
+        popup.showAsDropDown(anchor, anchor.width - ui.dp(264), ui.dp(6))
+    }
+
     private fun plural(n: Int, one: String, many: String) = nf.format(n) + " " + if (n == 1) one else many
+
+    /** Contagem à direita do resumo: aparece só durante o scan, depois da primeira leitura. */
+    private fun showScanCount() {
+        val show = scanning && scanFound >= 0
+        scanCount.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) scanCount.text = plural(scanFound, "song", "songs")
+    }
 
     /** Resumo da biblioteca, filtros e mensagem de lista vazia. */
     private fun renderLibrary() {
         val n = tracks.size
         scanSpinner.visibility = if (scanning) View.VISIBLE else View.GONE
+        showScanCount()
         librarySummary.text = when {
             scanning -> "Looking for songs in your folders…"
             n == 0 -> "No songs yet."
@@ -328,62 +574,319 @@ class MainActivity : Activity(), Job.Listener {
         renderChips()
         val noFolders = MusicFolder.load(prefs).isEmpty()
         val showEmpty = adapter.count == 0
-        empty.visibility = if (showEmpty && !noFolders) View.VISIBLE else View.GONE
-        if (showEmpty) {
+        empty.visibility = if (showEmpty || noFolders) View.VISIBLE else View.GONE
+        empty.setPadding(ui.dp(24), ui.dp(if (noFolders) 72 else 28), ui.dp(24), ui.dp(12))
+        emptyAdd.visibility = if (noFolders) View.VISIBLE else View.GONE
+        if (showEmpty || noFolders) {
             val (icon, title, text) = when {
-                noFolders -> Triple(R.drawable.ic_folder, "No folders yet", "Tap “Add folders” and choose where your music is.")
+                noFolders -> Triple(R.drawable.ic_folder, "No music folders yet", "Choose where your music is to see your songs here. You can change your folders anytime in Settings.")
                 scanning -> Triple(R.drawable.ic_search, "Looking for songs…", "This can take a minute for big libraries.")
-                n == 0 -> Triple(R.drawable.ic_music, "No songs found", "The app looks for .flac and .mp3 files in the chosen folders and in every folder inside.")
+                n == 0 -> Triple(R.drawable.ic_music, "No songs found", "The app looks for .flac, .mp3, .m4a, .opus and .ogg files in the chosen folders and in every folder inside.")
                 else -> Triple(R.drawable.ic_check, "Nothing here", "Pick another filter to see the other songs.")
             }
             emptyBadge.setImageDrawable(getDrawable(icon)!!.mutate().apply { setTint(p.onPrimaryContainer) })
             emptyTitle.text = title
             emptyText.text = text
         }
+        renderDock() // o filtro Censored mostra o botão "Fix censored words"
     }
 
     private fun setDownloadButton() {
         when {
             running && stop -> ui.setTone(download, Tone(p.surfaceVariant, p.onSurfaceVariant), "Stopping after this song…", R.drawable.ic_hourglass)
             running -> ui.setTone(download, Tone(p.errorContainer, p.error), "Stop", R.drawable.ic_stop)
+            adapter.selecting -> ui.setTone(download, Tone(p.primary, p.onPrimary), "Download " + plural(adapter.selected.size, "lyric", "lyrics"), R.drawable.ic_download)
             else -> ui.setTone(download, Tone(p.primary, p.onPrimary), "Download lyrics", R.drawable.ic_download)
         }
     }
 
-    /** Atualiza o cartão de progresso com o estado do download ([Job]). */
-    private fun renderProgress() {
-        val done = Job.done; val total = Job.total; val c = Job.counts; val current = Job.current; val finished = !running
-        progressCard.visibility = View.VISIBLE
+    // ---------------------------------------------------------------- cartão flutuante
+
+    /**
+     * Cartão flutuante preso embaixo da tela: em cima, um espaço que muda conforme a situação
+     * ([renderDock]); embaixo, os botões Download e apagar. A [android.animation.LayoutTransition]
+     * anima o cartão abrindo e fechando.
+     */
+    private fun buildDock() {
+        progressTitle = ui.text("", 16f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        progressPercent = ui.text("", 14f, p.primary, ui.medium).apply { fontFeatureSettings = "tnum" }
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = false
+            // Barra grossa e arredondada nas pontas
+            progressDrawable = android.graphics.drawable.LayerDrawable(arrayOf(
+                ui.rounded(p.surfaceVariant, 50),
+                android.graphics.drawable.ClipDrawable(ui.rounded(p.primary, 50), Gravity.START, android.graphics.drawable.ClipDrawable.HORIZONTAL),
+            )).apply { setId(0, android.R.id.background); setId(1, android.R.id.progress) }
+        }
+        progressDetail = ui.text("", 13f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        progressView = ui.vertical().apply {
+            addView(ui.horizontal().apply {
+                addView(progressTitle, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(progressPercent)
+            })
+            addView(progressBar, ui.lp(h = ui.dp(6)).apply { topMargin = ui.dp(10); bottomMargin = ui.dp(8) })
+            addView(progressDetail)
+        }
+        panel = ui.vertical().apply {
+            setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(12))
+            visibility = View.GONE
+        }
+        dock = ui.vertical().apply {
+            background = ui.rounded(p.surface, 28)
+            elevation = ui.dp(6).toFloat()
+            setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
+            layoutTransition = android.animation.LayoutTransition().apply {
+                enableTransitionType(android.animation.LayoutTransition.CHANGING)
+                setDuration(180)
+            }
+            addView(panel)
+            addView(ui.horizontal().apply {
+                addView(download, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.hgap(10))
+                addView(deleteButton)
+            })
+        }
+        fabBox = ui.vertical().apply {
+            setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
+            clipToPadding = false
+            addView(dock)
+            // A lista ganha espaço embaixo do tamanho do cartão, para ele não cobrir a última música
+            addOnLayoutChangeListener { v, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                if (bottom - top != oldBottom - oldTop) {
+                    val h = v.height + ui.dp(4)
+                    list.post { list.setPadding(list.paddingLeft, list.paddingTop, list.paddingRight, h) }
+                }
+            }
+        }
+    }
+
+    /** O que o espaço de cima do cartão flutuante mostra agora. */
+    private fun dockMode(): Panel {
+        val idle = !scanning && MusicFolder.load(prefs).isNotEmpty()
+        return when {
+            running || Job.converting -> Panel.PROGRESS
+            Job.finished -> Panel.REPORT
+            Job.convertResult != null -> Panel.CONVERT_REPORT
+            adapter.filter.key == Filter.CENSORED.key && idle -> Panel.FIX
+            adapter.filter.key == Filter.TTML.key && idle -> Panel.CONVERT
+            else -> Panel.NONE
+        }
+    }
+
+    /** Atualiza o cartão flutuante: progresso, relatório da rodada ou o botão "Fix censored words". */
+    private fun renderDock(force: Boolean = false) {
+        if (!::panel.isInitialized) return
+        val mode = dockMode()
+        if (mode != panelMode || force) {
+            panelMode = mode
+            panel.removeAllViews()
+            when (mode) {
+                Panel.PROGRESS -> { (progressView.parent as? ViewGroup)?.removeView(progressView); panel.addView(progressView) }
+                Panel.REPORT -> panel.addView(reportView())
+                Panel.FIX -> panel.addView(fixView())
+                Panel.CONVERT -> panel.addView(convertView())
+                Panel.CONVERT_REPORT -> panel.addView(convertReportView())
+                Panel.NONE -> {}
+            }
+            panel.visibility = if (mode == Panel.NONE) View.GONE else View.VISIBLE
+        }
+        if (mode == Panel.PROGRESS) updateProgress()
+    }
+
+    /** Progresso do download (ou do Fix) em andamento ([Job]). */
+    private fun updateProgress() {
+        if (Job.converting && !running) {
+            val done = Job.convertDone; val total = Job.convertTotal
+            progressBar.max = maxOf(total, 1); progressBar.progress = done
+            progressPercent.text = if (total == 0) "" else "${done * 100 / total}%"
+            progressTitle.text = "Converting TTML…"
+            progressDetail.text = "${nf.format(done)} of ${nf.format(total)}  ·  " + if (Job.convertToApple) "to Apple Music format" else "to standard TTML"
+            return
+        }
+        val done = Job.done; val total = Job.total; val current = Job.current
         progressBar.max = maxOf(total, 1)
         progressBar.progress = done
         progressPercent.text = if (total == 0) "" else "${done * 100 / total}%"
+        progressTitle.text = when {
+            stop -> "Stopping after this song…"
+            Job.fixing -> "Fixing censored words…"
+            else -> "Downloading lyrics…"
+        }
+        progressDetail.text = "${nf.format(done)} of ${nf.format(total)}" + (current?.let { "  ·  ${it.title}" } ?: "")
+    }
+
+    /** Relatório da rodada que terminou, com um X para fechar. */
+    private fun reportView(): View = ui.vertical().apply {
+        val c = Job.counts
         val (icon, tone) = when {
-            !finished -> R.drawable.ic_hourglass to Tone(p.primaryContainer, p.onPrimaryContainer)
             c.errors > 0 -> R.drawable.ic_error to Tone(p.errorContainer, p.error)
             else -> R.drawable.ic_check to Tone(p.successContainer, p.success)
         }
-        progressBadge.setImageDrawable(getDrawable(icon)!!.mutate().apply { setTint(tone.content) })
-        (progressBadge.background.mutate() as android.graphics.drawable.GradientDrawable).setColor(tone.container)
-        progressTitle.text = when {
-            !finished -> "Downloading lyrics…"
+        val title = when {
             stop -> "Stopped"
-            else -> "Done"
+            Job.fixing -> "Censored words fixed"
+            else -> "Download finished"
         }
-        progressDetail.text = if (!finished && current != null) "${nf.format(done)} of ${nf.format(total)}  ·  now: ${current.title}"
-        else "${nf.format(done)} of ${plural(total, "song", "songs")} checked"
-        progressPills.removeAllViews()
-        fun add(n: Int, label: String, tone: Tone, always: Boolean = false) {
+        addView(ui.horizontal().apply {
+            addView(ui.badge(icon, tone, 32, 18))
+            addView(ui.hgap(10))
+            addView(ui.vertical().apply {
+                addView(ui.text(title, 16f, p.onSurface, ui.medium))
+                addView(ui.text("${nf.format(Job.done)} of ${plural(Job.total, "song", "songs")} checked", 12.5f, p.onSurfaceVariant))
+            }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(ui.iconButton(R.drawable.ic_close, p.onSurfaceVariant, "Close the summary", 0x00000000, 40).apply {
+                setOnClickListener { Job.finished = false; renderDock() }
+            })
+        })
+        val pills = ui.horizontal()
+        fun add(n: Int, label: String, t: Tone, always: Boolean = false) {
             if (n == 0 && !always) return
-            if (progressPills.childCount > 0) progressPills.addView(ui.hgap(8))
-            progressPills.addView(ui.pill("$label  ${nf.format(n)}", tone))
+            if (pills.childCount > 0) pills.addView(ui.hgap(6))
+            pills.addView(ui.pill("$label  ${nf.format(n)}", t))
         }
-        add(c.ttml, "TTML", Tone(p.successContainer, p.success), always = true)
-        add(c.lrcSynced + c.lrcPlain, "LRC", Tone(p.infoContainer, p.info), always = true)
-        add(c.none, "missing", Tone(p.warningContainer, p.warning))
-        add(c.hasLrc + c.keptLrc, "kept LRC", Tone(p.surfaceVariant, p.onSurfaceVariant))
-        add(c.uncensored, "words fixed", Tone(p.successContainer, p.success))
-        add(c.skipped, "skipped", Tone(p.surfaceVariant, p.onSurfaceVariant))
+        val okTone = Tone(p.successContainer, p.success)
+        val neutral = Tone(p.surfaceVariant, p.onSurfaceVariant)
+        if (Job.fixing) {
+            add(c.fixed, "fixed", okTone, always = true)
+            add(c.uncensored, "words fixed", okTone)
+            add(c.notFixed, "couldn't fix", Tone(p.warningContainer, p.warning))
+        } else {
+            add(c.ttml, "TTML", okTone, always = true)
+            add(c.lrcSynced + c.lrcPlain, "LRC", Tone(p.infoContainer, p.info), always = true)
+            add(c.none, "missing", Tone(p.warningContainer, p.warning))
+            add(c.hasLrc + c.keptLrc, "kept LRC", neutral)
+            add(c.uncensored, "words fixed", okTone)
+            add(Job.skippedHasLyrics, "skipped, had lyrics", neutral)
+        }
         add(c.errors, "errors", Tone(p.errorContainer, p.error))
+        addView(HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(pills)
+        }, ui.lp().apply { topMargin = ui.dp(10) })
+    }
+
+    /** Botão "Fix censored words" (com o filtro Censored ligado). */
+    private fun fixView(): View = ui.horizontal().apply {
+        isClickable = true
+        background = ui.touchable(p.primaryContainer, 20, p.onPrimaryContainer)
+        setPadding(ui.dp(14), ui.dp(10), ui.dp(12), ui.dp(10))
+        addView(ui.icon(R.drawable.ic_lyrics, p.onPrimaryContainer, 22))
+        addView(ui.hgap(12))
+        addView(ui.vertical().apply {
+            addView(ui.text("Fix censored words", 15f, p.onPrimaryContainer, ui.medium))
+            addView(ui.text("TTML lyrics only", 12.5f, ui.alpha(p.onPrimaryContainer, 0.75f)))
+        }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(ui.icon(R.drawable.ic_chevron_right, p.onPrimaryContainer, 20))
+        contentDescription = "Fix censored words, TTML lyrics only"
+        setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmFix() }
+    }
+
+    /** Botão "Convert TTML format" (com o filtro TTML ligado), no mesmo estilo do Fix. */
+    private fun convertView(): View = ui.horizontal().apply {
+        isClickable = true
+        background = ui.touchable(p.primaryContainer, 20, p.onPrimaryContainer)
+        setPadding(ui.dp(14), ui.dp(10), ui.dp(12), ui.dp(10))
+        addView(ui.icon(R.drawable.ic_refresh, p.onPrimaryContainer, 22))
+        addView(ui.hgap(12))
+        addView(ui.vertical().apply {
+            addView(ui.text("Convert TTML format", 15f, p.onPrimaryContainer, ui.medium))
+            addView(ui.text("To Apple Music format or standard TTML", 12.5f, ui.alpha(p.onPrimaryContainer, 0.75f)))
+        }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(ui.icon(R.drawable.ic_chevron_right, p.onPrimaryContainer, 20))
+        contentDescription = "Convert TTML format, to Apple Music format or standard TTML"
+        setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmConvert() }
+    }
+
+    /** Resumo da última conversão, com um X para fechar. */
+    private fun convertReportView(): View = ui.vertical().apply {
+        val r = Job.convertResult ?: return@apply
+        val (icon, tone) = if (r.errors > 0) R.drawable.ic_error to Tone(p.errorContainer, p.error)
+            else R.drawable.ic_check to Tone(p.successContainer, p.success)
+        addView(ui.horizontal().apply {
+            addView(ui.badge(icon, tone, 32, 18))
+            addView(ui.hgap(10))
+            addView(ui.vertical().apply {
+                addView(ui.text("TTML converted", 16f, p.onSurface, ui.medium))
+                addView(ui.text(if (Job.convertToApple) "To Apple Music format" else "To standard TTML", 12.5f, p.onSurfaceVariant))
+            }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(ui.iconButton(R.drawable.ic_close, p.onSurfaceVariant, "Close the summary", 0x00000000, 40).apply {
+                setOnClickListener { Job.convertResult = null; renderDock() }
+            })
+        })
+        val pills = ui.horizontal()
+        fun add(n: Int, label: String, t: Tone, always: Boolean = false) {
+            if (n == 0 && !always) return
+            if (pills.childCount > 0) pills.addView(ui.hgap(6))
+            pills.addView(ui.pill("$label  ${nf.format(n)}", t))
+        }
+        add(r.converted, "converted", Tone(p.successContainer, p.success), always = true)
+        add(r.same, "already in that format", Tone(p.surfaceVariant, p.onSurfaceVariant))
+        add(r.errors, "errors", Tone(p.errorContainer, p.error))
+        addView(HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(pills)
+        }, ui.lp().apply { topMargin = ui.dp(10) })
+    }
+
+    /** Pergunta o destino e converte as letras TTML do filtro (ou só das selecionadas). */
+    private fun confirmConvert() {
+        if (running || Job.converting) return
+        if (scanning) { toast("Wait for the song search to finish."); return }
+        val sel = adapter.selecting
+        val base = if (sel) adapter.selectedTracks() else tracks.toList()
+        val todo = base.filter { it.ttmlId != null }
+        if (todo.isEmpty()) { toast(if (sel) "None of the selected songs has TTML lyrics." else "No TTML lyrics here."); return }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Convert ${plural(todo.size, "TTML file", "TTML files")}?")
+            .setItems(arrayOf("To Apple Music format", "To standard TTML")) { _, which -> startConvert(todo, which == 0) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /**
+     * Converte em segundo plano com o [TtmlConverter]. O estado fica no [Job] (a conversão continua
+     * com a tela fechada) e a tela é avisada pelo [Job.listener], como no download.
+     */
+    private fun startConvert(list: List<Track>, toApple: Boolean) {
+        if (running || Job.converting) return
+        Job.converting = true
+        Job.convertDone = 0; Job.convertTotal = list.size; Job.convertToApple = toApple
+        Job.convertResult = null; Job.finished = false
+        adapter.clearSelection()
+        infoGen++ // para a leitura em segundo plano enquanto os arquivos são regravados
+        renderDock()
+        val app = applicationContext
+        Thread {
+            val r = try {
+                TtmlConverter.run(app, list, toApple) { n -> Job.convertDone = n; Job.main.post { Job.listener?.onProgress() } }
+            } catch (_: Exception) { TtmlConverter.Result(0, 0, list.size) }
+            Job.main.post {
+                Job.converting = false
+                Job.convertResult = r
+                Job.listener?.onTrackChanged()
+                Job.listener?.onProgress()
+            }
+        }.start()
+    }
+
+    /**
+     * Troca os asteriscos das letras TTML do filtro Censored (ou só das selecionadas), sem baixar a
+     * letra de novo: busca no LRCLIB e usa o [Uncensor]. Roda no [DownloadService], como o download.
+     */
+    private fun confirmFix() {
+        if (running) return
+        if (scanning) { toast("Wait for the song search to finish."); return }
+        if (Job.converting) { toast("Wait for the TTML conversion to finish."); return }
+        val sel = adapter.selecting
+        val base = if (sel) adapter.selectedTracks() else tracks.toList()
+        val todo = base.filter { it.ttmlId != null && Filter.CENSORED.test(it) }
+        if (todo.isEmpty()) { toast(if (sel) "None of the selected songs has censored TTML lyrics." else "No censored TTML lyrics here."); return }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Fix censored words?")
+            .setMessage("The app looks for ${plural(todo.size, "song", "songs")} on LRCLIB and replaces the censored words in the TTML lyrics. The timing doesn't change. Lyrics that LRCLIB can't fix stay as they are.")
+            .setPositiveButton("Fix") { _, _ -> startJob(todo, fix = true) }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ---------------------------------------------------------------- pastas e músicas
@@ -397,73 +900,124 @@ class MainActivity : Activity(), Job.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 2 && resultCode == RESULT_OK) {
-            renderFolders()
+            Job.needsRescan = false
+            renderLayout()
             rescan()
         }
     }
 
-    /** Número de músicas em cada pasta escolhida, contado na última procura. */
-    private val folderCounts = mutableMapOf<String, Int>()
-
     /**
      * Procura músicas nas pastas escolhidas. Lê de novo só as pastas que mudaram (veja [Scanner]).
-     * Com [cacheFirst], mostra antes a lista guardada da última vez, para o app abrir na hora.
+     * Roda sozinha só depois de adicionar ou remover pastas, de apagar letras e na primeira
+     * abertura sem lista guardada. Com [full] (botão Rescan), ignora tudo o que foi guardado e lê
+     * todas as pastas e arquivos de novo.
      */
-    private fun rescan(cacheFirst: Boolean = false, announce: Boolean = false) {
+    private fun rescan(full: Boolean = false) {
         if (scanning) return
         if (running) { toast("Wait until the download finishes, or tap Stop."); return }
+        if (Job.converting) { toast("Wait for the TTML conversion to finish."); return }
         val folders = MusicFolder.load(prefs)
         scanning = true
-        setRefreshing(true); renderLibrary()
+        scanFound = 0
+        infoGen++ // a leitura em segundo plano recomeça depois, com a lista nova
+        updateRescanButton(); renderLibrary()
         Thread {
-            if (cacheFirst) Scanner(this).scan(folders, useCacheOnly = true)?.let { r -> runOnUiThread { applyScan(r) } }
-            val r = Scanner(this).scan(folders)!!
+            // Atualiza a contagem no máximo a cada 80 ms, para não sobrecarregar a tela
+            var last = 0L
+            val r = Scanner(this, ignoreCache = full).scan(folders) { n ->
+                val now = SystemClock.uptimeMillis()
+                if (now - last >= 80) {
+                    last = now
+                    runOnUiThread { if (scanning) { scanFound = n; showScanCount() } }
+                }
+            }!!
+            // Sincronia já guardada: aplicada antes de mostrar, sem abrir arquivos
+            if (!full) TrackInfoReader.applyCached(this, r.tracks)
             runOnUiThread {
                 scanning = false
-                setRefreshing(false)
+                scanFound = -1
+                updateRescanButton()
                 applyScan(r)
                 r.errors.firstOrNull()?.let { toast("Can't open $it") }
-                if (announce) toast("Read ${plural(r.read, "folder", "folders")}, ${nf.format(r.reused)} unchanged.")
+                readInfo(ignoreCache = full)
+                // Pastas mudaram em Settings durante a procura: procura de novo
+                if (Job.needsRescan && Job.listener === this) { Job.needsRescan = false; rescan() }
             }
         }.start()
     }
 
-    private fun applyScan(r: Scanner.Result) {
-        folderCounts.clear(); folderCounts.putAll(r.counts)
-        tracks.clear(); tracks.addAll(r.tracks); adapter.refresh()
-        renderFolders(); renderLibrary()
+    /** Rescan cinza e sem efeito durante a procura de músicas. */
+    private fun updateRescanButton() {
+        if (!::rescanButton.isInitialized) return
+        val b = rescanButton
+        b.isEnabled = !scanning
+        b.drawable?.setTint(if (scanning) ui.alpha(p.onSurfaceVariant, 0.38f) else p.onSurfaceVariant)
+        b.background = ui.touchable(if (scanning) ui.alpha(p.surface, 0.6f) else p.surface, 50)
     }
 
-    private var spin: android.animation.ObjectAnimator? = null
+    /**
+     * Lê, em segundo plano, as tags e as letras que os filtros Line-synced, Censored e No ISRC usam.
+     * Não roda durante o download nem durante a procura de músicas.
+     */
+    private fun readInfo(ignoreCache: Boolean = false) {
+        if (running || scanning) return
+        val gen = ++infoGen
+        val list = tracks.toList()
+        if (list.all { it.lyricsRead }) { renderChips(); return }
+        renderChips()
+        val reader = TrackInfoReader(this, ignoreCache)
+        infoReader = reader
+        Thread {
+            reader.run(list, cancelled = { gen != infoGen || isDestroyed }) {
+                runOnUiThread { if (gen == infoGen) infoUpdated() }
+            }
+            runOnUiThread { if (infoReader === reader) infoReader = null; if (gen == infoGen) infoUpdated() }
+        }.start()
+    }
 
-    /** Gira o botão de refresh enquanto procura músicas. */
-    private fun setRefreshing(on: Boolean) {
-        spin?.cancel(); spin = null
-        refreshButton.rotation = 0f
-        if (on) spin = android.animation.ObjectAnimator.ofFloat(refreshButton, View.ROTATION, 0f, 360f).apply {
-            duration = 900; repeatCount = android.animation.ValueAnimator.INFINITE
-            interpolator = android.view.animation.LinearInterpolator(); start()
-        }
+    /** Novas informações lidas: atualiza os chips e, com um filtro lento escolhido, a lista. */
+    private fun infoUpdated() {
+        // Filtro lento: a lista muda; senão, só as etiquetas de sincronia das músicas visíveis
+        if (adapter.filter.slow) adapter.refresh() else adapter.notifyDataSetChanged()
+        renderChips()
+        if (adapter.count == 0) renderLibrary()
+    }
+
+    private fun applyScan(r: Scanner.Result) {
+        // Contagem por pasta, guardada no Job para Settings mostrar
+        Job.folderCounts.clear(); Job.folderCounts.putAll(r.counts)
+        tracks.clear(); tracks.addAll(r.tracks); adapter.refresh()
+        renderLayout()
     }
 
     // ---------------------------------------------------------------- download
 
-    /** Começa o download no [DownloadService], que continua mesmo com o app em segundo plano. */
     /**
-     * Sem e-mail e link, o lrc.red não pode ser usado. Pergunta se a pessoa quer adicionar o contato
-     * ou baixar só do LRCLIB (se o LRCLIB estiver ligado).
+     * Antes de começar, confere as fontes. Com o lrc.red e o LRCLIB desligados, nada pode ser
+     * baixado. Com o lrc.red ligado mas sem e-mail e link, ele não pode ser usado: pergunta se a
+     * pessoa quer adicionar o contato ou baixar só do LRCLIB (se o LRCLIB estiver ligado).
      */
     private fun startDownload() {
-        if (!hasContact()) {
-            val lrclibOn = prefs.getBoolean("lrclib", true)
+        val lrcredOn = prefs.getBoolean("lrcred", true)
+        val lrclibOn = prefs.getBoolean("lrclib", true)
+        if (!lrcredOn && !lrclibOn) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("No lyrics sources")
+                .setMessage("lrc.red and LRCLIB are both off, so nothing can be downloaded. Turn on at least one of them in Settings.")
+                .setPositiveButton("Settings") { _, _ -> openSettings() }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        if (lrcredOn && !hasContact()) {
             val b = android.app.AlertDialog.Builder(this)
                 .setTitle("Add your contact?")
                 .setMessage(
                     "lrc.red only allows downloads from apps that send an email and a website. " +
                         if (lrclibOn) "Without them, lyrics will be downloaded from LRCLIB only."
-                        else "Without them, nothing can be downloaded, because “Use LRCLIB as fallback” is off.",
+                        else "Without them, nothing can be downloaded, because LRCLIB is off.",
                 )
-                .setPositiveButton("Add") { _, _ -> startActivity(Intent(this, SettingsActivity::class.java)) }
+                .setPositiveButton("Add") { _, _ -> openSettings() }
             if (lrclibOn) b.setNegativeButton("Not now") { _, _ -> beginDownload() }
             else b.setNegativeButton("Not now", null)
             b.show()
@@ -472,18 +1026,45 @@ class MainActivity : Activity(), Job.Listener {
         beginDownload()
     }
 
+    /** Começa o download no [DownloadService], que continua mesmo com o app em segundo plano. */
     private fun beginDownload() {
         if (scanning) { toast("Wait for the song search to finish."); return }
+        if (Job.converting) { toast("Wait for the TTML conversion to finish."); return }
         if (tracks.isEmpty()) { toast(if (MusicFolder.load(prefs).isEmpty()) "Add a music folder first." else "No songs in these folders."); return }
-        // Android 13 ou mais novo: pede para mostrar a notificação de progresso (o download roda mesmo sem ela).
+        // Com músicas selecionadas, só elas; sem seleção, todas. As que já têm letra (.ttml ou .lrc)
+        // ficam de fora, a menos que "Download and replace" esteja ligado (aí a letra é trocada).
+        val replace = prefs.getBoolean("force", false)
+        val sel = adapter.selecting
+        val base = if (sel) adapter.selectedTracks() else tracks.toList()
+        val todo = if (replace) base else base.filter { !it.hasLyrics }
+        if (todo.isEmpty()) {
+            toast(
+                (if (sel) "The selected songs already have lyrics." else "All songs already have lyrics.") +
+                    " To replace them, turn on “Download and replace” in Settings.",
+            )
+            return
+        }
+        Job.skippedHasLyrics = base.size - todo.size
+        startJob(todo, fix = false)
+    }
+
+    /** Começa o download (ou o Fix) das músicas [todo] no [DownloadService]. */
+    private fun startJob(todo: List<Track>, fix: Boolean) {
+        // Android 13 ou mais novo: pede para mostrar a notificação de progresso (roda mesmo sem ela).
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
         }
+        Job.only = todo.map { adapter.keyOf(it) }.toSet()
+        Job.fixing = fix
+        Job.convertResult = null
+        if (fix) Job.skippedHasLyrics = 0
+        adapter.clearSelection()
+        infoGen++ // para a leitura em segundo plano; ela recomeça quando o download terminar
         startForegroundService(Intent(this, DownloadService::class.java))
         Job.running = true // a tela já mostra "Stop" antes de o serviço começar
-        Job.finished = false; Job.done = 0; Job.total = tracks.size; Job.counts = Counts()
+        Job.finished = false; Job.done = 0; Job.total = todo.size; Job.counts = Counts()
         setDownloadButton()
-        renderProgress()
+        renderDock()
     }
 
     private fun stopDownload() {
@@ -499,8 +1080,14 @@ class MainActivity : Activity(), Job.Listener {
     }
 
     override fun onProgress() {
-        renderProgress()
+        // Download terminou: lê as letras novas para os filtros lentos
+        if ((wasRunning && !running) || (wasConverting && !Job.converting)) readInfo()
+        wasRunning = running
+        wasConverting = Job.converting
+        // Terminou agora: monta o relatório com os números finais
+        renderDock(force = !running && !Job.converting)
         setDownloadButton()
+        deleteButton.visibility = if (running) View.GONE else View.VISIBLE
     }
 
     override fun onStart() {
@@ -508,9 +1095,12 @@ class MainActivity : Activity(), Job.Listener {
         Job.listener = this
         // Ao voltar para o app, mostra o que aconteceu enquanto ele estava fechado.
         adapter.refresh()
-        renderLibrary()
-        if (running || Job.finished) renderProgress()
+        renderLayout()
         setDownloadButton()
+        // Pastas mudaram em Settings ou letras foram apagadas na prévia: relê as pastas
+        if (Job.needsRescan && !running && !scanning) { Job.needsRescan = false; rescan() }
+        // O download terminou com o app fechado: lê as letras novas para os filtros lentos
+        else if ((wasRunning && !running) || (wasConverting && !Job.converting)) { wasRunning = false; wasConverting = false; readInfo() }
     }
 
     override fun onStop() {

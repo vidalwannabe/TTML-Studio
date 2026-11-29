@@ -80,6 +80,8 @@ class FolderPickerActivity : Activity() {
     /** Pastas marcadas, em qualquer nível. */
     private val selected = linkedSetOf<String>()
     private var saved: Set<String> = emptySet()
+    /** Pastas do rascunho de Settings; nulo quando aberto pela tela inicial (aí grava direto). */
+    private var draft: List<MusicFolder>? = null
     private var loading = false
     private val disk by lazy { DiskCache(java.io.File(filesDir, "folder_cache.json")) }
     /** Pastas já conferidas nesta visita (não precisam ser lidas de novo até fechar a tela). */
@@ -100,9 +102,10 @@ class FolderPickerActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ui = Ui(this, Palette(this))
-        window.statusBarColor = p.bg
-        window.navigationBarColor = p.bg
-        saved = MusicFolder.load(prefs).map { it.docId }.toSet()
+        // Aberto por Settings: as pastas vêm do rascunho de lá e as escolhidas voltam no resultado
+        // (só são gravadas quando a pessoa salva em Settings)
+        draft = intent.getStringArrayListExtra(EXTRA_DRAFT)?.mapNotNull { MusicFolder.decode(it) }
+        saved = (draft ?: MusicFolder.load(prefs)).map { it.docId }.toSet()
 
         // Caminho: seta para subir um nível e os nomes das pastas (toque para voltar até ela)
         crumbs = ui.horizontal()
@@ -146,12 +149,16 @@ class FolderPickerActivity : Activity() {
             isVerticalScrollBarEnabled = false
             addView(content)
         }
-        setContentView(ui.vertical().apply {
+        val root = ui.vertical().apply {
             setBackgroundColor(p.bg)
             addView(ui.topBar(R.drawable.ic_close, "Close", "Add folders") { finish() })
             addView(scroll, ui.lp(h = 0, weight = 1f))
             addView(addButton, ui.lp().apply { setMargins(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(20)) })
-        })
+        }
+        setContentView(root)
+        // Barras do sistema transparentes, sem cobrir o topo nem o botão Add folders
+        ui.edgeToEdge(this)
+        ui.onInsets(root) { b -> root.setPadding(b.left, b.top, b.right, b.bottom) }
 
         // Abre direto na última pasta mãe, se o acesso a ela ainda existir.
         val last = prefs.getString(MusicFolder.LAST_PARENT, null)?.let(Uri::parse)
@@ -186,7 +193,7 @@ class FolderPickerActivity : Activity() {
             uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
         )
         prefs.edit().putString(MusicFolder.LAST_PARENT, uri.toString()).apply()
-        MusicFolder.releaseUnused(contentResolver, prefs)
+        MusicFolder.releaseUnused(contentResolver, prefs, draft ?: emptyList())
         openTree(uri)
     }
 
@@ -282,7 +289,7 @@ class FolderPickerActivity : Activity() {
         }.sortedBy { it.name.lowercase() }
     }
 
-    private fun isAudio(name: String) = name.endsWith(".flac", true) || name.endsWith(".mp3", true)
+    private fun isAudio(name: String) = Tags.isAudio(name)
 
     /** Filhos de uma pasta: id, nome, se é pasta e data de modificação. */
     private fun children(t: Uri, id: String): List<Child> {
@@ -440,8 +447,20 @@ class FolderPickerActivity : Activity() {
     private fun addSelected() {
         val add = selection()
         if (add.isEmpty()) return
-        MusicFolder.save(prefs, MusicFolder.load(prefs) + add)
-        setResult(RESULT_OK)
+        val d = draft
+        if (d != null) {
+            setResult(RESULT_OK, android.content.Intent().putStringArrayListExtra(EXTRA_ADDED, ArrayList(add.map { it.encode() })))
+        } else {
+            MusicFolder.save(prefs, MusicFolder.load(prefs) + add)
+            setResult(RESULT_OK)
+        }
         finish()
+    }
+
+    companion object {
+        /** Pastas do rascunho de Settings (codificadas com [MusicFolder.encode]). */
+        const val EXTRA_DRAFT = "draft"
+        /** Pastas escolhidas, devolvidas a Settings sem gravar. */
+        const val EXTRA_ADDED = "added"
     }
 }

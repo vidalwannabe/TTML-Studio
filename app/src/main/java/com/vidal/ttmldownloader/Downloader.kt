@@ -1,5 +1,6 @@
 package com.vidal.ttmldownloader
 
+import android.content.ContentResolver
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
@@ -15,7 +16,9 @@ import java.net.URL
 /** Contagem do que aconteceu na rodada, para o resumo no fim. */
 class Counts {
     var ttml = 0; var lrcSynced = 0; var lrcPlain = 0; var none = 0; var hasLrc = 0
-    var noIsrc = 0; var errors = 0; var skipped = 0; var keptLrc = 0; var uncensored = 0
+    var noIsrc = 0; var errors = 0; var keptLrc = 0; var uncensored = 0
+    /** Fix censored words: letras corrigidas e as que ficaram como estavam ("couldn't fix"). */
+    var fixed = 0; var notFixed = 0
 }
 
 /**
@@ -29,6 +32,26 @@ object Job {
     @Volatile var running = false
     @Volatile var stop = false
     @Volatile var finished = false
+    /** Só estas músicas (chave = pasta mãe + id); null = todas. */
+    @Volatile var only: Set<String>? = null
+    /** A rodada é o "Fix censored words" (troca os asteriscos), não um download. */
+    @Volatile var fixing = false
+    /** Músicas puladas no download por já terem letra (para o relatório). */
+    @Volatile var skippedHasLyrics = 0
+    /**
+     * Pastas escolhidas ou letras mudaram em outra tela (Settings ou a prévia): a tela principal
+     * precisa reler as pastas quando voltar.
+     */
+    @Volatile var needsRescan = false
+    /** Conversão das letras TTML ([TtmlConverter]) em andamento: o download e o Fix esperam ela terminar. */
+    @Volatile var converting = false
+    /** Progresso da conversão, o destino (true = formato Apple) e o resultado da última (null = sem resumo para mostrar). */
+    @Volatile var convertDone = 0
+    @Volatile var convertTotal = 0
+    @Volatile var convertToApple = false
+    @Volatile var convertResult: TtmlConverter.Result? = null
+    /** Número de músicas em cada pasta escolhida (docId), contado na última procura. Settings mostra. */
+    val folderCounts: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
     @Volatile var done = 0
     @Volatile var total = 0
     @Volatile var current: Track? = null
@@ -54,38 +77,108 @@ class Downloader(private val ctx: Context) {
 
     private val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
     private val resolver = ctx.contentResolver
+    /** Toggle "lrc.red" em Settings. Desligado, o download vai só ao LRCLIB (se ele estiver ligado). */
+    private val useLrcRed = prefs.getBoolean("lrcred", true)
     /** Sem e-mail e link, o lrc.red não é usado (ele exige um contato); só o LRCLIB. */
     private val hasContact = prefs.getString("email", "")!!.contains('@') && prefs.getString("link", "")!!.isNotBlank()
     private val ua = if (hasContact) "TtmlDownloader/1.0 (+${prefs.getString("link", "")}; ${prefs.getString("email", "")})"
         else "TtmlDownloader/1.0"
     /**
-     * "Download and replace" (Force download): baixa de novo e substitui as letras que a música já tem. As decisões ignoram
-     * o .lrc antigo, e a letra nova toma o lugar das antigas (.ttml e .lrc) depois de gravada.
+     * "Download and replace": baixa de novo e troca a letra que a música já tem, de qualquer tipo.
+     * As decisões ignoram o .lrc antigo, e a letra nova toma o lugar das antigas (.ttml e .lrc)
+     * depois de gravada. Desligado, a tela só manda músicas sem letra ([Job.only]).
      */
     private val force = prefs.getBoolean("force", false)
-    private val skip = prefs.getBoolean("skip", true) && !force
     /** Grava o TTML no formato do Apple Music (tempos absolutos), que o Symfonium entende. */
     private val apple = prefs.getBoolean("apple", false)
     // O LRCLIB pede só a identificação do app (nome, versão e link do projeto), não o contato de quem usa.
     private val lrclib = if (prefs.getBoolean("lrclib", true)) Lrclib(LRCLIB_UA) else null
     private val c = Job.counts
     private var last = 0L
+    /** Músicas cujas letras foram gravadas ou apagadas nesta rodada. */
+    private val changed = mutableSetOf<Track>()
 
     fun run() {
-        val list = Job.tracks.toList()
+        val only = Job.only
+        val list = Job.tracks.filter { only == null || "${it.tree}|${it.docId}" in only }
         for (t in list) {
             if (Job.stop) break
-            if (skip && t.ttmlId != null) {
-                c.skipped++; update(t, State.SKIPPED, "Already has TTML, skipped")
-            } else {
-                Job.current = t
-                progress()
-                processWithRetry(t)
+            Job.current = t
+            progress()
+            processWithRetry(t)
+            Job.done++
+            progress()
+        }
+        Job.current = null
+        refreshCache()
+    }
+
+    /**
+     * "Fix censored words": para cada música (só .ttml), busca a letra no LRCLIB e troca as
+     * palavras com asteriscos pelo [Uncensor], que mexe só no texto (os tempos não mudam, no
+     * formato Apple ou no padrão). Quando o LRCLIB não tem a música, ou a letra dele também está
+     * censurada, a letra fica como está ("couldn't fix").
+     */
+    fun runFix() {
+        val only = Job.only
+        val list = Job.tracks.filter { only == null || "${it.tree}|${it.docId}" in only }
+        // O Fix é pedido de propósito: usa o LRCLIB mesmo com o toggle dele desligado
+        val lib = lrclib ?: Lrclib(LRCLIB_UA)
+        for (t in list) {
+            if (Job.stop) break
+            Job.current = t
+            progress()
+            var attempt = 0
+            while (true) {
+                try { fix(t, lib); break } catch (e: IOException) {
+                    if (Job.stop || ++attempt > 3) { c.errors++; update(t, State.ERROR, "Network error: ${e.message}"); break }
+                    update(t, State.WORKING, "No connection, waiting for the network…")
+                    waitForNetwork()
+                    Thread.sleep(2000L * attempt)
+                } catch (e: Exception) { c.errors++; update(t, State.ERROR, "Error: ${e.message}"); break }
             }
             Job.done++
             progress()
         }
         Job.current = null
+        refreshCache()
+    }
+
+    private fun fix(t: Track, lib: Lrclib) {
+        val id = t.ttmlId ?: run { c.notFixed++; update(t, State.NOT_FIXED, "Couldn't fix: no TTML lyrics"); return }
+        val text = readText(t, id) ?: error("can't read the TTML file")
+        val m = meta(t)
+        if (m.title.isNullOrBlank() || m.artist.isNullOrBlank()) {
+            c.notFixed++; update(t, State.NOT_FIXED, "Couldn't fix: no title or artist in tags to search LRCLIB"); return
+        }
+        update(t, State.WORKING, "Checking LRCLIB…")
+        val found = (lib.find(m.title, m.artist, m.album, m.durationSec) as? Lrclib.Outcome.Found)?.lyrics
+        if (found == null) { c.notFixed++; update(t, State.NOT_FIXED, "Couldn't fix: not on LRCLIB"); return }
+        val r = Uncensor.apply(text, found.plain ?: found.text)
+        if (r.replaced == 0) {
+            c.notFixed++; update(t, State.NOT_FIXED, "Couldn't fix: LRCLIB has no matching uncensored words"); return
+        }
+        t.ttmlId = writeSafely(t, t.base + ".ttml", r.text.toByteArray(Charsets.UTF_8), id)
+        t.ttmlFacts = TrackInfoReader.ttmlFacts(r.text)
+        changed += t
+        c.fixed++; c.uncensored += r.replaced
+        update(t, State.TTML, "Fixed ${r.replaced} of ${r.censored} censored words with LRCLIB")
+    }
+
+    /**
+     * Atualiza a lista guardada pelo [Scanner] só nas pastas que mudaram (o app abre com a lista
+     * guardada, sem procurar de novo) e guarda a data dos arquivos novos nas músicas, para o cache
+     * de sincronia ([TrackInfoReader]) poder guardar o que o download já marcou.
+     */
+    private fun refreshCache() {
+        if (changed.isEmpty()) return
+        try {
+            val mtimes = Scanner(ctx).refreshDirs(changed.map { it.tree to it.dirId })
+            for (t in changed) {
+                t.ttmlId?.let { id -> mtimes["${t.tree}|$id"]?.let { t.ttmlMtime = it } }
+                t.lrcId?.let { id -> mtimes["${t.tree}|$id"]?.let { t.lrcMtime = it } }
+            }
+        } catch (_: Exception) { }
     }
 
     /**
@@ -147,8 +240,9 @@ class Downloader(private val ctx: Context) {
     }
 
     private fun process(t: Track) {
+        if (!useLrcRed) { fallback(t, "LRCLIB only (lrc.red is off)"); return }
         if (!hasContact) { fallback(t, "LRCLIB only (no contact for lrc.red)"); return }
-        val tagIsrc = t.isrc ?: Tags.isrc(t.name, resolver.openInputStream(doc(t, t.docId))!!)
+        val tagIsrc = t.isrc ?: Tags.isrc(t.name, resolver.openInputStream(doc(t, t.docId))!!) { n -> tail(doc(t, t.docId), n) }
         t.isrc = tagIsrc
         var via = ""
         var body: ByteArray
@@ -218,7 +312,7 @@ class Downloader(private val ctx: Context) {
      * 4. Os dois por linha: grava o TTML (o lrc.red é a fonte principal).
      * 5. A música já tem um .lrc por palavra: o TTML só entra se tiver mais vozes; senão, fica o .lrc.
      * Com asteriscos no TTML, troca as palavras censuradas pelas do LRCLIB, quando batem.
-     * O .lrc que já existe nunca é apagado nem trocado, a não ser no Force download.
+     * O .lrc que já existe nunca é apagado nem trocado, a não ser no "Download and replace".
      */
     private fun decide(t: Track, body: ByteArray, via: String = "") {
         // Formato padrão TTML (não converte de novo o que já está no padrão)
@@ -265,8 +359,12 @@ class Downloader(private val ctx: Context) {
 
     private fun writeTtml(t: Track, ttml: String, how: String) {
         // As decisões usam o padrão TTML; o formato Apple é aplicado só na hora de gravar.
-        val out = if (apple) TtmlStandard.toApple(ttml) else ttml
+        // Marca do app ([AppMark]), para a lista mostrar que a letra foi baixada por ele
+        val out = AppMark.markTtml(if (apple) TtmlStandard.toApple(ttml) else ttml)
         t.ttmlId = writeSafely(t, t.base + ".ttml", out.toByteArray(Charsets.UTF_8), t.ttmlId)
+        // A sincronia da letra gravada já é conhecida: marca sem ler o arquivo de novo
+        t.ttmlFacts = TrackInfoReader.ttmlFacts(out)
+        changed += t
         if (force) t.lrcId = deleteOld(t, t.lrcId) // a letra nova substitui o .lrc antigo
         c.ttml++
         // Mostra só o formato final do arquivo, sem a conversão intermediária para o padrão
@@ -275,8 +373,10 @@ class Downloader(private val ctx: Context) {
 
     private fun writeLrc(t: Track, lrc: String, how: String) {
         check(t.lrcId == null || force) { "an .lrc already exists" }
-        val text = if (lrc.endsWith("\n")) lrc else lrc + "\n"
+        val text = AppMark.markLrc(if (lrc.endsWith("\n")) lrc else lrc + "\n")
         t.lrcId = writeSafely(t, t.base + ".lrc", text.toByteArray(Charsets.UTF_8), t.lrcId)
+        t.lrcFacts = TrackInfoReader.lrcFacts(text)
+        changed += t
         if (force) t.ttmlId = deleteOld(t, t.ttmlId) // a letra nova substitui o .ttml antigo
         c.lrcSynced++
         update(t, State.LRC, "Downloaded from LRCLIB, $how")
@@ -284,7 +384,7 @@ class Downloader(private val ctx: Context) {
 
     /**
      * Quando o lrc.red não tem a letra (ou a música não tem ISRC), procura no LRCLIB e grava
-     * "<nome da música>.lrc". Nunca mexe num .lrc que já existe.
+     * "<nome da música>.lrc". Só troca um .lrc que já existe no "Download and replace".
      */
     private fun fallback(t: Track, reason: String) {
         val lib = lrclib
@@ -302,7 +402,10 @@ class Downloader(private val ctx: Context) {
                     val (lrc, word) = Decision.bestLrc(l, WordLrc.lrcLineStarts(l.text), t.title)
                     writeLrc(t, lrc, if (word) "word-synced" else "line-synced")
                 } else {
-                    t.lrcId = writeSafely(t, t.base + ".lrc", (l.text.trimEnd() + "\n").toByteArray(Charsets.UTF_8), t.lrcId)
+                    val plain = AppMark.markLrc(l.text.trimEnd() + "\n")
+                    t.lrcId = writeSafely(t, t.base + ".lrc", plain.toByteArray(Charsets.UTF_8), t.lrcId)
+                    t.lrcFacts = TrackInfoReader.lrcFacts(plain)
+                    changed += t
                     if (force) t.ttmlId = deleteOld(t, t.ttmlId)
                     c.lrcPlain++
                     update(t, State.LRC, "Downloaded from LRCLIB, plain text, no timing")
@@ -334,27 +437,61 @@ class Downloader(private val ctx: Context) {
 
     private fun doc(t: Track, id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(t.tree, id)
 
-    /** Apaga uma letra antiga (no Force download). Devolve null para limpar o id da música. */
+    /** Apaga uma letra antiga (no "Download and replace"). Devolve null para limpar o id da música. */
     private fun deleteOld(t: Track, id: String?): String? {
         if (id != null) try { DocumentsContract.deleteDocument(resolver, doc(t, id)) } catch (_: Exception) { }
         return null
     }
 
+    /** Os últimos [n] bytes do arquivo (para a tag APE no fim do .mp3), ou null se não der para ler. */
+    private fun tail(uri: Uri, n: Int): ByteArray? = try {
+        resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            java.io.FileInputStream(pfd.fileDescriptor).channel.use { ch ->
+                val size = ch.size()
+                val k = minOf(n.toLong(), size).toInt()
+                val buf = java.nio.ByteBuffer.allocate(k)
+                ch.position(size - k)
+                while (buf.hasRemaining() && ch.read(buf) > 0) { }
+                buf.array()
+            }
+        }
+    } catch (_: Exception) { null }
+
     private fun readText(t: Track, id: String): String? = try {
         resolver.openInputStream(doc(t, id))?.use { String(it.readBytes(), Charsets.UTF_8) }
     } catch (_: Exception) { null }
 
-    /** Nomes e ids dos arquivos da pasta da música. */
-    private fun children(t: Track): Map<String, String> {
+    /** Grava pelo [SafeWrite], na pasta da música. Devolve o id do arquivo novo. */
+    private fun writeSafely(t: Track, name: String, data: ByteArray, existingId: String?): String =
+        SafeWrite.write(resolver, t.tree, t.dirId, name, data, existingId)
+
+    private fun update(t: Track, state: State, s: String) = Job.main.post {
+        t.state = state; t.status = s
+        Job.listener?.onTrackChanged()
+    }
+
+    private fun progress() = Job.main.post {
+        Job.listener?.onProgress()
+        Job.onNotify?.invoke()
+    }
+}
+
+/** Gravação segura de arquivos numa pasta (usada pelo download e pelo ajuste de tempo da prévia). */
+object SafeWrite {
+
+    private fun doc(tree: Uri, id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+
+    /** Nomes e ids dos arquivos da pasta. */
+    private fun children(resolver: ContentResolver, tree: Uri, dirId: String): Map<String, String> {
         val out = mutableMapOf<String, String>()
         val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-        resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(t.tree, t.dirId), cols, null, null, null)?.use { c ->
+        resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirId), cols, null, null, null)?.use { c ->
             while (c.moveToNext()) out[c.getString(1) ?: continue] = c.getString(0)
         }
         return out
     }
 
-    private fun sizeOf(uri: Uri): Long = resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_SIZE), null, null, null)?.use {
+    private fun sizeOf(resolver: ContentResolver, uri: Uri): Long = resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_SIZE), null, null, null)?.use {
         if (it.moveToFirst()) it.getLong(0) else -1
     } ?: -1
 
@@ -366,17 +503,17 @@ class Downloader(private val ctx: Context) {
      * Se algo falhar no meio, o arquivo antigo continua lá (ou volta ao nome original).
      * Devolve o id do arquivo novo.
      */
-    private fun writeSafely(t: Track, name: String, data: ByteArray, existingId: String?): String {
-        val dir = doc(t, t.dirId)
-        val names = children(t)
+    fun write(resolver: ContentResolver, tree: Uri, dirId: String, name: String, data: ByteArray, existingId: String?): String {
+        val dir = doc(tree, dirId)
+        val names = children(resolver, tree, dirId)
         // Sobras de uma gravação interrompida
-        for (stale in listOf("$name.part", "$name.old")) names[stale]?.let { DocumentsContract.deleteDocument(resolver, doc(t, it)) }
+        for (stale in listOf("$name.part", "$name.old")) names[stale]?.let { DocumentsContract.deleteDocument(resolver, doc(tree, it)) }
 
         val part = DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
             ?: error("could not create $name.part")
         try {
             resolver.openOutputStream(part, "wt")!!.use { it.write(data) }
-            val size = sizeOf(part)
+            val size = sizeOf(resolver, part)
             if (size != data.size.toLong()) error("$name.part has $size bytes, expected ${data.size}")
         } catch (e: Exception) {
             try { DocumentsContract.deleteDocument(resolver, part) } catch (_: Exception) { }
@@ -386,7 +523,7 @@ class Downloader(private val ctx: Context) {
         val oldId = existingId ?: names[name]
         var oldUri: Uri? = null
         if (oldId != null) {
-            oldUri = DocumentsContract.renameDocument(resolver, doc(t, oldId), "$name.old") ?: error("could not rename the old $name")
+            oldUri = DocumentsContract.renameDocument(resolver, doc(tree, oldId), "$name.old") ?: error("could not rename the old $name")
         }
         val final = try {
             DocumentsContract.renameDocument(resolver, part, name) ?: error("could not rename $name.part")
@@ -400,15 +537,5 @@ class Downloader(private val ctx: Context) {
         if (finalName != name) error("saved as \"$finalName\" instead of \"$name\"")
         oldUri?.let { try { DocumentsContract.deleteDocument(resolver, it) } catch (_: Exception) { } }
         return DocumentsContract.getDocumentId(final)
-    }
-
-    private fun update(t: Track, state: State, s: String) = Job.main.post {
-        t.state = state; t.status = s
-        Job.listener?.onTrackChanged()
-    }
-
-    private fun progress() = Job.main.post {
-        Job.listener?.onProgress()
-        Job.onNotify?.invoke()
     }
 }

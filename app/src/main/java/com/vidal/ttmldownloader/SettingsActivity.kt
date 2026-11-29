@@ -10,76 +10,122 @@ import android.text.Spanned
 import android.text.TextPaint
 import android.text.method.LinkMovementMethod
 import android.text.style.ClickableSpan
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Toast
+import java.text.NumberFormat
+import java.util.Locale
 
-/** Tela Settings: contato (e-mail e link), opções e "About". Tudo é salvo na hora. */
+/**
+ * Tela Settings: pastas de música, fontes (com o contato do lrc.red), formato, downloads e "About".
+ *
+ * Os toggles, os campos e as pastas ficam num rascunho e só são gravados nas preferências ao tocar
+ * no botão de salvar. Sair com mudanças sem salvar pergunta antes ("Discard changes?"). Com as
+ * pastas mudadas, salvar liga [Job.needsRescan] e a tela inicial relê as pastas quando volta.
+ */
 class SettingsActivity : Activity() {
 
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private val nf: NumberFormat = NumberFormat.getIntegerInstance(Locale.US)
+    private lateinit var ui: Ui
+    private val p get() = ui.p
+
+    private lateinit var folderCard: LinearLayout
+    private var foldersExpanded = false
+    private lateinit var fab: ImageView
+
+    // Rascunho: o que está na tela, ainda não salvo
+    private var email = ""
+    private var link = ""
+    private var lrcred = true
+    private var lrclib = true
+    private var apple = false
+    private var force = false
+    private var folders: List<MusicFolder> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val ui = Ui(this, Palette(this))
-        val p = ui.p
-        window.statusBarColor = p.bg
-        window.navigationBarColor = p.bg
+        ui = Ui(this, Palette(this))
 
-        val content = ui.vertical().apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(28)) }
+        email = prefs.getString("email", "") ?: ""
+        link = prefs.getString("link", "") ?: ""
+        lrcred = prefs.getBoolean("lrcred", true)
+        lrclib = prefs.getBoolean("lrclib", true)
+        apple = prefs.getBoolean("apple", false)
+        force = prefs.getBoolean("force", false)
+        folders = MusicFolder.load(prefs)
 
-        content.addView(ui.sectionHeader("Contact"))
-        content.addView(ui.card().apply {
+        // Espaço embaixo para o botão de salvar não cobrir o fim da tela
+        val content = ui.vertical().apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(100)) }
+
+
+        // Pastas de música (também só valem ao salvar)
+        content.addView(ui.sectionHeader("Music folders"))
+        folderCard = ui.card()
+        content.addView(folderCard)
+        renderFolders()
+
+        // Fontes das letras: lrc.red (com o contato), LRCLIB e como o app escolhe entre elas
+        content.addView(ui.sectionHeader("Sources").apply { setPadding(ui.dp(6), ui.dp(14), ui.dp(6), ui.dp(2)) })
+        // Como o app escolhe entre as fontes (resumo das regras de Decision.kt), logo abaixo do título
+        content.addView(ui.text(
+            "The app doesn't favor a source: the best sync wins (word synced > line synced > plain lyrics). On a tie, lrc.red is used.",
+            13f, p.onSurfaceVariant,
+        ).apply { setPadding(ui.dp(6), 0, ui.dp(6), ui.dp(10)) })
+        val contact = ui.vertical().apply {
+            // Alinhado com o texto das linhas de toggle (16 dp de espaço interno)
+            setPadding(ui.dp(16), ui.dp(2), ui.dp(16), ui.dp(4))
             addView(ui.text(
                 "lrc.red asks apps to identify who downloads lyrics. Your email and link are only sent with each request to lrc.red.",
                 14f, p.onSurfaceVariant,
             ).apply { setPadding(0, 0, 0, ui.dp(14)) })
-            addView(ui.labeledField(R.drawable.ic_mail, "Email", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, prefs.getString("email", ""), "your_email@proton.me") {
-                prefs.edit().putString("email", it).apply()
+            addView(ui.labeledField(R.drawable.ic_mail, "Email", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, email, "your_email@proton.me") {
+                email = it; updateFab()
             })
-            addView(ui.labeledField(R.drawable.ic_link, "Your link (website, GitHub…)", InputType.TYPE_TEXT_VARIATION_URI, prefs.getString("link", ""), "github.com/your_user") {
-                prefs.edit().putString("link", it).apply()
+            addView(ui.labeledField(R.drawable.ic_link, "Your link (website, GitHub…)", InputType.TYPE_TEXT_VARIATION_URI, link, "github.com/your_user") {
+                link = it; updateFab()
             })
+        }
+        // Os campos de contato só aparecem com o lrc.red ligado
+        fun updateSources() {
+            contact.visibility = if (lrcred) View.VISIBLE else View.GONE
+        }
+        content.addView(ui.toggleCard().apply {
+            ui.addRow(this, ui.switchRow("lrc.red", lrcred) { lrcred = it; updateSources(); updateFab() })
+            ui.addRow(this, contact)
+            ui.addRow(this, ui.switchRow("LRCLIB", lrclib) { lrclib = it; updateFab() })
         })
+        updateSources()
 
-        content.addView(ui.sectionHeader("Options"))
-        content.addView(ui.card().apply {
-            setPadding(ui.dp(20), ui.dp(4), ui.dp(20), ui.dp(4))
-            // Fica cinza quando "Download and replace" está ligado (que baixa de novo mesmo assim)
-            val skipRow = ui.switchRow("Skip songs that already have TTML", prefs.getBoolean("skip", true)) {
-                prefs.edit().putBoolean("skip", it).apply()
-            }
-            ui.setRowEnabled(skipRow, !prefs.getBoolean("force", false))
-            addView(skipRow)
-            addView(View(context).apply { setBackgroundColor(p.outline) }, ui.lp(h = 1).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
-            addView(ui.switchRow("Use LRCLIB as fallback", prefs.getBoolean("lrclib", true)) {
-                prefs.edit().putBoolean("lrclib", it).apply()
-            })
-            addView(View(context).apply { setBackgroundColor(p.outline) }, ui.lp(h = 1).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
-            addView(ui.switchRow(
-                "Save lyrics in Apple Music format",
+        // Formato dos arquivos
+        content.addView(ui.sectionHeader("Format"))
+        content.addView(ui.toggleCard().apply {
+            ui.addRow(this, ui.switchRow(
+                "TTML lyrics in Apple Music format",
                 // "Symfonium" em negrito
-                android.text.SpannableStringBuilder("Some music players don't support standard TTML, like ").apply {
+                SpannableStringBuilder("Some music players don't support standard TTML, like ").apply {
                     val start = length
                     append("Symfonium")
-                    setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     append(". Turn this on if your synced lyrics show up at the wrong time.")
                 },
-                prefs.getBoolean("apple", false),
-            ) {
-                prefs.edit().putBoolean("apple", it).apply()
-            })
-            addView(View(context).apply { setBackgroundColor(p.outline) }, ui.lp(h = 1).apply { setMargins(ui.dp(4), 0, ui.dp(4), 0) })
-            addView(ui.switchRow(
+                apple,
+            ) { apple = it; updateFab() })
+        })
+
+        // O que fazer com as letras que já existem
+        content.addView(ui.sectionHeader("Downloads"))
+        content.addView(ui.toggleCard().apply {
+            ui.addRow(this, ui.switchRow(
                 "Download and replace",
                 "Replace existing lyrics instead of skipping them.",
-                prefs.getBoolean("force", false),
-            ) {
-                prefs.edit().putBoolean("force", it).apply()
-                ui.setRowEnabled(skipRow, !it)
-            })
+                force,
+            ) { force = it; updateFab() })
         })
 
         content.addView(ui.sectionHeader("About"))
@@ -101,17 +147,182 @@ class SettingsActivity : Activity() {
             })
         })
 
-        setContentView(ui.vertical().apply {
+        // Botão redondo de salvar, fixo no canto de baixo à direita
+        fab = ui.iconButton(R.drawable.ic_save, p.onPrimaryContainer, "Save settings", p.primaryContainer, 56).apply {
+            elevation = ui.dp(6).toFloat()
+            setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); save() }
+        }
+        updateFab()
+
+        val root = FrameLayout(this)
+        setContentView(root.apply {
             setBackgroundColor(p.bg)
-            addView(ui.topBar(R.drawable.ic_back, "Back", "Settings") { finish() })
-            addView(ScrollView(context).apply {
-                isVerticalScrollBarEnabled = false
-                addView(content)
-            }, ui.lp(h = 0, weight = 1f))
+            addView(ui.vertical().apply {
+                addView(ui.topBar(R.drawable.ic_back, "Back", "Settings") { leave() })
+                addView(ScrollView(context).apply {
+                    isVerticalScrollBarEnabled = false
+                    addView(content)
+                }, ui.lp(h = 0, weight = 1f))
+            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(fab, FrameLayout.LayoutParams(ui.dp(56), ui.dp(56), Gravity.BOTTOM or Gravity.END).apply {
+                setMargins(0, 0, ui.dp(20), ui.dp(24))
+            })
         })
+        // Barras do sistema transparentes: o topo abaixo da barra de status; o fim da lista e o
+        // botão de salvar acima da barra de navegação (e do teclado)
+        ui.edgeToEdge(this)
+        ui.onInsets(root) { b ->
+            root.setPadding(b.left, b.top, b.right, 0)
+            content.setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(100) + b.bottom)
+            (fab.layoutParams as FrameLayout.LayoutParams).bottomMargin = ui.dp(24) + b.bottom
+            fab.requestLayout()
+        }
     }
 
-    /** "Lyrics from lrc.red and LRCLIB" e "Made by vidalwannabe on GitHub", com os nomes tocáveis. */
+    // ---------------------------------------------------------------- salvar
+
+    private fun foldersChanged() = folders.map { it.encode() }.toSet() != MusicFolder.load(prefs).map { it.encode() }.toSet()
+
+    /** O rascunho é diferente do que está gravado. */
+    private fun dirty(): Boolean =
+        foldersChanged() ||
+        email != (prefs.getString("email", "") ?: "") ||
+            link != (prefs.getString("link", "") ?: "") ||
+            lrcred != prefs.getBoolean("lrcred", true) ||
+            lrclib != prefs.getBoolean("lrclib", true) ||
+            apple != prefs.getBoolean("apple", false) ||
+            force != prefs.getBoolean("force", false)
+
+    /** Com mudanças pendentes, o botão de salvar fica na cor principal (mais forte). */
+    private fun updateFab() {
+        if (!::fab.isInitialized) return
+        val tone = if (dirty()) Tone(p.primary, p.onPrimary) else Tone(p.primaryContainer, p.onPrimaryContainer)
+        fab.background = ui.touchable(tone.container, 50, tone.content)
+        fab.drawable?.setTint(tone.content)
+    }
+
+    private fun save() {
+        val newFolders = foldersChanged()
+        if (newFolders && Job.running) { toast("Wait until the download finishes to change the folders, or tap Stop."); return }
+        if (newFolders) {
+            MusicFolder.save(prefs, folders)
+            MusicFolder.releaseUnused(contentResolver, prefs)
+            val kept = folders.map { it.docId }.toSet()
+            Job.folderCounts.keys.retainAll(kept)
+            Job.needsRescan = true
+        }
+        prefs.edit()
+            .putString("email", email)
+            .putString("link", link)
+            .putBoolean("lrcred", lrcred)
+            .putBoolean("lrclib", lrclib)
+            .putBoolean("apple", apple)
+            .putBoolean("force", force)
+            .apply()
+        updateFab()
+        Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Sair (barra de cima ou Voltar do Android): com mudanças não salvas, pergunta antes. */
+    private fun leave() {
+        if (!dirty()) { finish(); return }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Discard changes?")
+            .setMessage("Your changes to the settings aren't saved yet.")
+            .setPositiveButton("Discard") { _, _ -> finish() }
+            .setNegativeButton("Keep editing", null)
+            .show()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() { leave() }
+
+    // ---------------------------------------------------------------- pastas
+
+    private fun plural(n: Int, one: String, many: String) = nf.format(n) + " " + if (n == 1) one else many
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    /**
+     * Cartão das pastas: uma linha por pasta (com o número de músicas, contado na última procura
+     * da tela inicial, e um botão para tirar) e o botão Add folders. Com mais de 2 pastas, mostra
+     * só um resumo, que abre ao tocar.
+     */
+    private fun renderFolders() {
+        folderCard.removeAllViews()
+        val counts = Job.folderCounts
+        if (folders.isEmpty()) {
+            folderCard.addView(ui.text(
+                "Choose where your music is. The app looks for .flac, .mp3, .m4a, .opus and .ogg files there and in every folder inside.",
+                14f, p.onSurfaceVariant,
+            ).apply { setPadding(0, 0, 0, ui.dp(14)) })
+        }
+        val collapsible = folders.size > 2
+        if (collapsible) {
+            val total = folders.sumOf { counts[it.docId] ?: 0 }
+            folderCard.addView(ui.horizontal().apply {
+                background = ui.touchable(p.surfaceVariant, 18)
+                setPadding(ui.dp(14), ui.dp(12), ui.dp(10), ui.dp(12))
+                addView(ui.text(plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else "", 14.5f, p.onSurface, ui.medium), ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.text(if (foldersExpanded) "Hide" else "Show", 14f, p.primary, ui.medium))
+                addView(ui.icon(R.drawable.ic_chevron_right, p.primary, 20).apply { rotation = if (foldersExpanded) 270f else 90f })
+                contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed"
+                setOnClickListener { foldersExpanded = !foldersExpanded; renderFolders() }
+            }, ui.lp().apply { bottomMargin = ui.dp(8) })
+        }
+        for (f in if (collapsible && !foldersExpanded) emptyList() else folders) {
+            val songs = counts[f.docId]
+            folderCard.addView(ui.horizontal().apply {
+                background = ui.rounded(p.surfaceVariant, 18)
+                setPadding(ui.dp(14), ui.dp(6), ui.dp(6), ui.dp(6))
+                addView(ui.icon(R.drawable.ic_folder, p.primary, 22))
+                addView(ui.hgap(12))
+                addView(ui.vertical().apply {
+                    addView(ui.text(f.name, 15f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                    addView(ui.text(f.path + if (songs == null) "" else "  ·  " + plural(songs, "song", "songs"), 12.5f, p.onSurfaceVariant).apply {
+                        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.START
+                    })
+                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.iconButton(R.drawable.ic_close, p.onSurfaceVariant, "Remove folder").apply {
+                    setOnClickListener { removeFolder(f) }
+                })
+            }, ui.lp().apply { bottomMargin = ui.dp(8) })
+        }
+        folderCard.addView(ui.horizontal().apply {
+            addView(ui.tonalButton("Add folders", R.drawable.ic_add).apply { setOnClickListener { pickFolders() } })
+        }, ui.lp().apply { topMargin = ui.dp(4) })
+    }
+
+    /** Tira a pasta do rascunho (vale ao salvar). Bloqueado durante o download. */
+    private fun removeFolder(f: MusicFolder) {
+        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
+        folders = folders.filter { it.docId != f.docId }
+        renderFolders(); updateFab()
+    }
+
+    /** Abre o seletor com o rascunho; as pastas escolhidas voltam para o rascunho (vale ao salvar). */
+    private fun pickFolders() {
+        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
+        startActivityForResult(
+            Intent(this, FolderPickerActivity::class.java)
+                .putStringArrayListExtra(FolderPickerActivity.EXTRA_DRAFT, ArrayList(folders.map { it.encode() })),
+            2,
+        )
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 2 && resultCode == RESULT_OK) {
+            val added = data?.getStringArrayListExtra(FolderPickerActivity.EXTRA_ADDED).orEmpty().mapNotNull { MusicFolder.decode(it) }
+            folders = MusicFolder.normalize(folders + added)
+            renderFolders(); updateFab()
+        }
+    }
+
+    // ---------------------------------------------------------------- About
+
+    /** "Lyrics from lrc.red and LRCLIB", "Designed by vidalwannabe" e "Made by Claude Opus 5.5", com os nomes tocáveis. */
     private fun credits(color: Int): CharSequence = SpannableStringBuilder().apply {
         fun link(label: String, url: String) {
             val start = length
@@ -125,8 +336,8 @@ class SettingsActivity : Activity() {
         link("lrc.red", "https://lrc.red")
         append(" and ")
         link("LRCLIB", "https://lrclib.net")
-        append("\nMade by ")
+        append("\nDesigned by ")
         link("vidalwannabe", "https://github.com/vidalwannabe")
-        append(" on GitHub")
+        append("\nMade by Claude Opus 5.5")
     }
 }

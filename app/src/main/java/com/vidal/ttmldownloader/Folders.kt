@@ -40,21 +40,28 @@ data class MusicFolder(val tree: Uri, val docId: String) {
         fun load(prefs: SharedPreferences): List<MusicFolder> =
             (prefs.getStringSet(KEY, emptySet()) ?: emptySet()).mapNotNull(::decode).distinctBy { it.docId }.sortedBy { it.path.lowercase() }
 
-        /** Salva a lista. Uma pasta que já está dentro de outra da lista sai, para não contar músicas duas vezes. */
-        fun save(prefs: SharedPreferences, folders: List<MusicFolder>) {
+        /** Tira repetidas e as pastas que já estão dentro de outra da lista (para não contar músicas duas vezes). */
+        fun normalize(folders: List<MusicFolder>): List<MusicFolder> {
             val list = folders.distinctBy { it.docId }
             fun inside(f: MusicFolder, o: MusicFolder): Boolean {
                 if (f.docId == o.docId) return false
                 val prefix = if (o.docId.endsWith(":") || o.docId.endsWith("/")) o.docId else o.docId + "/"
                 return f.docId.startsWith(prefix)
             }
-            val kept = list.filter { f -> list.none { o -> inside(f, o) } }
-            prefs.edit().putStringSet(KEY, kept.map { it.encode() }.toSet()).apply()
+            return list.filter { f -> list.none { o -> inside(f, o) } }.sortedBy { it.path.lowercase() }
         }
 
-        /** Larga o acesso às pastas mãe que nenhuma pasta escolhida usa mais. */
-        fun releaseUnused(resolver: ContentResolver, prefs: SharedPreferences) {
-            val used = load(prefs).map { it.tree.toString() }.toSet() + (prefs.getString(LAST_PARENT, null) ?: "")
+        /** Salva a lista (já sem repetidas e sem pastas dentro de outras, veja [normalize]). */
+        fun save(prefs: SharedPreferences, folders: List<MusicFolder>) {
+            prefs.edit().putStringSet(KEY, normalize(folders).map { it.encode() }.toSet()).apply()
+        }
+
+        /**
+         * Larga o acesso às pastas mãe que nenhuma pasta escolhida usa mais. [keep]: pastas ainda não
+         * salvas (o rascunho de Settings) que também precisam do acesso.
+         */
+        fun releaseUnused(resolver: ContentResolver, prefs: SharedPreferences, keep: Collection<MusicFolder> = emptyList()) {
+            val used = (load(prefs) + keep).map { it.tree.toString() }.toSet() + (prefs.getString(LAST_PARENT, null) ?: "")
             for (perm in resolver.persistedUriPermissions) {
                 if (perm.uri.toString() !in used) {
                     try {

@@ -13,6 +13,8 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -30,7 +32,8 @@ class Palette(ctx: Context) {
     private fun pick(light: Int, dark: Int) = if (this.dark) dark else light
     private val sys = { id: Int -> ctx.getColor(id) }
 
-    val bg = if (dynamic) sys(pick(android.R.color.system_neutral1_10, android.R.color.system_neutral1_900)) else pick(0xFFF5F4FB.toInt(), 0xFF121218.toInt())
+    // Fundo do tema claro um tom mais escuro que os cartões (brancos), para os blocos se destacarem
+    val bg = if (dynamic) sys(pick(android.R.color.system_neutral2_100, android.R.color.system_neutral1_900)) else pick(0xFFE6E4EF.toInt(), 0xFF121218.toInt())
     val surface = if (dynamic) pick(0xFFFFFFFF.toInt(), sys(android.R.color.system_neutral1_800)) else pick(0xFFFFFFFF.toInt(), 0xFF1D1C25.toInt())
     val surfaceVariant = if (dynamic) sys(pick(android.R.color.system_neutral2_50, android.R.color.system_neutral2_700)) else pick(0xFFEEECF6.toInt(), 0xFF2B2A35.toInt())
     val onSurface = if (dynamic) sys(pick(android.R.color.system_neutral1_900, android.R.color.system_neutral1_50)) else pick(0xFF1B1A22.toInt(), 0xFFE6E4EF.toInt())
@@ -39,6 +42,8 @@ class Palette(ctx: Context) {
     val primary = if (dynamic) sys(pick(android.R.color.system_accent1_600, android.R.color.system_accent1_200)) else pick(0xFF5B47DB.toInt(), 0xFFC5BCFF.toInt())
     val onPrimary = if (dynamic) sys(pick(android.R.color.system_accent1_0, android.R.color.system_accent1_800)) else pick(0xFFFFFFFF.toInt(), 0xFF2A1E84.toInt())
     val primaryContainer = if (dynamic) sys(pick(android.R.color.system_accent1_100, android.R.color.system_accent1_700)) else pick(0xFFE5DFFF.toInt(), 0xFF3E31A6.toInt())
+    /** Fundo do chip escolhido: um tom acima do primaryContainer, para destacar dos chips brancos. */
+    val chipSelected = if (dynamic) sys(pick(android.R.color.system_accent1_200, android.R.color.system_accent1_600)) else pick(0xFFCFC6FF.toInt(), 0xFF4F42BD.toInt())
     val onPrimaryContainer = if (dynamic) sys(pick(android.R.color.system_accent1_900, android.R.color.system_accent1_100)) else pick(0xFF1C1263.toInt(), 0xFFE5DFFF.toInt())
 
     // Cores dos status: fixas, para "deu certo", "aviso" e "erro" sempre quererem dizer a mesma coisa.
@@ -60,6 +65,11 @@ class Ui(val ctx: Context, val p: Palette) {
 
     val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     val bold: Typeface = Typeface.create("sans-serif", Typeface.BOLD)
+
+    companion object {
+        /** Raio do destaque de toque das linhas nos cartões de toggles: 28 (cartão) − 8 (margem). */
+        const val ROW_RADIUS = 20
+    }
 
     fun dp(v: Number): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics).toInt()
 
@@ -110,6 +120,63 @@ class Ui(val ctx: Context, val p: Palette) {
     fun space(dpH: Int): View = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(1, dp(dpH)) }
 
     fun hgap(dpW: Int): View = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(dp(dpW), 1) }
+
+    // ---------------------------------------------------------------- barras do sistema
+
+    /** Espaço ocupado pelas barras do sistema (e pelo teclado, embaixo), em pixels. */
+    class Bars(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+    /**
+     * Barra de status e barra de navegação transparentes, com a tela desenhada de borda a borda
+     * (a tela usa [onInsets] para não ficar embaixo delas). Ícones escuros no tema claro e claros
+     * no escuro. Sem o contraste forçado da barra de navegação (Android 10+), que a deixaria
+     * translúcida na navegação por 3 botões. Chame depois do setContentView.
+     */
+    fun edgeToEdge(a: android.app.Activity) {
+        val w = a.window
+        w.statusBarColor = 0
+        w.navigationBarColor = 0
+        if (Build.VERSION.SDK_INT >= 29) {
+            w.isNavigationBarContrastEnforced = false
+            w.isStatusBarContrastEnforced = false
+        }
+        val light = !p.dark
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false)
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            w.insetsController?.setSystemBarsAppearance(if (light) mask else 0, mask)
+        } else {
+            legacyFlags(w.decorView, light)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyFlags(decor: View, light: Boolean) {
+        var f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        if (light) f = f or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        decor.systemUiVisibility = f
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyBars(ins: WindowInsets) =
+        Bars(ins.systemWindowInsetLeft, ins.systemWindowInsetTop, ins.systemWindowInsetRight, ins.systemWindowInsetBottom)
+
+    /**
+     * Chama [apply] com o espaço das barras do sistema (status, navegação, recorte da câmera) e,
+     * embaixo, do teclado aberto, sempre que ele mudar.
+     */
+    fun onInsets(v: View, apply: (Bars) -> Unit) {
+        v.setOnApplyWindowInsetsListener { _, ins ->
+            val b = if (Build.VERSION.SDK_INT >= 30) {
+                val s = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val ime = ins.getInsets(WindowInsets.Type.ime())
+                Bars(s.left, s.top, s.right, maxOf(s.bottom, ime.bottom))
+            } else legacyBars(ins)
+            apply(b)
+            ins
+        }
+        v.requestApplyInsets()
+    }
 
     /** Cartão: fundo claro, cantos bem arredondados, espaço interno generoso. */
     fun card(): LinearLayout = vertical().apply {
@@ -181,8 +248,13 @@ class Ui(val ctx: Context, val p: Palette) {
                     cornerRadius = dp(16).toFloat(); setSize(dp(52), dp(32))
                 })
             }
+            // Contorno fino só na bolinha (o trilho fica como está): a bolinha branca da chave
+            // ligada não some sobre o cartão branco, nos dois estados e nos dois temas
             fun knob(color: Int, inset: Int) = android.graphics.drawable.InsetDrawable(
-                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color); setSize(dp(32 - 2 * inset), dp(32 - 2 * inset)) },
+                GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL; setColor(color); setSize(dp(32 - 2 * inset), dp(32 - 2 * inset))
+                    setStroke(maxOf(1, dp(1.5)), alpha(p.onSurfaceVariant, 0.45f))
+                },
                 dp(inset),
             )
             thumbDrawable = android.graphics.drawable.StateListDrawable().apply {
@@ -193,12 +265,16 @@ class Ui(val ctx: Context, val p: Palette) {
             trackTintList = null
             showText = false
             switchMinWidth = dp(52)
-            setOnCheckedChangeListener { _, c -> onChange(c) }
+            // Vibração leve ao ligar e desligar
+            setOnCheckedChangeListener { v, c -> v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); onChange(c) }
         }
         return horizontal().apply {
             isClickable = true
-            background = touchable(0x00000000, 16)
-            setPadding(dp(4), dp(10), dp(4), dp(10))
+            // Destaque de toque arredondado, com os cantos paralelos aos do cartão: o cartão de
+            // toggles ([toggleCard]) tem 8 dp de margem e raio 28, então a linha tem raio 20. O
+            // espaço interno (16 dp dos lados) deixa o texto e a chave alinhados como antes.
+            background = touchable(0x00000000, ROW_RADIUS)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
             setOnClickListener { sw.toggle() }
             addView(vertical().apply {
                 addView(text(title, 15.5f, p.onSurface, medium))
@@ -217,12 +293,23 @@ class Ui(val ctx: Context, val p: Palette) {
         for (i in 0 until row.childCount) (row.getChildAt(i) as? Switch)?.isEnabled = enabled
     }
 
+    /**
+     * Cartão de linhas tocáveis (toggles): a mesma margem de 8 dp nos quatro lados. Use
+     * [addRow] para pôr as linhas, com um pequeno espaço entre elas.
+     */
+    fun toggleCard(): LinearLayout = card().apply { setPadding(dp(8), dp(8), dp(8), dp(8)) }
+
+    /** Põe [row] no cartão de [toggleCard], com 4 dp de espaço depois da linha anterior. */
+    fun addRow(card: LinearLayout, row: View) {
+        card.addView(row, lp().apply { if (card.childCount > 0) topMargin = dp(4) })
+    }
+
     /** Linha só com o título e a chave liga/desliga (sem explicação). */
     fun switchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout =
         switchRow(title, "", checked, onChange).apply {
             // tira a linha de explicação vazia
             ((getChildAt(0) as LinearLayout).getChildAt(1)).visibility = View.GONE
-            setPadding(dp(4), dp(14), dp(4), dp(14))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
         }
 
     /** Título de seção (como "Contact" e "Options" na tela Settings). */

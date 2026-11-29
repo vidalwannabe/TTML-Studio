@@ -15,8 +15,10 @@ import java.io.File
  * subpastas (como a de um artista) são sempre lidas, porque é nelas que aparece a data de cada
  * subpasta. Assim, numa biblioteca organizada por artista/álbum, o refresh lê só as pastas dos
  * artistas e as dos álbuns que mudaram.
+ *
+ * Com [ignoreCache] (botão Rescan), nada do que foi guardado é usado: todas as pastas são lidas de novo.
  */
-class Scanner(private val ctx: Context) {
+class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
 
     private class Entry(val id: String, val name: String, val isDir: Boolean, val mtime: Long)
     private class Dir(val mtime: Long, val entries: List<Entry>) {
@@ -26,16 +28,24 @@ class Scanner(private val ctx: Context) {
     class Result(val tracks: List<Track>, val counts: Map<String, Int>, val read: Int, val reused: Int, val errors: List<String>)
 
     private val file = File(ctx.filesDir, "scan_cache.json")
-    private val old = load()
+
+    companion object {
+        /** Nomes de capa procurados na pasta do álbum, nesta ordem. */
+        val COVER_NAMES = listOf("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png", "album.jpg", "albumart.jpg")
+    }
+    private val old = if (ignoreCache) emptyMap() else load()
     private val fresh = mutableMapOf<String, Dir>()
     private var read = 0
     private var reused = 0
+    /** Avisado a cada música achada, com o total até agora (para mostrar a contagem subindo). */
+    private var onFound: ((Int) -> Unit)? = null
 
     /**
      * [useCacheOnly]: monta a lista só com o que está guardado, sem ler o celular (abre o app na hora).
      * Devolve null nesse modo se faltar alguma pasta no que está guardado.
      */
-    fun scan(folders: List<MusicFolder>, useCacheOnly: Boolean = false): Result? {
+    fun scan(folders: List<MusicFolder>, useCacheOnly: Boolean = false, onFound: ((Int) -> Unit)? = null): Result? {
+        this.onFound = onFound
         val tracks = mutableListOf<Track>()
         val counts = mutableMapOf<String, Int>()
         val errors = mutableListOf<String>()
@@ -46,10 +56,38 @@ class Scanner(private val ctx: Context) {
             } catch (e: Exception) {
                 errors += "${f.path}: ${e.message}"
             }
+            // Pasta escolhida de onde cada música veio (para o filtro por pasta)
+            for (i in before until tracks.size) tracks[i].root = f.docId
             counts[f.docId] = tracks.size - before
         }
         if (!useCacheOnly) save()
         return Result(tracks, counts, read, reused, errors)
+    }
+
+    /**
+     * Depois de um download: lê de novo só as pastas onde letras foram gravadas ou apagadas e
+     * atualiza a lista guardada, para o app abrir com as letras novas sem procurar em tudo.
+     * Devolve a data de modificação de cada arquivo dessas pastas (chave = pasta mãe + id).
+     * Uma pasta que não dá para ler sai da lista guardada (o app então procura de novo ao abrir).
+     */
+    fun refreshDirs(dirs: Collection<Pair<Uri, String>>): Map<String, Long> {
+        val mtimes = mutableMapOf<String, Long>()
+        if (old.isEmpty() || dirs.isEmpty()) return mtimes
+        fresh.putAll(old)
+        for ((tree, dirId) in dirs.toSet()) {
+            val k = key(tree, dirId)
+            val cached = old[k] ?: continue
+            try {
+                // Mantém a data antiga da pasta: a próxima procura vê que ela mudou e lê de novo
+                val d = list(tree, dirId, cached.mtime)
+                fresh[k] = d
+                for (e in d.entries) if (!e.isDir) mtimes[key(tree, e.id)] = e.mtime
+            } catch (_: Exception) {
+                fresh.remove(k)
+            }
+        }
+        try { save() } catch (_: Exception) { }
+        return mtimes
     }
 
     private fun key(tree: Uri, id: String) = tree.toString() + "|" + id
@@ -66,17 +104,22 @@ class Scanner(private val ctx: Context) {
         }
         fresh[k] = dir
         val files = dir.entries.filter { !it.isDir }
-        fun byExt(ext: String) = files.filter { it.name.endsWith(ext, true) }.associate { it.name.substringBeforeLast('.') to it.id }
+        fun byExt(ext: String) = files.filter { it.name.endsWith(ext, true) }.associateBy { it.name.substringBeforeLast('.') }
         val ttml = byExt(".ttml")
         val lrc = byExt(".lrc")
         val folder = path.takeLast(2).joinToString("  ·  ")
+        // Capa do álbum: uma imagem comum na pasta (as capas animadas .webp ficam de fora, são pesadas)
+        val names = files.associateBy { it.name.lowercase() }
+        val cover = COVER_NAMES.firstNotNullOfOrNull { names[it]?.id }
         for (e in dir.entries.sortedBy { it.name.lowercase() }) {
             if (e.isDir) {
                 if (e.name.startsWith(".")) continue
                 if (!walk(tree, e.id, e.mtime, path + e.name, out, cacheOnly)) return false
-            } else if (e.name.endsWith(".flac", true) || e.name.endsWith(".mp3", true)) {
+            } else if (Tags.isAudio(e.name)) {
                 val base = e.name.substringBeforeLast('.')
-                out.add(Track(tree, dirId, e.id, e.name, folder, ttml[base], lrc[base]))
+                val t = ttml[base]; val l = lrc[base]
+                out.add(Track(tree, dirId, e.id, e.name, folder, t?.id, l?.id, cover, e.mtime, t?.mtime ?: 0, l?.mtime ?: 0))
+                onFound?.invoke(out.size)
             }
         }
         return true

@@ -201,6 +201,21 @@ object TtmlStandard {
     }
 
     /**
+     * Para converter letras que já existem (botão em Settings): devolve o texto no formato pedido
+     * ([apple] = formato do Apple Music; senão, o padrão) ou null se ele já está nesse formato.
+     * Formato desconhecido lança erro, como em [standardize].
+     */
+    fun convertTo(apple: Boolean, raw: String): String? {
+        if (apple) {
+            if (raw.contains(APPLE_NS)) return null
+            return toApple(String(standardize(raw.toByteArray(Charsets.UTF_8)).data, Charsets.UTF_8))
+        }
+        val r = standardize(raw.toByteArray(Charsets.UTF_8))
+        if (r.action == Action.UNCHANGED) return null
+        return String(r.data, Charsets.UTF_8)
+    }
+
+    /**
      * Verifica o formato e só converte o que precisa:
      * - tempos absolutos: converte para relativos ([Action.CONVERTED]);
      * - já relativos, sem tempo, ou iguais nas duas contagens: só ajusta o formato, se precisar

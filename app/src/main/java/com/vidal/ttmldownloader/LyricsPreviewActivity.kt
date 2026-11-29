@@ -1,0 +1,421 @@
+package com.vidal.ttmldownloader
+
+import android.app.Activity
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import java.util.Locale
+
+/**
+ * Prévia da letra em estilo karaokê e tela de detalhes da música: toca a música e destaca a linha
+ * (e, se a letra for por palavra, cada palavra) no tempo certo. Serve para conferir a sincronia sem
+ * abrir outro player. Tocar numa linha pula para ela.
+ *
+ * Embaixo do bloco de play, um bloco ajusta o tempo da letra (de −5 s a +5 s). O ajuste vale na
+ * prévia na hora; o arquivo só muda ao tocar em salvar ([LyricsShift]). No canto de cima, um botão
+ * apaga a letra aberta.
+ */
+class LyricsPreviewActivity : Activity() {
+
+    private lateinit var ui: Ui
+    private val p get() = ui.p
+    private var player: MediaPlayer? = null
+    private var lines: List<LyricsTimeline.Line> = emptyList()
+    private val lineViews = mutableListOf<TextView>()
+    private var current = -2
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var scroll: ScrollView
+    private lateinit var body: LinearLayout
+    private lateinit var playButton: ImageView
+    private lateinit var seek: SeekBar
+    private lateinit var time: TextView
+    private var dragging = false
+
+    // Arquivo de letra aberto
+    private lateinit var tree: Uri
+    private var audioId: String = ""
+    private var lyricsId: String = ""
+    private var dirId: String? = null
+    private var lyricsName = ""
+    /** Texto do arquivo como está gravado (nulo se não deu para ler). */
+    private var rawText: String? = null
+
+    // Ajuste de tempo: positivo = a letra fica mais tarde
+    private var offsetMs = 0L
+    private lateinit var offsetText: TextView
+    private lateinit var offsetSeek: SeekBar
+    private lateinit var saveButton: ImageView
+    private var saving = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            update()
+            handler.postDelayed(this, 50)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ui = Ui(this, Palette(this))
+        tree = Uri.parse(intent.getStringExtra("tree"))
+        audioId = intent.getStringExtra("audio") ?: ""
+        lyricsId = intent.getStringExtra("lyrics") ?: ""
+        dirId = intent.getStringExtra("dir")
+        lyricsName = intent.getStringExtra("lyricsName") ?: ""
+        val audio = DocumentsContract.buildDocumentUriUsingTree(tree, audioId)
+        val isTtml = lyricsName.endsWith(".ttml", true)
+
+        val bytes = try {
+            contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, lyricsId))!!.use { it.readBytes() }
+        } catch (_: Exception) { null }
+        rawText = bytes?.let { String(it, Charsets.UTF_8) }
+        lines = try { if (bytes != null) LyricsTimeline.parse(lyricsName, bytes) else emptyList() } catch (_: Exception) { emptyList() }
+
+        val words = lines.any { it.words.isNotEmpty() }
+        val synced = lines.any { it.startMs != null }
+        val kind = when {
+            words -> "Word synced"
+            synced -> "Line synced"
+            else -> "Plain lyrics"
+        }
+        val format = if (isTtml) "TTML" else "LRC"
+
+        // Letra: uma linha por TextView, dentro de uma área que rola
+        body = ui.vertical().apply { setPadding(ui.dp(24), ui.dp(16), ui.dp(24), ui.dp(340)) }
+        buildLines()
+        scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(body) }
+
+        // Controles: tocar/pausar, barra de posição e tempo
+        playButton = ui.iconButton(R.drawable.ic_play, p.onPrimary, "Play", p.primary, 56).apply {
+            setOnClickListener { togglePlay() }
+        }
+        seek = SeekBar(this).apply {
+            progressTintList = android.content.res.ColorStateList.valueOf(p.primary)
+            thumbTintList = android.content.res.ColorStateList.valueOf(p.primary)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) { if (fromUser) time.text = fmt(v.toLong()) + " / " + fmt((player?.duration ?: 0).toLong()) }
+                override fun onStartTrackingTouch(s: SeekBar?) { dragging = true }
+                override fun onStopTrackingTouch(s: SeekBar?) { dragging = false; player?.seekTo(s?.progress ?: 0); update() }
+            })
+        }
+        time = ui.text("0:00", 13f, p.onSurfaceVariant)
+        val controls = ui.horizontal().apply {
+            background = ui.rounded(p.surface, 28)
+            setPadding(ui.dp(12), ui.dp(10), ui.dp(16), ui.dp(10))
+            elevation = ui.dp(6).toFloat()
+            addView(playButton)
+            addView(ui.hgap(8))
+            addView(ui.vertical().apply {
+                addView(seek)
+                addView(time.apply { setPadding(ui.dp(16), 0, 0, 0) })
+            }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+
+        val bottom = ui.vertical().apply {
+            addView(controls)
+            if (synced) addView(timingBlock(), ui.lp().apply { topMargin = ui.dp(10) })
+        }
+
+        // Barra de cima: voltar, título e, à direita, apagar a letra
+        val bar = ui.topBar(R.drawable.ic_back, "Back", intent.getStringExtra("title") ?: "") { finish() }
+        (bar.getChildAt(2) as? TextView)?.apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        bar.addView(ui.iconButton(R.drawable.ic_delete, p.error, "Delete lyrics").apply {
+            setOnClickListener { confirmDelete() }
+        })
+        val details = "$format  ·  $kind"
+        val top = ui.vertical().apply {
+            addView(bar)
+            addView(ui.text("${intent.getStringExtra("album") ?: ""}\n$details", 13f, p.onSurfaceVariant).apply {
+                setPadding(ui.dp(72), 0, ui.dp(16), ui.dp(8))
+            })
+        }
+        val root = android.widget.FrameLayout(this)
+        setContentView(root.apply {
+            setBackgroundColor(p.bg)
+            addView(ui.vertical().apply {
+                addView(top)
+                addView(scroll, ui.lp(h = 0, weight = 1f))
+            }, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(bottom, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+                setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(20))
+            })
+        })
+        // Barras do sistema transparentes: o topo abaixo da barra de status; os controles acima da
+        // barra de navegação (a letra passa por trás dela)
+        ui.edgeToEdge(this)
+        ui.onInsets(root) { b ->
+            root.setPadding(b.left, b.top, b.right, 0)
+            (bottom.layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin = ui.dp(20) + b.bottom
+            bottom.requestLayout()
+        }
+
+        player = try {
+            MediaPlayer().apply {
+                setDataSource(this@LyricsPreviewActivity, audio)
+                setOnCompletionListener { setPlayIcon(false) }
+                prepare()
+            }
+        } catch (_: Exception) { null }
+        seek.max = player?.duration ?: 0
+        if (player == null) time.text = "Can't play this file"
+    }
+
+    /** Uma TextView por linha da letra (de novo depois de salvar o ajuste). */
+    private fun buildLines() {
+        body.removeAllViews()
+        lineViews.clear()
+        current = -2
+        if (lines.isEmpty()) body.addView(ui.text("Couldn't read these lyrics.", 16f, p.onSurfaceVariant))
+        for (l in lines) {
+            val tv = ui.text(l.text, 22f, p.onSurfaceVariant, ui.bold).apply {
+                setPadding(0, ui.dp(10), 0, ui.dp(10))
+                alpha = 0.55f
+                val start = l.startMs
+                if (start != null) setOnClickListener { player?.seekTo(maxOf(0L, start + offsetMs).toInt()); update() }
+            }
+            lineViews += tv
+            body.addView(tv)
+        }
+    }
+
+    // ---------------------------------------------------------------- ajuste de tempo
+
+    /** Bloco do ajuste: valor, salvar, e o slider de −5 s a +5 s com botões de 50 ms. */
+    private fun timingBlock(): LinearLayout {
+        offsetText = ui.text("", 15f, p.onSurface, ui.medium).apply { fontFeatureSettings = "tnum" }
+        saveButton = ui.iconButton(R.drawable.ic_save, p.primary, "Save timing", 0x00000000, 44).apply {
+            setOnClickListener { saveTiming() }
+        }
+        // Slider em passos de 50 ms: 0 = −5 s, 100 = sem ajuste, 200 = +5 s
+        offsetSeek = SeekBar(this).apply {
+            max = (2 * MAX_OFFSET / STEP).toInt()
+            progress = (MAX_OFFSET / STEP).toInt()
+            progressTintList = android.content.res.ColorStateList.valueOf(p.primary)
+            thumbTintList = android.content.res.ColorStateList.valueOf(p.primary)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) { if (fromUser) setOffset(v * STEP - MAX_OFFSET) }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        val block = ui.vertical().apply {
+            background = ui.rounded(p.surface, 28)
+            setPadding(ui.dp(16), ui.dp(8), ui.dp(8), ui.dp(10))
+            elevation = ui.dp(6).toFloat()
+            addView(ui.horizontal().apply {
+                addView(ui.text("Lyrics timing", 13.5f, p.onSurfaceVariant, ui.medium))
+                addView(ui.hgap(10))
+                addView(offsetText, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(saveButton)
+            })
+            addView(ui.horizontal().apply {
+                addView(ui.iconButton(R.drawable.ic_remove, p.onSurfaceVariant, "50 ms earlier", p.surfaceVariant, 40).apply {
+                    setOnClickListener { nudge(-STEP) }
+                })
+                addView(offsetSeek, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.iconButton(R.drawable.ic_add, p.onSurfaceVariant, "50 ms later", p.surfaceVariant, 40).apply {
+                    setOnClickListener { nudge(STEP) }
+                })
+                addView(ui.hgap(8))
+            })
+        }
+        setOffset(0)
+        return block
+    }
+
+    private fun nudge(by: Long) {
+        setOffset(offsetMs + by)
+        offsetSeek.progress = ((offsetMs + MAX_OFFSET) / STEP).toInt()
+    }
+
+    /** Muda o ajuste (só na prévia) e atualiza o valor e o botão de salvar. */
+    private fun setOffset(ms: Long) {
+        offsetMs = ms.coerceIn(-MAX_OFFSET, MAX_OFFSET)
+        offsetText.text = when {
+            offsetMs > 0 -> "+$offsetMs ms"
+            offsetMs < 0 -> "−${-offsetMs} ms"
+            else -> "0 ms"
+        }
+        offsetText.contentDescription = "Lyrics timing, $offsetMs milliseconds"
+        val can = offsetMs != 0L && !saving
+        saveButton.isEnabled = can
+        saveButton.alpha = if (can) 1f else 0.38f
+        // A linha do momento pode mudar com o ajuste
+        lineViews.getOrNull(current)?.let { tv -> lines.getOrNull(current)?.let { tv.text = it.text } }
+        update()
+    }
+
+    /**
+     * Grava o ajuste no arquivo aberto (só nele, mesmo que a música tenha .ttml e .lrc): desloca os
+     * tempos sem converter o arquivo ([LyricsShift]), grava em ".part" e renomeia por cima
+     * ([SafeWrite]).
+     */
+    private fun saveTiming() {
+        val ms = offsetMs
+        val text = rawText
+        val dir = dirId
+        if (ms == 0L || saving) return
+        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
+        if (text == null || dir == null) { toast("Can't save these lyrics."); return }
+        saving = true; setOffset(offsetMs)
+        Thread {
+            var shifted: String? = null
+            var newId: String? = null
+            var error: String? = null
+            try {
+                val out = LyricsShift.shift(lyricsName, text, ms)
+                newId = SafeWrite.write(contentResolver, tree, dir, lyricsName, out.toByteArray(Charsets.UTF_8), lyricsId)
+                shifted = out
+            } catch (e: Exception) {
+                error = e.message ?: e.javaClass.simpleName
+            }
+            runOnUiThread {
+                saving = false
+                if (isDestroyed) return@runOnUiThread
+                val out = shifted
+                val id = newId
+                if (out == null || id == null) {
+                    setOffset(offsetMs)
+                    toast("Not saved: $error")
+                    return@runOnUiThread
+                }
+                updateTrackId(id)
+                lyricsId = id
+                rawText = out
+                lines = try { LyricsTimeline.parse(lyricsName, out.toByteArray(Charsets.UTF_8)) } catch (_: Exception) { lines }
+                buildLines()
+                offsetSeek.progress = (MAX_OFFSET / STEP).toInt()
+                setOffset(0)
+                Toast.makeText(this, "Timing saved", Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    /** O arquivo pode ganhar outro id ao ser renomeado: atualiza a música na lista, sem perder a sincronia já lida. */
+    private fun updateTrackId(id: String) {
+        val t = Job.tracks.firstOrNull { it.tree == tree && it.docId == audioId } ?: return
+        if (lyricsName.endsWith(".ttml", true)) {
+            if (t.ttmlId != id) { val f = t.ttmlFacts; t.ttmlId = id; t.ttmlFacts = f }
+        } else {
+            if (t.lrcId != id) { val f = t.lrcFacts; t.lrcId = id; t.lrcFacts = f }
+        }
+    }
+
+    // ---------------------------------------------------------------- apagar
+
+    /** Apaga só a letra aberta na prévia, depois de confirmar. A tela inicial relê as pastas. */
+    private fun confirmDelete() {
+        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Delete lyrics?")
+            .setMessage("This deletes $lyricsName. Your music file stays. This can't be undone.")
+            .setPositiveButton("Delete") { _, _ -> deleteLyrics() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun deleteLyrics() {
+        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, lyricsId)
+        Thread {
+            val ok = try { DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) { false }
+            runOnUiThread {
+                if (!ok) { toast("Couldn't delete these lyrics."); return@runOnUiThread }
+                Job.needsRescan = true
+                Toast.makeText(this, "Lyrics deleted", Toast.LENGTH_SHORT).show()
+                finish()
+            }
+        }.start()
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    // ---------------------------------------------------------------- player
+
+    private fun togglePlay() {
+        val mp = player ?: return
+        if (mp.isPlaying) { mp.pause(); setPlayIcon(false) } else { mp.start(); setPlayIcon(true) }
+        playButton.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+    }
+
+    private fun setPlayIcon(playing: Boolean) {
+        playButton.setImageDrawable(getDrawable(if (playing) R.drawable.ic_pause else R.drawable.ic_play)!!.mutate().apply { setTint(p.onPrimary) })
+        playButton.contentDescription = if (playing) "Pause" else "Play"
+    }
+
+    private fun fmt(ms: Long): String {
+        val s = ms / 1000
+        return String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60)
+    }
+
+    /** Destaca a linha e as palavras do momento (com o ajuste de tempo) e rola a letra para deixá-la no meio da tela. */
+    private fun update() {
+        val mp = player ?: return
+        val real = mp.currentPosition.toLong()
+        if (!dragging) { seek.progress = real.toInt(); time.text = fmt(real) + " / " + fmt(mp.duration.toLong()) }
+        // Com o ajuste, a letra anda junto: compara os tempos dela com a posição menos o ajuste
+        val pos = real - offsetMs
+        val idx = LyricsTimeline.currentLine(lines, pos)
+        if (idx != current) {
+            lineViews.getOrNull(current)?.apply { alpha = 0.55f; text = lines[current].text; setTextColor(p.onSurfaceVariant) }
+            current = idx
+            lineViews.getOrNull(idx)?.let { tv ->
+                tv.alpha = 1f; tv.setTextColor(p.onSurface)
+                scroll.smoothScrollTo(0, maxOf(0, tv.top - scroll.height / 3))
+            }
+        }
+        // Por palavra: as palavras já cantadas ficam na cor de destaque
+        val line = lines.getOrNull(idx) ?: return
+        if (line.words.isEmpty()) return
+        val tv = lineViews[idx]
+        val sb = SpannableStringBuilder()
+        for ((i, w) in line.words.withIndex()) {
+            val start = sb.length
+            sb.append(w.text.trimEnd())
+            val color = when {
+                w.startMs <= pos -> p.primary
+                else -> p.onSurface
+            }
+            sb.setSpan(ForegroundColorSpan(if (w.background) ui.alpha(color, 0.6f) else color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (i < line.words.size - 1) sb.append(' ')
+        }
+        tv.text = sb
+    }
+
+    override fun onResume() { super.onResume(); handler.post(tick) }
+
+    override fun onPause() {
+        super.onPause()
+        handler.removeCallbacks(tick)
+        player?.takeIf { it.isPlaying }?.pause(); setPlayIcon(false)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        player?.release(); player = null
+    }
+
+    companion object {
+        /** Ajuste máximo, para cada lado, e o passo do slider e dos botões (ms). */
+        private const val MAX_OFFSET = 5000L
+        private const val STEP = 50L
+    }
+}

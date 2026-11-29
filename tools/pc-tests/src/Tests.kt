@@ -264,7 +264,92 @@ private fun testTags() {
     test("MP3 com ID3v2.4 (TSRC, UTF-8)") { eq(read("a.mp3", id3(4, 3, "GBAHS1600463")), "GBAHS1600463") }
     test("MP3 com ID3v2.3 em UTF-16") { eq(read("a.mp3", id3(3, 1, "GBAHS1600463")), "GBAHS1600463") }
     test("MP3 sem tag ID3 dá null (vai para o LRCLIB)") { eq(read("a.mp3", ByteArray(256)), null) }
-    test("outros formatos (.m4a) dão null") { eq(read("a.m4a", flac("ISRC", "USUM71700626")), null) }
+    test("outros formatos (.wav) dão null") { eq(read("a.wav", flac("ISRC", "USUM71700626")), null) }
+    test("Opus com OpusTags numa página") { eq(read("a.opus", ogg("OpusTags".toByteArray(), "USUM71700626", 0)), "USUM71700626") }
+    test("Opus com OpusTags em várias páginas (foto grande antes do ISRC)") { eq(read("a.opus", ogg("OpusTags".toByteArray(), "USUM71700626", 200_000)), "USUM71700626") }
+    test("Ogg Vorbis (pacote 0x03 vorbis)") { eq(read("a.ogg", ogg(byteArrayOf(3) + "vorbis".toByteArray(), "USUM71700626", 0)), "USUM71700626") }
+    test("Opus sem ISRC e arquivo que não é Ogg dão null") {
+        eq(read("a.opus", ogg("OpusTags".toByteArray(), null, 0)), null)
+        eq(read("a.opus", ByteArray(100)), null)
+    }
+    test("MP3 com ID3v2.2 (TRC)") { eq(read("a.mp3", id3v22("GBAHS1600463")), "GBAHS1600463") }
+    test("MP3 com tag APEv2 no fim (com e sem ID3v1 depois)") {
+        val bytes = ByteArray(300) + ape("ISRC", "USUM71700626")
+        eq(Tags.isrc("a.mp3", ByteArrayInputStream(bytes)) { n -> bytes.copyOfRange(maxOf(0, bytes.size - n), bytes.size) }, "USUM71700626")
+        val v1 = bytes + ("TAG".toByteArray() + ByteArray(125))
+        eq(Tags.isrc("a.mp3", ByteArrayInputStream(v1)) { n -> v1.copyOfRange(maxOf(0, v1.size - n), v1.size) }, "USUM71700626")
+        eq(Tags.isrc("a.mp3", ByteArrayInputStream(bytes)), null, "sem leitor do fim")
+    }
+    test("M4A com ----:com.apple.iTunes:ISRC (moov depois do mdat)") { eq(read("a.m4a", m4a(freeform = "USUM71700626")), "USUM71700626") }
+    test("M4A só com xid ") { eq(read("a.m4a", m4a(xid = "UMG:isrc:USUM71700626")), "USUM71700626") }
+    test("M4A sem ISRC dá null") { eq(read("a.m4a", m4a()), null) }
+}
+
+/**
+ * Ogg montado no teste: página 1 com o cabeçalho (OpusHead), depois o pacote de comentários
+ * ([magic] + Vorbis comment) dividido em páginas de até 255 segmentos, e uma página de áudio.
+ * [picture]: tamanho de um comentário METADATA_BLOCK_PICTURE falso antes do ISRC.
+ */
+private fun ogg(magic: ByteArray, isrc: String?, picture: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    var seq = 0
+    fun page(segments: List<Int>, body: ByteArray, type: Int) {
+        out.write("OggS".toByteArray()); out.write(0); out.write(type)
+        out.write(ByteArray(8)); out.write(le32b(1234)); out.write(le32b(seq++)); out.write(ByteArray(4))
+        out.write(segments.size); segments.forEach { out.write(it) }; out.write(body)
+    }
+    /** Divide um pacote em segmentos (255 + resto) e em páginas de até 255 segmentos. */
+    fun packet(data: ByteArray, firstType: Int) {
+        val segs = mutableListOf<Int>(); var left = data.size
+        while (left >= 255) { segs += 255; left -= 255 }; segs += left
+        var pos = 0; var first = true
+        for (chunk in segs.chunked(255)) {
+            val len = chunk.sum()
+            page(chunk, data.copyOfRange(pos, pos + len), if (first) firstType else 1)
+            pos += len; first = false
+        }
+    }
+    packet("OpusHead".toByteArray() + ByteArray(11), 2)
+    val list = mutableListOf("TITLE=Song".toByteArray())
+    if (picture > 0) list += "METADATA_BLOCK_PICTURE=".toByteArray() + ByteArray(picture) { 'A'.code.toByte() }
+    if (isrc != null) list += "ISRC=$isrc".toByteArray()
+    val vendor = "test".toByteArray()
+    var tags = magic + le32b(vendor.size) + vendor + le32b(list.size)
+    for (c in list) tags += le32b(c.size) + c
+    packet(tags, 0)
+    packet(ByteArray(300), 0)
+    return out.toByteArray()
+}
+
+private fun id3v22(isrc: String): ByteArray {
+    val body = byteArrayOf(0) + isrc.toByteArray(Charsets.ISO_8859_1)
+    val frame = "TRC".toByteArray() + byteArrayOf((body.size shr 16).toByte(), (body.size shr 8).toByte(), body.size.toByte()) + body
+    val tag = frame + ByteArray(16)
+    fun syncsafe(n: Int) = byteArrayOf(((n shr 21) and 0x7F).toByte(), ((n shr 14) and 0x7F).toByte(), ((n shr 7) and 0x7F).toByte(), (n and 0x7F).toByte())
+    return "ID3".toByteArray() + byteArrayOf(2, 0, 0) + syncsafe(tag.size) + tag + ByteArray(64)
+}
+
+private fun le32b(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte())
+private fun be32b(v: Int) = byteArrayOf((v shr 24).toByte(), (v shr 16).toByte(), (v shr 8).toByte(), v.toByte())
+
+private fun ape(key: String, value: String): ByteArray {
+    fun item(k: String, v: String) = le32b(v.toByteArray().size) + le32b(0) + k.toByteArray() + byteArrayOf(0) + v.toByteArray()
+    val items = item("Title", "Song") + item(key, value)
+    val size = items.size + 32
+    val footer = "APETAGEX".toByteArray() + le32b(2000) + le32b(size) + le32b(2) + le32b(0) + ByteArray(8)
+    return items + footer
+}
+
+private fun atom(type: String, body: ByteArray) = be32b(body.size + 8) + type.toByteArray(Charsets.ISO_8859_1) + body
+
+private fun m4a(freeform: String? = null, xid: String? = null): ByteArray {
+    fun data(v: String) = atom("data", be32b(1) + be32b(0) + v.toByteArray())
+    var items = atom("aART", data("Artist"))
+    if (freeform != null) items += atom("----", atom("mean", ByteArray(4) + "com.apple.iTunes".toByteArray()) + atom("name", ByteArray(4) + "ISRC".toByteArray()) + data(freeform))
+    if (xid != null) items += atom("xid ", data(xid))
+    val meta = atom("meta", ByteArray(4) + atom("hdlr", ByteArray(25)) + atom("ilst", items))
+    val moov = atom("moov", atom("mvhd", ByteArray(100)) + atom("udta", meta))
+    return atom("ftyp", "M4A ".toByteArray() + ByteArray(8)) + atom("mdat", ByteArray(5000)) + moov
 }
 
 private fun testDecision() {
@@ -373,6 +458,35 @@ private fun testLrcRedSearchOnline() {
     test("a mesma música com duração errada não é aceita") { eq(s.find("Creep", "Radiohead", 300.0), null) }
 }
 
+private fun testTimeline() {
+    section("Letra com tempos para a prévia em estilo karaokê (LyricsTimeline)")
+    test("TTML do lrc.red: linhas e palavras em milissegundos, com backing vocals marcados") {
+        val l = LyricsTimeline.parse("a.ttml", RAW_WORD.toByteArray())
+        eq(l.size, 3); eq(l[0].text, "Hello world"); eq(l[0].startMs, 17206L)
+        eq(l[0].words.map { it.text to it.startMs }, listOf("Hello" to 17206L, "world" to 17388L))
+        val bg = l[1].words.last(); eq(bg.text, "(yeah)"); eq(bg.background, true); eq(bg.startMs, 21500L)
+        eq(l[2].startMs, 65000L)
+    }
+    test("o mesmo resultado no padrão e no formato Apple") {
+        val a = LyricsTimeline.parse("a.ttml", std(RAW_WORD).toByteArray())
+        val b = LyricsTimeline.parse("a.ttml", TtmlStandard.toApple(std(RAW_WORD)).toByteArray())
+        eq(a.map { it.startMs to it.words.map { w -> w.startMs } }, b.map { it.startMs to it.words.map { w -> w.startMs } })
+    }
+    test("TTML por linha e sem tempo") {
+        eq(LyricsTimeline.parse("a.ttml", RAW_LINE.toByteArray()).map { it.startMs }, listOf(10000L, 16000L, 21000L))
+        eq(LyricsTimeline.parse("a.ttml", RAW_NONE.toByteArray()).map { it.startMs }, listOf(null, null))
+    }
+    test(".lrc por palavra (com vozes v1:) e por linha") {
+        val w = LyricsTimeline.parse("a.lrc", VOICE_LRC.toByteArray())
+        eq(w.size, 2); eq(w[0].text, "Mum bought"); eq(w[0].words.map { it.startMs }, listOf(14420L, 14674L)); eq(w[0].endMs, 20463L)
+        eq(LyricsTimeline.parse("a.lrc", LINE_LRC.toByteArray()).map { it.startMs }, listOf(10000L, 16000L, 21000L))
+    }
+    test("linha tocando agora") {
+        val l = LyricsTimeline.parse("a.lrc", LINE_LRC.toByteArray())
+        eq(LyricsTimeline.currentLine(l, 5000), -1); eq(LyricsTimeline.currentLine(l, 16000), 1); eq(LyricsTimeline.currentLine(l, 99000), 2)
+    }
+}
+
 private fun testLrclibOnline() {
     section("Busca no LRCLIB, com internet (pedidos reais)")
     val lib = Lrclib(Downloader_UA)
@@ -440,9 +554,79 @@ private fun testCorpus() {
     }
 }
 
+private fun testShift() {
+    section("Ajuste de tempo da prévia (LyricsShift)")
+    test("TTML Apple (tempos absolutos): soma em todos os begin/end, sem converter") {
+        val apple = TtmlStandard.toApple(std(RAW_WORD))
+        val out = LyricsShift.shiftTtml(apple, 350)
+        eq(TtmlStandard.layout(out), TtmlStandard.Layout.ABSOLUTE)
+        eq(attr(out, "p", 0, "begin"), "00:00:17.556"); eq(attr(out, "span", 0, "begin"), "00:00:17.556")
+        eq(attr(out, "span", 0, "end"), "00:00:17.738")
+        val a = LyricsTimeline.parse("a.ttml", apple.toByteArray()); val b = LyricsTimeline.parse("a.ttml", out.toByteArray())
+        eq(b.map { it.startMs }, a.map { it.startMs!! + 350 })
+        eq(b[0].words.map { it.startMs }, a[0].words.map { it.startMs + 350 })
+    }
+    test("TTML padrão (relativos): só os de cima mudam e as palavras acompanham") {
+        val s = std(RAW_WORD)
+        val out = LyricsShift.shiftTtml(s, -200)
+        eq(attr(out, "span", 0, "begin"), attr(s, "span", 0, "begin"), "span relativo")
+        val a = LyricsTimeline.parse("a.ttml", s.toByteArray()); val b = LyricsTimeline.parse("a.ttml", out.toByteArray())
+        eq(b.map { it.startMs }, a.map { it.startMs!! - 200 })
+        eq(b[1].words.map { it.startMs }, a[1].words.map { it.startMs - 200 })
+    }
+    test("formato de escrita mantido (m:ss.fff e segundos soltos)") {
+        val out = LyricsShift.shiftTtml(RAW_LINE.replace("begin=\"10.000\" end=\"30.000\"", "begin=\"1:10.000\" end=\"1:30.000\""), 50)
+        yes(out.contains("begin=\"1:10.050\""), "m:ss.fff mantido")
+        eq(LyricsShift.formatLike("12.5s", 12.55, 50), "12.55s"); eq(LyricsShift.formatLike("1500ms", 1.55, 50), "1550ms")
+    }
+    test("TTML: tempo negativo vira zero") {
+        val out = LyricsShift.shiftTtml(TtmlStandard.toApple(std(RAW_WORD)), -20000)
+        eq(attr(out, "p", 0, "begin"), "00:00:00.000")
+    }
+    test("LRC por linha: desloca, negativo vira zero, [ar:]/[ti:]/[offset:] intactos") {
+        val lrc = "[ar:Someone]\n[ti:Song]\n[offset:+100]\n[00:01.00]First\n[00:12.34]Second\n"
+        val out = LyricsShift.shiftLrc(lrc, -1500)
+        eq(out, "[ar:Someone]\n[ti:Song]\n[offset:+100]\n[00:00.00]First\n[00:10.84]Second\n")
+    }
+    test("LRC por palavra: tempos de linha e de palavra") {
+        val out = LyricsShift.shiftLrc("[00:14.42]v1:<00:14.42>Mum <00:14.67>bought\n", 350)
+        eq(out, "[00:14.77]v1:<00:14.77>Mum <00:15.02>bought\n")
+    }
+    test("letra sem tempo: não salva") {
+        yes(runCatching { LyricsShift.shiftTtml(RAW_NONE, 100) }.isFailure, "devia falhar")
+    }
+}
+
+private fun testAppMark() {
+    section("Marca do app nas letras gravadas (AppMark)")
+    test("TTML: comentário depois da declaração XML, sem mudar a leitura") {
+        val s = std(RAW_WORD)
+        val withDecl = AppMark.markTtml("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n$s")
+        yes(withDecl.startsWith("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- TTML Downloader -->"), "depois da declaração")
+        val m = AppMark.markTtml(s)
+        yes(AppMark.inTtml(m) && !AppMark.inTtml(s), "detecta")
+        eq(AppMark.markTtml(m), m, "não marca duas vezes")
+        eq(TtmlStandard.layout(m), TtmlStandard.layout(s))
+        eq(String(TtmlStandard.standardize(m.toByteArray()).data), m, "continua padrão")
+        val i = TtmlInfo.of(m); eq(i.sync, Sync.WORD); eq(i.censored, 1)
+        eq(LyricsTimeline.parse("a.ttml", m.toByteArray()).map { it.startMs }, LyricsTimeline.parse("a.ttml", s.toByteArray()).map { it.startMs })
+        val apple = AppMark.markTtml(TtmlStandard.toApple(s))
+        eq(TtmlStandard.layout(apple), TtmlStandard.Layout.ABSOLUTE)
+        yes(LyricsShift.shiftTtml(apple, 100).contains(AppMark.TTML_COMMENT), "LyricsShift mantém")
+        yes(Uncensor.apply(m, "Shit, nigga please").text.contains(AppMark.TTML_COMMENT), "Uncensor mantém")
+    }
+    test("LRC: [re:TTML Downloader] no topo, sem mudar a leitura") {
+        val m = AppMark.markLrc(LINE_LRC)
+        yes(m.startsWith("[re:TTML Downloader]\n") && AppMark.inLrc(m) && !AppMark.inLrc(LINE_LRC), "marca")
+        eq(LrcInfo.of(m).sync, LrcInfo.of(LINE_LRC).sync)
+        eq(LyricsTimeline.parse("a.lrc", m.toByteArray()).map { it.text }, LyricsTimeline.parse("a.lrc", LINE_LRC.toByteArray()).map { it.text })
+        yes(LyricsShift.shiftLrc(m, 100).startsWith("[re:TTML Downloader]\n"), "LyricsShift não mexe")
+    }
+}
+
 fun main(args: Array<String>) {
     println("Testes do TTML Downloader no computador (código do app, sem o Android)")
-    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline()
+    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testShift(); testAppMark()
     if ("--online" in args) { testLrclibOnline(); testLrcRedSearchOnline() } else println("\n(sem --online: pulei os pedidos reais ao LRCLIB e ao lrc.red)")
     if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
     println("\nResultado: $pass ok, $fail com falha")

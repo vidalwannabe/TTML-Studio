@@ -1,9 +1,11 @@
 package com.vidal.ttmldownloader
 
+import android.graphics.Outline
 import android.net.Uri
 import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.BaseAdapter
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -17,104 +19,464 @@ class Track(
     val name: String,
     /** Pasta da música, para mostrar na lista ("Artista · Álbum"). */
     val folder: String,
-    var ttmlId: String?,
-    var lrcId: String?,
+    ttml: String?,
+    lrc: String?,
+    /** Imagem de capa na pasta do álbum (cover.jpg e parecidas), se houver. */
+    val coverId: String? = null,
+    /** Data de modificação do arquivo de música (ms), para ordenar por data. */
+    val mtime: Long = 0,
+    /** Data de modificação do .ttml e do .lrc quando a pasta foi lida (0 = desconhecida). */
+    var ttmlMtime: Long = 0,
+    var lrcMtime: Long = 0,
 ) {
+    /**
+     * Trocar a letra (download ou exclusão) apaga o que se sabia só daquele arquivo: o outro tipo
+     * continua valendo. Quem grava a letra (o download) pode marcar [ttmlFacts]/[lrcFacts] logo
+     * depois, sem ler o arquivo de novo.
+     */
+    var ttmlId: String? = ttml
+        set(v) { field = v; ttmlMtime = 0; ttmlFacts = null }
+    var lrcId: String? = lrc
+        set(v) { field = v; lrcMtime = 0; lrcFacts = null }
+
     var isrc: String? = null
     var state: State = State.PENDING
     var status: String = ""
+
+    /** Pasta escolhida (docId) de onde a música veio. */
+    var root: String = ""
+
+    /**
+     * O que se sabe de um arquivo de letra: a sincronia, se tem palavras com asteriscos e se foi
+     * gravado por este app ([AppMark]).
+     */
+    class Facts(val sync: Sync, val censored: Boolean, val byApp: Boolean = false)
+
+    // Informações lidas em segundo plano por [TrackInfoReader] (ou marcadas pelo download), para as
+    // etiquetas de sincronia e os filtros mais lentos. Nulo = ainda não se sabe (ou não há o arquivo).
+    @Volatile var ttmlFacts: Facts? = null
+    @Volatile var lrcFacts: Facts? = null
+
+    /** As letras que a música tem já foram lidas ([lyricSync] e [censored] valem). */
+    val lyricsRead get() = (ttmlId == null || ttmlFacts != null) && (lrcId == null || lrcFacts != null)
+    /** Fatos da letra principal: o .ttml, ou o .lrc se não houver .ttml. */
+    private val mainFacts get() = if (ttmlId != null) ttmlFacts else lrcFacts
+    /** Sincronia da letra principal; nulo sem letra (ou ainda não lida). */
+    val lyricSync: Sync? get() = mainFacts?.sync
+    /** A letra principal tem palavras com asteriscos. */
+    val censored get() = mainFacts?.censored == true
+    /** Alguma das letras foi gravada por este app. */
+    val byApp get() = ttmlFacts?.byApp == true || lrcFacts?.byApp == true
 
     val base get() = name.substringBeforeLast('.')
 
     /** Nome sem o número da faixa no começo ("07 - Viva La Vida - Coldplay" → "Viva La Vida - Coldplay"). */
     val title get() = base.replace(Regex("""^\d{1,3}\s*[-.]\s*"""), "").ifEmpty { base }
+
+    /** Chave do álbum (a pasta da música). */
+    val albumKey get() = "$tree|$dirId"
+    val albumName get() = folder.substringAfterLast("  ·  ")
+    val artistName get() = if ("  ·  " in folder) folder.substringBefore("  ·  ") else ""
+
+    val hasLyrics get() = ttmlId != null || lrcId != null
+
+    /** Título e pasta sem acentos e em minúsculas, calculado uma vez, para a busca e a ordem. */
+    val searchText by lazy { norm(title + "\n" + folder) }
+
+    companion object {
+        private val MARKS = Regex("\\p{M}")
+        fun norm(s: String): String = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "")
+    }
 }
 
-enum class State { PENDING, WORKING, TTML, LRC, HAS_LRC, SKIPPED, NONE, INSTRUMENTAL, ERROR }
+enum class State { PENDING, WORKING, TTML, LRC, HAS_LRC, NONE, NOT_FIXED, INSTRUMENTAL, ERROR }
 
-enum class Filter(val label: String) { ALL("All"), WITH("With lyrics"), WITHOUT("Missing"), ERRORS("Errors") }
+/**
+ * Filtro da lista (um por vez).
+ * [slow]: depende de abrir as letras ([TrackInfoReader]); até a leitura terminar, o chip mostra um
+ * indicador de carregamento. [hideEmpty]: o chip some quando não há nenhuma música.
+ */
+class Filter(val key: String, val label: String, val slow: Boolean = false, val hideEmpty: Boolean = false, val test: (Track) -> Boolean) {
+    companion object {
+        val ALL = Filter("all", "All") { true }
+        val WITH = Filter("with", "With lyrics") { it.hasLyrics }
+        val WITHOUT = Filter("missing", "Missing") { !it.hasLyrics }
+        val ERRORS = Filter("errors", "Errors", hideEmpty = true) { it.state == State.ERROR }
+        val TTML = Filter("ttml", "TTML") { it.ttmlId != null }
+        val LRC = Filter("lrc", "LRC") { it.lrcId != null }
+        val BOTH = Filter("both", "Both", hideEmpty = true) { it.ttmlId != null && it.lrcId != null }
+        val LINE = Filter("line", "Line-synced", slow = true, hideEmpty = true) { it.lyricsRead && it.lyricSync == Sync.LINE }
+        val CENSORED = Filter("censored", "Censored", slow = true, hideEmpty = true) { it.lyricsRead && it.censored }
 
-/** Lista de músicas com um ícone colorido por status, o nome, a pasta e o que aconteceu. */
-class TrackAdapter(private val ui: Ui, private val all: List<Track>) : BaseAdapter() {
+        /** Filtros fixos, na ordem dos chips. Os filtros por pasta vêm depois ([folder]). */
+        val FIXED = listOf(ALL, WITH, WITHOUT, ERRORS, TTML, LRC, BOTH, LINE, CENSORED)
 
+        /** Só as músicas de uma das pastas escolhidas. */
+        fun folder(f: MusicFolder) = Filter("folder:" + f.docId, f.name) { it.root == f.docId }
+    }
+}
+
+/** Ordem dos álbuns. [natural]: direção usada ao escolher a opção (true = crescente). */
+enum class Sort(val key: String, val label: String, val natural: Boolean) {
+    ALBUM("album", "Album", true),
+    ARTIST("artist", "Artist", true),
+    MODIFIED("modified", "Date modified", false),
+    MISSING("missing", "Most missing lyrics", false),
+    SONGS("songs", "Most songs", false);
+
+    companion object {
+        fun of(key: String?) = values().firstOrNull { it.key == key } ?: ALBUM
+    }
+}
+
+/**
+ * Lista agrupada por álbum: cada álbum é um cabeçalho com capa, nome, artista e quantas músicas
+ * têm letra; tocar abre ou fecha as músicas dele. Com uma busca digitada, os álbuns com resultado
+ * abrem sozinhos. Tocar numa música com letra abre a prévia.
+ */
+class TrackAdapter(
+    private val ui: Ui,
+    private val all: List<Track>,
+    private val covers: CoverLoader,
+    private val onSongClick: (Track) -> Unit,
+) : BaseAdapter() {
+
+    private sealed class Row {
+        class Album(val key: String, val tracks: List<Track>, val shown: Int) : Row()
+        class Song(val track: Track) : Row()
+    }
+
+    /** Filtro escolhido (só um por vez). */
     var filter = Filter.ALL
         set(v) { field = v; refresh() }
 
-    private var visible: List<Track> = emptyList()
+    var query = ""
+        set(v) { field = v.trim(); normQuery = Track.norm(field); refresh() }
+    private var normQuery = ""
 
-    fun count(f: Filter) = all.count { matches(it, f) }
+    var sort = Sort.ALBUM
+        set(v) { field = v; refresh() }
+    /** Crescente: A→Z, mais antigo primeiro, menos músicas (ou menos letras faltando) primeiro. */
+    var ascending = true
+        set(v) { field = v; refresh() }
 
-    private fun matches(t: Track, f: Filter) = when (f) {
-        Filter.ALL -> true
-        Filter.WITH -> t.ttmlId != null || t.lrcId != null
-        Filter.WITHOUT -> t.ttmlId == null && t.lrcId == null
-        Filter.ERRORS -> t.state == State.ERROR
+    private val expanded = mutableSetOf<String>()
+    private var rows: List<Row> = emptyList()
+
+    // ---------------------------------------------------------------- seleção
+    /** Músicas selecionadas (chave = pasta mãe + id da música). Vazio = nada selecionado. */
+    val selected = linkedSetOf<String>()
+    /** Chamado quando um álbum é aberto (a tela passa as músicas dele para a frente da leitura). */
+    var onAlbumOpened: (List<Track>) -> Unit = {}
+    /** Chamado quando a seleção muda (a tela atualiza a barra e os botões). */
+    var onSelectionChanged: () -> Unit = {}
+    /** Se pode selecionar agora (durante o download, não). */
+    var canSelect: () -> Boolean = { true }
+    val selecting get() = selected.isNotEmpty()
+
+    fun keyOf(t: Track) = "${t.tree}|${t.docId}"
+    fun selectedTracks() = all.filter { keyOf(it) in selected }
+
+    fun clearSelection() { selected.clear(); refresh(); onSelectionChanged() }
+
+    /** Seleciona todas as músicas visíveis (com o filtro e a busca de agora). */
+    fun selectAllVisible() { all.filter { matches(it) }.forEach { selected += keyOf(it) }; refresh(); onSelectionChanged() }
+
+    private fun toggle(t: Track) {
+        if (!canSelect()) return
+        if (!selected.remove(keyOf(t))) selected += keyOf(t)
+        refresh(); onSelectionChanged()
+    }
+
+    /** Marca ou desmarca o álbum inteiro (só as músicas visíveis com o filtro e a busca). */
+    private fun toggleAlbum(tracks: List<Track>) {
+        if (!canSelect()) return
+        val shown = tracks.filter { matches(it) }
+        if (shown.all { keyOf(it) in selected }) shown.forEach { selected.remove(keyOf(it)) }
+        else shown.forEach { selected += keyOf(it) }
+        refresh(); onSelectionChanged()
+    }
+
+    private fun matchesQuery(t: Track) = normQuery.isEmpty() || t.searchText.contains(normQuery)
+
+    private fun matches(t: Track) = matchesQuery(t) && filter.test(t)
+
+    /** Músicas que passam pelo filtro [f] (e pela busca), para o número do chip. */
+    fun count(f: Filter) = all.count { matchesQuery(it) && f.test(it) }
+
+    /** Álbuns na ordem escolhida. Empates ficam em ordem de nome do álbum (sempre de A a Z). */
+    private fun sorted(groups: Map<String, List<Track>>): List<Map.Entry<String, List<Track>>> {
+        val byName = compareBy<Map.Entry<String, List<Track>>> { Track.norm(it.value.first().albumName) }
+        val primary: Comparator<Map.Entry<String, List<Track>>> = when (sort) {
+            Sort.ALBUM -> byName
+            Sort.ARTIST -> compareBy { Track.norm(it.value.first().artistName) }
+            Sort.MODIFIED -> compareBy { g -> g.value.maxOf { it.mtime } }
+            Sort.MISSING -> compareBy { g -> g.value.count { !it.hasLyrics } }
+            Sort.SONGS -> compareBy { it.value.size }
+        }
+        return groups.entries.sortedWith((if (ascending) primary else primary.reversed()).then(byName))
     }
 
     fun refresh() {
-        visible = all.filter { matches(it, filter) }
+        val out = mutableListOf<Row>()
+        for ((key, group) in sorted(all.groupBy { it.albumKey })) {
+            val shown = group.filter { matches(it) }
+            if (shown.isEmpty()) continue
+            out += Row.Album(key, group, shown.size)
+            if (key in expanded || query.isNotEmpty()) shown.forEach { out += Row.Song(it) }
+        }
+        rows = out
         notifyDataSetChanged()
     }
 
-    override fun getCount() = visible.size
-    override fun getItem(position: Int) = visible[position]
+    override fun getCount() = rows.size
+    override fun getItem(position: Int): Any = rows[position]
     override fun getItemId(position: Int) = position.toLong()
+    override fun getViewTypeCount() = 2
+    override fun getItemViewType(position: Int) = if (rows[position] is Row.Album) 0 else 1
 
-    private class Holder(val badge: ImageView, val title: TextView, val folder: TextView, val status: TextView, val tags: LinearLayout)
+    override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View = when (val r = rows[position]) {
+        is Row.Album -> albumView(r, convertView)
+        is Row.Song -> songView(r.track, convertView)
+    }
 
-    override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+    // ---------------------------------------------------------------- cabeçalho do álbum
+
+    private class AlbumHolder(val cover: ImageView, val title: TextView, val sub: TextView, val pill: LinearLayout, val chevron: ImageView)
+
+    private fun albumView(r: Row.Album, convertView: View?): View {
         val p = ui.p
         val row = convertView ?: ui.horizontal().apply {
-            background = ui.rounded(p.surface, 20)
-            setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
-            gravity = android.view.Gravity.TOP
-            val badge = ui.badge(R.drawable.ic_music, Tone(p.surfaceVariant, p.onSurfaceVariant))
-            val title = ui.text("", 15.5f, p.onSurface, ui.medium).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
-            val folder = ui.text("", 13f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-            val status = ui.text("", 13f, p.onSurfaceVariant, ui.medium).apply { maxLines = 3 }
-            val tags = ui.horizontal()
-            addView(badge)
-            addView(ui.hgap(14))
-            addView(ui.vertical().apply {
-                addView(title); addView(folder); addView(status)
-                addView(tags, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
-            }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            tag = Holder(badge, title, folder, status, tags)
+            background = ui.touchable(p.surface, 20)
+            setPadding(ui.dp(10), ui.dp(10), ui.dp(12), ui.dp(10))
+            val cover = ImageView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(ui.dp(52), ui.dp(52))
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, ui.dp(12).toFloat())
+                }
+                clipToOutline = true
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val title = ui.text("", 15.5f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+            val sub = ui.text("", 13f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+            val pill = ui.horizontal()
+            val chevron = ui.iconButton(R.drawable.ic_chevron_right, p.onSurfaceVariant, "Open or close album", 0x00000000, 40)
+            addView(cover); addView(ui.hgap(14))
+            addView(ui.vertical().apply { addView(title); addView(sub) }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(pill); addView(ui.hgap(6)); addView(chevron)
+            tag = AlbumHolder(cover, title, sub, pill, chevron)
         }
-        val h = row.tag as Holder
-        val t = visible[position]
-        val (icon, tone) = look(t)
-        h.badge.setImageDrawable(ui.ctx.getDrawable(icon)!!.mutate().apply { setTint(tone.content) })
-        (h.badge.background.mutate() as android.graphics.drawable.GradientDrawable).setColor(tone.container)
-        h.title.text = t.title
-        h.folder.text = t.folder
-        h.status.visibility = if (t.status.isEmpty()) View.GONE else View.VISIBLE
-        h.status.text = t.status
-        h.status.setTextColor(if (t.state == State.PENDING || t.state == State.SKIPPED) p.onSurfaceVariant else tone.content)
-        h.tags.removeAllViews()
-        if (t.ttmlId != null) h.tags.addView(ui.pill("TTML", Tone(p.successContainer, p.success)))
-        if (t.ttmlId != null && t.lrcId != null) h.tags.addView(ui.hgap(6))
-        if (t.lrcId != null) h.tags.addView(ui.pill("LRC", Tone(p.infoContainer, p.info)))
-        h.tags.visibility = if (h.tags.childCount == 0) View.GONE else View.VISIBLE
+        val h = row.tag as AlbumHolder
+        val first = r.tracks.first()
+        val withLyrics = r.tracks.count { it.hasLyrics }
+        val open = r.key in expanded || query.isNotEmpty()
+        h.title.text = first.albumName
+        val counts = "${withLyrics} of ${r.tracks.size} with lyrics"
+        h.sub.text = if (first.artistName.isEmpty()) counts else "${first.artistName}  ·  $counts"
+        h.chevron.rotation = if (open) 90f else 0f
+        // Etiqueta de estado do álbum durante o download (baixando agora ou com erro)
+        h.pill.removeAllViews()
+        when {
+            r.tracks.any { it.state == State.WORKING } -> h.pill.addView(ui.pill("Downloading", Tone(p.primaryContainer, p.onPrimaryContainer)))
+            r.tracks.any { it.state == State.ERROR } -> h.pill.addView(ui.pill("${r.tracks.count { it.state == State.ERROR }} errors", Tone(p.errorContainer, p.error)))
+        }
+        covers.load(r.key, first.tree, first.coverId, first.docId, h.cover, placeholder = {
+            // Sem capa (ou ainda carregando): nota musical num quadrado claro
+            h.cover.setImageDrawable(ui.ctx.getDrawable(R.drawable.ic_music)!!.mutate().apply { setTint(p.onSurfaceVariant) })
+            h.cover.background = ui.rounded(p.surfaceVariant, 12)
+            h.cover.setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
+        }) { bmp ->
+            h.cover.setPadding(0, 0, 0, 0); h.cover.background = null
+            h.cover.setImageBitmap(bmp)
+        }
+        // Seleção do álbum: todo marcado = fundo de destaque; parte marcada = etiqueta com o número
+        val shown = r.tracks.filter { matches(it) }
+        val sel = shown.count { keyOf(it) in selected }
+        val allSel = sel > 0 && sel == shown.size
+        row.background = ui.touchable(if (allSel) p.primaryContainer else p.surface, 20)
+        if (sel > 0 && !allSel) { h.pill.removeAllViews(); h.pill.addView(ui.pill("$sel selected", Tone(p.primaryContainer, p.onPrimaryContainer))) }
+        if (allSel) { h.pill.removeAllViews(); h.pill.addView(ui.icon(R.drawable.ic_check, p.onPrimaryContainer, 22)) }
+        val expand = {
+            if (query.isEmpty()) {
+                if (!expanded.remove(r.key)) { expanded += r.key; onAlbumOpened(r.tracks) }
+                refresh()
+            }
+        }
+        h.chevron.setOnClickListener { expand() }
+        row.contentDescription = "${first.albumName}, ${h.sub.text}, " + (if (open) "expanded" else "collapsed") +
+            (if (allSel) ", selected" else if (sel > 0) ", $sel selected" else "") + ". Long press to select"
+        // Toque: abre/fecha (ou, selecionando, marca o álbum). Toque longo: marca o álbum.
+        row.setOnClickListener { if (selecting) toggleAlbum(r.tracks) else expand() }
+        row.setOnLongClickListener { if (!canSelect()) return@setOnLongClickListener false; it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); toggleAlbum(r.tracks); true }
         return row
     }
 
-    /** Ícone e cores de cada status. */
-    private fun look(t: Track): Pair<Int, Tone> {
+    // ---------------------------------------------------------------- música
+
+    private class SongHolder(val badge: ImageView, val byApp: TextView, val title: TextView, val status: TextView, val tags: LinearLayout, val ttml: LyricTag, val lrc: LyricTag) {
+        var lastKey: String? = null
+        var lastState: State? = null
+    }
+
+    /**
+     * Etiqueta de uma letra: o formato (TTML ou LRC) e, ao lado, a sincronia ("Word synced",
+     * "Line synced" ou "Plain lyrics"). Enquanto a sincronia não chega, um traço no lugar dela pisca
+     * de leve; quando chega, o texto entra com uma animação curta.
+     */
+    private inner class LyricTag(format: String, val tone: Tone) {
+        val box: LinearLayout = ui.horizontal().apply {
+            background = ui.rounded(tone.container, 50)
+            setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4))
+        }
+        private val sync: TextView = ui.text("", 12.5f, ui.alpha(tone.content, 0.8f))
+        private val dot: TextView = ui.text("·", 12.5f, ui.alpha(tone.content, 0.6f), ui.medium)
+        private val placeholder = View(ui.ctx).apply { background = ui.rounded(ui.alpha(tone.content, 0.3f), 50) }
+        private val pulse = android.animation.ObjectAnimator.ofFloat(placeholder, "alpha", 0.35f, 1f).apply {
+            duration = 650
+            repeatMode = android.animation.ValueAnimator.REVERSE
+            repeatCount = android.animation.ValueAnimator.INFINITE
+        }
+        private var key: String? = null
+        private var shown: Sync? = null
+
+        init {
+            box.addView(ui.text(format, 12.5f, tone.content, ui.medium))
+            box.addView(dot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(5); rightMargin = ui.dp(5) })
+            box.addView(sync)
+            box.addView(placeholder, LinearLayout.LayoutParams(ui.dp(58), ui.dp(8)))
+        }
+
+        /** Mostra a etiqueta da música [trackKey]; [present] = a música tem este tipo de letra. */
+        fun bind(trackKey: String, present: Boolean, value: Sync?) {
+            if (!present) { box.visibility = View.GONE; pulse.cancel(); key = trackKey; shown = null; return }
+            box.visibility = View.VISIBLE
+            if (value == null) {
+                sync.visibility = View.GONE
+                placeholder.visibility = View.VISIBLE
+                if (!pulse.isStarted) pulse.start()
+            } else {
+                pulse.cancel()
+                placeholder.visibility = View.GONE
+                sync.visibility = View.VISIBLE
+                sync.text = label(value)
+                // Chegou agora (na mesma música): entra deslizando de leve
+                if (key == trackKey && shown == null) {
+                    sync.alpha = 0f; sync.translationX = -ui.dp(6).toFloat()
+                    sync.animate().alpha(1f).translationX(0f).setDuration(220).start()
+                } else {
+                    sync.animate().cancel(); sync.alpha = 1f; sync.translationX = 0f
+                }
+            }
+            key = trackKey; shown = value
+        }
+    }
+
+    private fun label(s: Sync) = when (s) {
+        Sync.WORD -> "Word synced"
+        Sync.LINE -> "Line synced"
+        Sync.NONE -> "Plain lyrics"
+    }
+
+    private fun songView(t: Track, convertView: View?): View {
+        val p = ui.p
+        // O bloco da música fica dentro de uma moldura com margem à esquerda: parece "dentro" do álbum
+        val outer = convertView ?: android.widget.FrameLayout(ui.ctx).apply {
+            setPadding(ui.dp(28), 0, 0, 0)
+            val inner = ui.horizontal().apply {
+            background = ui.touchable(p.surface, 18)
+            setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
+            gravity = android.view.Gravity.TOP
+            val badge = ui.badge(R.drawable.ic_music, Tone(p.surfaceVariant, p.onSurfaceVariant), 34, 18)
+            val title = ui.text("", 15f, p.onSurface, ui.medium).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+            val status = ui.text("", 13f, p.onSurfaceVariant, ui.medium).apply { maxLines = 3 }
+            val tags = ui.horizontal()
+            val ttmlTag = LyricTag("TTML", Tone(p.successContainer, p.success))
+            val lrcTag = LyricTag("LRC", Tone(p.infoContainer, p.info))
+            tags.addView(ttmlTag.box)
+            tags.addView(lrcTag.box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(6) })
+            // Embaixo do ícone de estado: "by app" quando a letra foi baixada por este app
+            val byApp = ui.text("by app", 10f, p.primary, ui.medium).apply {
+                background = ui.rounded(ui.alpha(p.primary, 0.12f), 50)
+                setPadding(ui.dp(6), ui.dp(1), ui.dp(6), ui.dp(2))
+                maxLines = 1
+                contentDescription = "Downloaded by TTML Downloader"
+                visibility = View.GONE
+            }
+            addView(ui.vertical().apply {
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                addView(badge)
+                addView(byApp, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
+            })
+            addView(ui.hgap(12))
+            addView(ui.vertical().apply {
+                addView(title); addView(status)
+                addView(tags, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
+            }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            tag = SongHolder(badge, byApp, title, status, tags, ttmlTag, lrcTag)
+            }
+            addView(inner, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            tag = inner
+        }
+        val row = outer.tag as LinearLayout
+        val h = row.tag as SongHolder
+        val (icon, tone, label) = look(t)
+        h.badge.setImageDrawable(ui.ctx.getDrawable(icon)!!.mutate().apply { setTint(tone.content) })
+        (h.badge.background.mutate() as android.graphics.drawable.GradientDrawable).setColor(tone.container)
+        h.badge.contentDescription = label
+        // Animação curta quando o estado da música muda
+        if (h.lastKey == t.docId && h.lastState != null && h.lastState != t.state) {
+            h.badge.scaleX = 0.6f; h.badge.scaleY = 0.6f; h.badge.alpha = 0.4f
+            h.badge.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(220).start()
+        }
+        h.lastKey = t.docId; h.lastState = t.state
+        h.title.text = t.title
+        h.status.visibility = if (t.status.isEmpty()) View.GONE else View.VISIBLE
+        h.status.text = t.status
+        h.status.setTextColor(if (t.state == State.PENDING) p.onSurfaceVariant else tone.content)
+        // Etiquetas TTML e LRC, cada uma com a sincronia do próprio arquivo
+        val k = keyOf(t)
+        h.ttml.bind(k, t.ttmlId != null, t.ttmlFacts?.sync)
+        h.lrc.bind(k, t.lrcId != null, t.lrcFacts?.sync)
+        (h.lrc.box.layoutParams as? LinearLayout.LayoutParams)?.leftMargin = if (t.ttmlId != null) ui.dp(6) else 0
+        h.tags.visibility = if (t.hasLyrics) View.VISIBLE else View.GONE
+        h.byApp.visibility = if (t.byApp) View.VISIBLE else View.GONE
+        val hasLyrics = t.ttmlId != null || t.lrcId != null
+        val isSel = keyOf(t) in selected
+        row.background = ui.touchable(if (isSel) p.primaryContainer else p.surface, 18)
+        if (isSel) {
+            // Selecionada: o ícone vira um "visto" na cor principal
+            h.badge.setImageDrawable(ui.ctx.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(p.onPrimary) })
+            (h.badge.background.mutate() as android.graphics.drawable.GradientDrawable).setColor(p.primary)
+        }
+        row.contentDescription = "${t.title}, $label" + (if (isSel) ", selected" else "") +
+            (if (hasLyrics) ". Tap to preview the lyrics" else "") + ". Long press to select"
+        row.isClickable = true
+        // Toque: prévia da letra (ou, selecionando, marca a música). Toque longo: marca a música.
+        row.setOnClickListener { if (selecting) toggle(t) else if (hasLyrics) onSongClick(t) }
+        row.setOnLongClickListener { if (!canSelect()) return@setOnLongClickListener false; it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); toggle(t); true }
+        return outer
+    }
+
+    /** Ícone, cores e descrição (para leitores de tela) de cada status. */
+    private fun look(t: Track): Triple<Int, Tone, String> {
         val p = ui.p
         val neutral = Tone(p.surfaceVariant, p.onSurfaceVariant)
+        val ok = Tone(p.successContainer, p.success)
+        val info = Tone(p.infoContainer, p.info)
         return when (t.state) {
             State.PENDING -> when {
-                t.ttmlId != null -> R.drawable.ic_check to Tone(p.successContainer, p.success)
-                t.lrcId != null -> R.drawable.ic_lyrics to Tone(p.infoContainer, p.info)
-                else -> R.drawable.ic_music to neutral
+                t.ttmlId != null -> Triple(R.drawable.ic_check, ok, "has TTML")
+                t.lrcId != null -> Triple(R.drawable.ic_lyrics, info, "has LRC")
+                else -> Triple(R.drawable.ic_music, neutral, "no lyrics")
             }
-            State.WORKING -> R.drawable.ic_hourglass to Tone(p.primaryContainer, p.onPrimaryContainer)
-            State.TTML, State.SKIPPED -> R.drawable.ic_check to Tone(p.successContainer, p.success)
-            State.LRC, State.HAS_LRC -> R.drawable.ic_lyrics to Tone(p.infoContainer, p.info)
-            State.NONE -> R.drawable.ic_remove to Tone(p.warningContainer, p.warning)
-            State.INSTRUMENTAL -> R.drawable.ic_music to neutral
-            State.ERROR -> R.drawable.ic_error to Tone(p.errorContainer, p.error)
+            State.WORKING -> Triple(R.drawable.ic_hourglass, Tone(p.primaryContainer, p.onPrimaryContainer), "downloading")
+            State.TTML -> Triple(R.drawable.ic_check, ok, "has TTML")
+            State.LRC, State.HAS_LRC -> Triple(R.drawable.ic_lyrics, info, "has LRC")
+            State.NONE -> Triple(R.drawable.ic_remove, Tone(p.warningContainer, p.warning), "no lyrics found")
+            State.NOT_FIXED -> Triple(R.drawable.ic_lyrics, Tone(p.warningContainer, p.warning), "couldn't fix censored words")
+            State.INSTRUMENTAL -> Triple(R.drawable.ic_music, neutral, "instrumental")
+            State.ERROR -> Triple(R.drawable.ic_error, Tone(p.errorContainer, p.error), "error")
         }
     }
 }
