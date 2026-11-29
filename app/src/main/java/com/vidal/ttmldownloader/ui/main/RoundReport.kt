@@ -26,14 +26,15 @@ internal class RoundReport(private val a: MainActivity) {
     fun applyReportOpen(): Unit = with(a) {
         val open = reportCat != null
         dock.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), if (open) 0 else ui.dp(12))
-        panel.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), if (open) 0 else ui.dp(12))
+        // Sem os botões embaixo (relatório na tela), o painel não precisa do espaço até eles
+        val report = dockCard.panelMode == Panel.REPORT || dockCard.dockMode() == Panel.REPORT
+        panel.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), if (open || report) 0 else ui.dp(12))
     }
 
     /** Abre a lista da categoria [cat] do relatório (ou fecha, com null), com animação. */
     fun showReportCat(cat: String?): Unit = with(a) {
         dockCard.animateDock()
         reportCat = cat
-        buttonsRow.visibility = if (cat != null) View.GONE else View.VISIBLE
         applyReportOpen()
         fillReportPills()
         reportListBox?.let { box ->

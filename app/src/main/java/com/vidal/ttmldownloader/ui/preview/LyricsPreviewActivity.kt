@@ -172,14 +172,14 @@ class LyricsPreviewActivity : Activity() {
             })
         }
         // Capa e título lado a lado; embaixo do título, o álbum e a pill da sincronia
-        val fullTitle = intent.getStringExtra("title") ?: ""
-        val titleView = ui.text(fullTitle, TitleBlock.MAX_SP.toFloat(), p.onSurface, ui.display).apply {
+        // Título do nome do arquivo até a tag chegar ([loadTagTitle])
+        val titleView = ui.text(intent.getStringExtra("title") ?: "", TitleBlock.MAX_SP.toFloat(), p.onSurface, ui.display).apply {
             setLineSpacing(0f, 1f)
             letterSpacing = -0.01f
             // Título inteiro ao segurar (quando ele não cabe e termina em "…")
             setOnLongClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                ui.dialog().setMessage(fullTitle).setPositiveButton("OK", null).show()
+                ui.dialog().setMessage((it as TextView).text).setPositiveButton("OK", null).show()
                 true
             }
         }
@@ -192,24 +192,26 @@ class LyricsPreviewActivity : Activity() {
         val texts = ui.vertical().apply {
             addView(titleView)
             val album = intent.getStringExtra("album") ?: ""
-            if (album.isNotEmpty()) addView(ui.text(album, 14f, p.onSurfaceVariant).apply {
+            // Textos proporcionais à capa (até 120 dp)
+            if (album.isNotEmpty()) addView(ui.text(album, 11.5f, p.onSurfaceVariant).apply {
                 maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
-            }, ui.lp().apply { topMargin = ui.dp(4) })
-            addView(ui.pill("$format  ·  $kind", syncTone), ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(8) })
+            }, ui.lp().apply { topMargin = ui.dp(3) })
+            addView(ui.pill("$format  ·  $kind", syncTone), ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
         }
         val cover = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             // Capa sempre num quadrado de cantos arredondados
             outlineProvider = object : android.view.ViewOutlineProvider() {
-                override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, ui.dp(20).toFloat())
+                override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, ui.dp(16).toFloat())
             }
             clipToOutline = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         loadCover(cover)
+        loadTagTitle(titleView, audio)
         val top = ui.vertical().apply {
             addView(bar)
-            addView(TitleBlock(context, cover, texts, titleView, ui.dp(16), ui.dp(88), ui.dp(148)), ui.lp().apply {
+            addView(TitleBlock(context, cover, texts, titleView, ui.dp(13), ui.dp(72), ui.dp(120)), ui.lp().apply {
                 leftMargin = ui.dp(20); rightMargin = ui.dp(20); topMargin = ui.dp(6); bottomMargin = ui.dp(10)
             })
         }
@@ -241,16 +243,33 @@ class LyricsPreviewActivity : Activity() {
         if (player == null) time.text = "Can't play this file"
     }
 
+    /**
+     * Título da tag da música (TITLE), quando o arquivo tem um; sem tag, fica o título do nome do
+     * arquivo. Lido fora da thread principal.
+     */
+    private fun loadTagTitle(view: TextView, audio: Uri) {
+        Thread {
+            val tag = try {
+                val r = android.media.MediaMetadataRetriever()
+                try {
+                    r.setDataSource(this, audio)
+                    r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
+                } finally { r.release() }
+            } catch (_: Exception) { null }
+            if (tag != null) runOnUiThread { if (!isDestroyed && view.text.toString() != tag) view.text = tag }
+        }.start()
+    }
+
     /** Capa do álbum (a mesma da lista, num tamanho maior); sem capa, o ícone de música. */
     private fun loadCover(view: ImageView) {
         val key = intent.getStringExtra("albumKey")
         val placeholder = {
             view.setImageDrawable(getDrawable(R.drawable.ic_music)!!.mutate().apply { setTint(p.onSurfaceVariant) })
             view.scaleType = ImageView.ScaleType.CENTER
-            view.background = ui.rounded(p.surfaceVariant, 20)
+            view.background = ui.rounded(p.surfaceVariant, 16)
         }
         if (key == null) { placeholder(); return }
-        com.vidal.ttmldownloader.ui.CoverLoader(this, ui.dp(148)).load(key, tree, intent.getStringExtra("coverId"), audioId, view, placeholder) { bmp ->
+        com.vidal.ttmldownloader.ui.CoverLoader(this, ui.dp(120)).load(key, tree, intent.getStringExtra("coverId"), audioId, view, placeholder) { bmp ->
             view.background = null
             view.scaleType = ImageView.ScaleType.CENTER_CROP
             view.setImageBitmap(bmp)

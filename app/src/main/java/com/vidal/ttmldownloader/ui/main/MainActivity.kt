@@ -71,8 +71,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     internal lateinit var deleteButton: ImageView
     /** Pausar / continuar (com texto), ao lado do Stop durante o download. */
     internal lateinit var pauseButton: LinearLayout
-    /** Seta do split button (abre o menu de download) e o botão de selecionar as músicas mostradas. */
-    internal lateinit var menuButton: ImageView
+    /** Botão de selecionar as músicas mostradas. */
     internal lateinit var selectButton: ImageView
     /** Botões Download e lixeira do cartão flutuante (somem com a lista de uma categoria aberta). */
     internal lateinit var buttonsRow: LinearLayout
@@ -148,19 +147,14 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(100))
             isVerticalScrollBarEnabled = false
         }
-        // Toolbar flutuante (M3 Expressive): o botão de download com texto, unido a uma seta que
-        // abre o menu (split button); seleção e lixeira como ícones. Criados antes do cabeçalho
+        // Toolbar flutuante (M3 Expressive): o botão de download com texto; seleção e lixeira como
+        // ícones. Criado antes do cabeçalho
         download = ui.primaryButton("Download lyrics", R.drawable.ic_download).apply {
             setPadding(ui.dp(18), 0, ui.dp(18), 0)
             setOnClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 if (running) stopDownload() else startDownload()
             }
-        }
-        menuButton = ui.iconButton(R.drawable.ic_arrow_down, p.onPrimary, "More download options", p.primary, 56).apply {
-            setTag(R.id.tone_now, com.vidal.ttmldownloader.ui.Tone(p.primary, p.onPrimary))
-            setPadding(ui.dp(12), ui.dp(16), ui.dp(12), ui.dp(16))
-            setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); dockCard.showDownloadMenu(it as ImageView) }
         }
         list.addHeaderView(header.buildHeader(), null, false)
         list.addFooterView(header.buildFooter(), null, false)
@@ -467,7 +461,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
      * Antes de começar, confere as fontes. Com o lrc.red e o LRCLIB desligados, nada pode ser
      * baixado.
      */
-    internal fun startDownload(all: Boolean = false) {
+    internal fun startDownload() {
         val lrcredOn = prefs.getBoolean("lrcred", true)
         val lrclibOn = prefs.getBoolean("lrclib", true)
         if (!lrcredOn && !lrclibOn) {
@@ -479,21 +473,20 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
                 .show()
             return
         }
-        beginDownload(all)
+        beginDownload()
     }
 
     /** Começa o download no [DownloadService], que continua mesmo com o app em segundo plano. */
-    internal fun beginDownload(all: Boolean = false) {
+    internal fun beginDownload() {
         if (scanning) { toast("Wait for the song search to finish."); return }
         if (tracks.isEmpty()) { toast(if (folders.isEmpty()) "Add a music folder first." else "No songs in these folders."); return }
         // Com músicas selecionadas, só elas; sem seleção, as que aparecem na lista agora (com o
         // filtro e a busca de agora; sem filtro nem busca, todas). As que já têm letra (.ttml ou
         // .lrc) ficam de fora, a menos que "Download and replace" esteja ligado (aí a letra é trocada).
         val replace = prefs.getBoolean("force", false)
-        // [all] (menu do download): todas as músicas, sem filtro, busca nem seleção
-        val sel = !all && adapter.selecting
-        val shownOnly = !all && !sel && adapter.narrowed
-        val base = if (all) tracks.toList() else if (sel) adapter.selectedTracks() else adapter.visibleTracks()
+        val sel = adapter.selecting
+        val shownOnly = !sel && adapter.narrowed
+        val base = if (sel) adapter.selectedTracks() else adapter.visibleTracks()
         if (base.isEmpty()) { toast("No songs here."); return }
         val todo = if (replace) base else base.filter { !it.hasLyrics }
         if (todo.isEmpty()) {

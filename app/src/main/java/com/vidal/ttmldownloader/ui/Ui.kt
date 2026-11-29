@@ -427,7 +427,10 @@ class Ui(val ctx: Context, val p: Palette) {
                 ).toTypedArray<Drawable>(),
             ).apply {
                 setLayerInset(0, dp((26 - size) / 2.0), dp((32 - size) / 2.0), dp((26 - size) / 2.0), dp((32 - size) / 2.0))
-                if (check) setLayerInset(1, dp(5), dp(8), dp(5), dp(8))
+                // O visto tem tamanho fixo (14 dp) dentro dos mesmos 26 x 32 dp: antes, o ícone de
+                // 24 dp mais as margens deixava a bolinha ligada com 34 x 40 dp, e a chave medida
+                // ligada saía maior que a medida desligada
+                if (check) { setLayerSize(1, dp(14), dp(14)); setLayerInset(1, dp(6), dp(9), dp(6), dp(9)) }
             }
             thumbDrawable = android.graphics.drawable.StateListDrawable().apply {
                 addState(on, knob(p.onPrimary, 24, true))

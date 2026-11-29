@@ -81,8 +81,8 @@ internal class TitleBlock(
     }
 
     companion object {
-        const val MAX_LINES = 3
-        const val MAX_SP = 32
-        const val MIN_SP = 24
+        const val MAX_LINES = 2
+        const val MAX_SP = 26
+        const val MIN_SP = 20
     }
 }

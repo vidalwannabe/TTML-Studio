@@ -3,7 +3,6 @@ package com.vidal.ttmldownloader.ui.main
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ImageView
 import android.widget.LinearLayout
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.Job
@@ -29,7 +28,7 @@ internal class DownloadDock(private val a: MainActivity) {
      * Agora, com o cartão animando, a troca entra na animação dele.
      */
     fun updateDockButtons(): Unit = with(a) {
-        // Fora do download: split button (Download + seta), seleção e lixeira. Durante ele: Stop e
+        // Fora do download: Download, seleção e lixeira. Durante ele: Stop e
         // Pause/Resume, com texto. As trocas entram na animação do cartão quando ele anima
         val swap = (deleteButton.visibility == View.VISIBLE) == running
         if (swap && buttonsRow.isLaidOut && !dockAnimating) android.transition.TransitionManager.beginDelayedTransition(buttonsRow,
@@ -38,11 +37,10 @@ internal class DownloadDock(private val a: MainActivity) {
         val idle = if (running) View.GONE else View.VISIBLE
         deleteButton.visibility = idle
         selectButton.visibility = idle
-        menuButton.visibility = idle
         // Parando: só o botão de "Stopping…"
         pauseButton.visibility = if (running && !stop) View.VISIBLE else View.GONE
         // O botão de download tem os cantos de dentro pequenos quando há um parceiro ao lado
-        val partner = menuButton.visibility == View.VISIBLE || pauseButton.visibility == View.VISIBLE
+        val partner = pauseButton.visibility == View.VISIBLE
         val r = if (partner) ui.segmentRadiiH(0, 2) else ui.segmentRadiiH(0, 1)
         if (!(download.getTag(R.id.shape_radii) as? FloatArray).contentEquals(r)) {
             ui.shape(download, r)
@@ -63,54 +61,6 @@ internal class DownloadDock(private val a: MainActivity) {
         val tone = if (on) Tone(p.primary, p.onPrimary) else Tone(0x00000000, p.onPrimaryContainer)
         ui.toneTo(selectButton, tone, 50) { fg -> selectButton.drawable?.setTint(fg) }
         selectButton.contentDescription = if (on) "Clear selection" else "Select all songs shown"
-    }
-
-    /**
-     * Menu da seta do split button: baixar todas as músicas (sem filtro nem seleção), baixar só a
-     * seleção e corrigir palavras censuradas. Abre acima da toolbar, e a seta gira enquanto ele
-     * está aberto.
-     */
-    fun showDownloadMenu(anchor: ImageView): Unit = with(a) {
-        if (running) return
-        val w = ui.dp(280)
-        val box = ui.vertical().apply { setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8)) }
-        val popup = android.widget.PopupWindow(box, w, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
-            setBackgroundDrawable(ui.rounded(p.surface, Ui.BIG))
-            elevation = ui.dp(10).toFloat()
-        }
-        val n = adapter.selected.size
-        val items = listOf(
-            Triple(R.drawable.ic_download, "Download all", "Every song, without the filter, search or selection") to { startDownload(all = true) },
-            Triple(R.drawable.ic_check, "Download the selection", if (n > 0) plural(n, "song selected", "songs selected") else "Select songs first") to { if (n > 0) startDownload() },
-            Triple(R.drawable.ic_lyrics, "Fix censored words", "TTML lyrics only, from the songs shown") to { report.confirmFix() },
-        )
-        val rows = ArrayList<View>()
-        for ((look, action) in items) {
-            val (icon, title, sub) = look
-            val enabled = !(title == "Download the selection" && n == 0)
-            val row = ui.horizontal().apply {
-                isClickable = enabled
-                isEnabled = enabled
-                setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
-                addView(ui.icon(icon, if (enabled) p.onSurface else ui.alpha(p.onSurface, 0.38f), 22))
-                addView(ui.hgap(14))
-                addView(ui.vertical().apply {
-                    addView(ui.text(title, 15f, if (enabled) p.onSurface else ui.alpha(p.onSurface, 0.38f), ui.medium))
-                    addView(ui.text(sub, 12.5f, if (enabled) p.onSurfaceVariant else ui.alpha(p.onSurfaceVariant, 0.38f)))
-                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                contentDescription = "$title, $sub"
-                setOnClickListener { popup.dismiss(); action() }
-            }
-            rows += row
-            box.addView(row, ui.lp().apply { if (rows.size > 1) topMargin = ui.dp(Ui.GROUP_GAP) })
-        }
-        // Itens do menu como um grupo (cantos grandes nas pontas)
-        ui.segment(rows, 18, 4) { p.surfaceVariant }
-        // Seta virada enquanto o menu está aberto
-        anchor.animate().rotation(180f).setDuration(300).setInterpolator(com.vidal.ttmldownloader.ui.Motion.bouncy(300)).start()
-        popup.setOnDismissListener { anchor.animate().rotation(0f).setDuration(300).setInterpolator(com.vidal.ttmldownloader.ui.Motion.bouncy(300)).start() }
-        box.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        popup.showAsDropDown(anchor, anchor.width - w, -(anchor.height + box.measuredHeight + ui.dp(12)))
     }
 
     fun setDownloadButton(): Unit = with(a) {
@@ -159,16 +109,13 @@ internal class DownloadDock(private val a: MainActivity) {
             clipToOutline = true
             addView(panel)
             buttonsRow = ui.horizontal()
-            // Split button: Download (ou Stop) unido à seta (ou ao Pause), 2 dp entre eles
+            // Download (ou Stop) e, durante o download, o Pause unido a ele (2 dp entre os dois)
             val split = ui.horizontal().apply {
                 addView(download, ui.lp(0, ui.dp(56), 1f))
-                addView(menuButton, LinearLayout.LayoutParams(ui.dp(48), ui.dp(56)).apply { leftMargin = ui.dp(2) })
                 addView(pauseButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(56)).apply { leftMargin = ui.dp(2) })
             }
-            ui.shape(menuButton, ui.segmentRadiiH(1, 2))
-            menuButton.background = ui.touchableShape(p.primary, ui.segmentRadiiH(1, 2), p.onPrimary)
             ui.shape(pauseButton, ui.segmentRadiiH(1, 2))
-            for (v in listOf(download, menuButton, pauseButton, selectButton, deleteButton)) ui.squish(v)
+            for (v in listOf(download, pauseButton, selectButton, deleteButton)) ui.squish(v)
             addView(buttonsRow.apply {
                 addView(split, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(ui.hgap(6))
@@ -209,7 +156,8 @@ internal class DownloadDock(private val a: MainActivity) {
         val mode = dockMode()
         if (mode != panelMode || force) animateDock()
         if (mode != Panel.REPORT) report.reportCat = null
-        buttonsRow.visibility = if (report.reportCat != null) View.GONE else View.VISIBLE
+        // Com o relatório na tela, os botões (Download, seleção e lixeira) somem até ele ser fechado
+        buttonsRow.visibility = if (mode == Panel.REPORT) View.GONE else View.VISIBLE
         report.applyReportOpen()
         if (mode != panelMode || force) {
             panelMode = mode
