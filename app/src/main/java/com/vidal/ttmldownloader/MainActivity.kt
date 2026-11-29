@@ -474,9 +474,15 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         // várias vezes por segundo, e refazer as views a cada vez pesava na rolagem)
         val sig = all.indices.joinToString("|") { i ->
             val f = all[i]; "${f.key},${adapter.filter.key == f.key},${!scanning && f.slow && !lyricsDone},${counts[i]}"
-        } + "|$pct|${chipPulse}"
-        if (sig == chipsSig && chips.childCount > 0) return
+        }
+        if (sig == chipsSig && chips.childCount > 0) {
+            // Só a porcentagem da leitura mudou: troca o número, sem refazer os chips (refazer a
+            // faixa a cada 400 ms fazia ela piscar)
+            for (tv in chipPct) tv.text = pct?.let { "$it%" } ?: ""
+            return
+        }
         chipsSig = sig
+        chipPct.clear()
         chips.removeAllViews()
         for ((i, f) in all.withIndex()) {
             val sel = adapter.filter.key == f.key
@@ -490,7 +496,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
                 background = ui.touchable(tone.container, 50, tone.content)
                 setPadding(ui.dp(if (sel) 10 else 14), ui.dp(7), ui.dp(14), ui.dp(7))
                 if (sel) { addView(ui.icon(R.drawable.ic_check, tone.content, 16)); addView(ui.hgap(6)) }
-                if (sel && chipPulse == f.key) { chipPulse = null; post { ui.pulse(this) } }
                 if (loading) {
                     // Ainda lendo os arquivos: o que achou até agora, quanto da leitura já foi e um indicador
                     addView(ui.text("${f.label}  ${nf.format(n)}", 13.5f, tone.content, ui.medium))
@@ -498,7 +503,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
                     addView(ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
                         indeterminateTintList = ColorStateList.valueOf(tone.content)
                     }, LinearLayout.LayoutParams(ui.dp(14), ui.dp(14)))
-                    if (pct != null) { addView(ui.hgap(6)); addView(ui.text("$pct%", 12.5f, ui.alpha(tone.content, 0.75f), ui.medium)) }
+                    addView(ui.hgap(6))
+                    addView(ui.text(pct?.let { "$it%" } ?: "", 12.5f, ui.alpha(tone.content, 0.75f), ui.medium).also { chipPct += it })
                     contentDescription = "${f.label}, ${nf.format(n)} so far, checking files" + (pct?.let { ", $it percent" } ?: "")
                 } else {
                     addView(ui.text("${f.label}  ${nf.format(n)}", 13.5f, tone.content, ui.medium))
@@ -506,7 +512,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
                 contentDescription = (contentDescription ?: f.label).toString() + if (sel) ", selected" else ""
                 setOnClickListener {
                     if (!sel) it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                    if (!sel) { chipPulse = f.key; fadeList() }
                     adapter.filter = f; renderLibrary()
                 }
             }, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = ui.dp(8) })
@@ -515,6 +520,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
 
     /** O que os chips mostram agora ([renderChips] só refaz as views quando isto muda). */
     private var chipsSig = ""
+    /** Textos da porcentagem da leitura nos chips lentos (atualizados no lugar). */
+    private val chipPct = mutableListOf<TextView>()
 
     /** Quanto da leitura em segundo plano já foi (0 a 99), ou nulo sem leitura. */
     private fun infoPercent(): Int? = InfoJob.percent()
@@ -526,18 +533,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         sortButton.contentDescription = "Sort: ${adapter.effectiveSort.label}, " + if (adapter.ascending) "ascending" else "descending"
     }
 
-    /** Filtro que acabou de ser escolhido (o chip dá um pulo quando é desenhado de novo). */
-    private var chipPulse: String? = null
-
-    /** Fade curto da lista quando o conteúdo dela troca (filtro ou ordem). */
-    private fun fadeList() {
-        list.animate().cancel()
-        list.alpha = 0.4f
-        list.animate().alpha(1f).setDuration(ui.quick).start()
-    }
-
     private fun saveSort() {
-        fadeList()
         prefs.edit().putString("sort", adapter.sort.key).putBoolean("sortAsc", adapter.ascending).apply()
         updateSortButton()
     }
@@ -550,7 +546,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     private fun showSortMenu(anchor: View) {
         val box = ui.vertical().apply {
             background = ui.rounded(p.surface, 24)
-            elevation = ui.dp(8).toFloat()
             setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(8))
         }
         val popup = android.widget.PopupWindow(box, ui.dp(264), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {

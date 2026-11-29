@@ -133,7 +133,11 @@ class LyricsPreviewActivity : Activity() {
             }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
 
+        // Os cartões ficam dentro do espaço interno do bloco (e não da margem dele): assim a sombra
+        // deles cabe no bloco e não é cortada nas bordas, como acontecia antes
         val bottom = ui.vertical().apply {
+            clipToPadding = false
+            clipChildren = false
             addView(controls)
             if (synced && !unreadable) addView(timingBlock(), ui.lp().apply { topMargin = ui.dp(10) })
         }
@@ -162,17 +166,14 @@ class LyricsPreviewActivity : Activity() {
                 addView(top)
                 addView(scroll, ui.lp(h = 0, weight = 1f))
             }, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(bottom, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
-                setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(20))
-            })
+            addView(bottom, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         })
         // Barras do sistema transparentes: o topo abaixo da barra de status; os controles acima da
         // barra de navegação (a letra passa por trás dela)
         ui.edgeToEdge(this)
         ui.onInsets(root) { b ->
             root.setPadding(b.left, b.top, b.right, 0)
-            (bottom.layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin = ui.dp(20) + b.bottom
-            bottom.requestLayout()
+            bottom.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(20) + b.bottom)
         }
 
         player = try {

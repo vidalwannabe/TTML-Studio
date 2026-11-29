@@ -191,12 +191,6 @@ class TrackAdapter(
      * redesenho recomeçava a animação do zero e as linhas novas piscavam ou ficavam em branco.
      */
     private val animated = HashSet<String>()
-    /**
-     * Grupo que acabou de fechar: as linhas abaixo dele sobem para o lugar das que saíram com um
-     * deslize curto (posição do grupo na lista, e quando fechou).
-     */
-    private var closedPos = -1
-    private var closedAt = 0L
 
     // ---------------------------------------------------------------- seleção
     /** Músicas selecionadas (chave = pasta mãe + id da música). Vazio = nada selecionado. */
@@ -320,12 +314,7 @@ class TrackAdapter(
         val showing = v.getTag(R.id.anim_row) == rowKey
         v.setTag(R.id.anim_row, rowKey)
         val now = android.os.SystemClock.uptimeMillis()
-        if (closedPos >= 0 && position > closedPos && now - closedAt < 300 && animated.add(rowKey)) {
-            // Linhas abaixo de um grupo que fechou: sobem com um deslize curto
-            v.animate().cancel()
-            v.alpha = 0.6f; v.translationY = ui.dp(24).toFloat()
-            v.animate().alpha(1f).translationY(0f).setDuration(200).start()
-        } else if (inside && now - openedAt < 350 && animated.add(rowKey)) {
+        if (inside && now - openedAt < 350 && animated.add(rowKey)) {
             v.animate().cancel()
             v.alpha = 0f; v.translationY = -ui.dp(10).toFloat()
             v.animate().alpha(1f).translationY(0f).setDuration(200).start()
@@ -348,7 +337,7 @@ class TrackAdapter(
         // Moldura com recuo à esquerda conforme o nível (artista → álbum)
         val outer = convertView ?: android.widget.FrameLayout(ui.ctx).apply {
             val row = ui.horizontal().apply {
-                background = ui.touchable(p.surface, 20)
+                background = ui.rounded(p.surface, 20)
                 setPadding(ui.dp(10), ui.dp(10), ui.dp(12), ui.dp(10))
             }
             val cover = ImageView(context).apply {
@@ -363,7 +352,7 @@ class TrackAdapter(
             val title = ui.text("", 15.5f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
             val sub = ui.text("", 13f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
             val pill = ui.horizontal()
-            val chevron = ui.iconButton(R.drawable.ic_chevron_right, p.onSurfaceVariant, "Open or close", 0x00000000, 40)
+            val chevron = ui.iconButton(R.drawable.ic_chevron_right, p.onSurfaceVariant, "Open or close", 0x00000000, 40).apply { background = null }
             row.addView(cover); row.addView(ui.hgap(14))
             row.addView(ui.vertical().apply { addView(title); addView(sub) }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(pill); row.addView(ui.hgap(6)); row.addView(chevron)
@@ -410,7 +399,7 @@ class TrackAdapter(
         val shown = r.tracks.filter { matches(it) }
         val sel = shown.count { keyOf(it) in selected }
         val allSel = sel > 0 && sel == shown.size
-        row.background = ui.touchable(if (allSel) p.primaryContainer else p.surface, 20)
+        fill(row, if (allSel) p.primaryContainer else p.surface, 20)
         if (sel > 0 && !allSel) { h.pill.removeAllViews(); h.pill.addView(ui.pill("$sel selected", Tone(p.primaryContainer, p.onPrimaryContainer))) }
         if (allSel) { h.pill.removeAllViews(); h.pill.addView(ui.icon(R.drawable.ic_check, p.onPrimaryContainer, 22)) }
         val expand = {
@@ -425,8 +414,6 @@ class TrackAdapter(
                     openedKey = null
                     animated.clear()
                     refresh()
-                    closedPos = rows.indexOfFirst { it is Row.Group && it.key == r.key }
-                    closedAt = android.os.SystemClock.uptimeMillis()
                 }
             }
         }
@@ -474,6 +461,7 @@ class TrackAdapter(
             repeatCount = android.animation.ValueAnimator.INFINITE
         }
         private var key: String? = null
+        private var lastTone: Tone? = null
         /** Texto mostrado agora (para animar quando a sincronia chega); null enquanto não se sabe. */
         private var shown: String? = null
 
@@ -494,11 +482,15 @@ class TrackAdapter(
             val value = facts?.sync
             val text = facts?.let { if (it.unknown) "Unknown format" else label(it.sync) }
             val tone = if (facts?.unknown == true) syncTone(null) else syncTone(value)
-            box.background = ui.rounded(tone.container, 50)
-            name.setTextColor(tone.content)
-            dot.setTextColor(ui.alpha(tone.content, 0.6f))
-            sync.setTextColor(ui.alpha(tone.content, 0.85f))
-            placeholder.background = ui.rounded(ui.alpha(tone.content, 0.3f), 50)
+            // As cores só são trocadas quando mudam (a lista é redesenhada várias vezes por segundo)
+            if (tone != lastTone) {
+                lastTone = tone
+                box.background = ui.rounded(tone.container, 50)
+                name.setTextColor(tone.content)
+                dot.setTextColor(ui.alpha(tone.content, 0.6f))
+                sync.setTextColor(ui.alpha(tone.content, 0.85f))
+                placeholder.background = ui.rounded(ui.alpha(tone.content, 0.3f), 50)
+            }
             if (text == null) {
                 sync.visibility = View.GONE
                 placeholder.visibility = View.VISIBLE
@@ -520,6 +512,17 @@ class TrackAdapter(
         }
     }
 
+    /**
+     * Fundo do card, sem o círculo de toque. Só troca quando a cor muda: antes, cada atualização
+     * da lista (como depois de tocar para abrir um álbum) trocava o fundo de todos os cards, e eles
+     * piscavam.
+     */
+    private fun fill(row: View, color: Int, radiusDp: Int) {
+        if (row.getTag(R.id.tone_now) == color) return
+        row.setTag(R.id.tone_now, color)
+        row.background = ui.rounded(color, radiusDp)
+    }
+
     private fun label(s: Sync) = when (s) {
         Sync.WORD -> "Word synced"
         Sync.LINE -> "Line synced"
@@ -531,7 +534,7 @@ class TrackAdapter(
         // O bloco da música fica dentro de uma moldura com recuo à esquerda: parece "dentro" do álbum
         val outer = convertView ?: android.widget.FrameLayout(ui.ctx).apply {
             val inner = ui.horizontal().apply {
-            background = ui.touchable(p.surface, 18)
+            background = ui.rounded(p.surface, 18)
             setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
             gravity = android.view.Gravity.TOP
             val badge = ui.badge(R.drawable.ic_music, Tone(p.surfaceVariant, p.onSurfaceVariant), 34, 18)
@@ -591,7 +594,7 @@ class TrackAdapter(
         h.byApp.visibility = if (t.byApp) View.VISIBLE else View.GONE
         val hasLyrics = t.ttmlId != null || t.lrcId != null
         val isSel = keyOf(t) in selected
-        row.background = ui.touchable(if (isSel) p.primaryContainer else p.surface, 18)
+        fill(row, if (isSel) p.primaryContainer else p.surface, 18)
         if (isSel) {
             // Selecionada: o ícone vira um "visto" na cor principal
             h.badge.setImageDrawable(ui.ctx.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(p.onPrimary) })
