@@ -33,6 +33,12 @@ class Ui(val ctx: Context, val p: Palette) {
     companion object {
         /** Raio do destaque de toque das linhas nos cartões de toggles: 28 (cartão) − 8 (margem). */
         const val ROW_RADIUS = 20
+        /** Cantos dos grupos (M3 Expressive): grandes nas pontas, pequenos entre os itens. */
+        const val BIG = 24
+        const val SMALL = 6
+        /** Espaço entre os itens de um grupo e entre grupos (dp). */
+        const val GROUP_GAP = 3
+        const val GROUPS_GAP = 10
         /** Marca dos grupos de [toggleCard]. */
         const val GROUP = "group"
     }
@@ -54,6 +60,19 @@ class Ui(val ctx: Context, val p: Palette) {
         val top = if (index == 0) big else small
         val bottom = if (index == count - 1) big else small
         return floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
+    }
+
+    /**
+     * Pinta [views] como um grupo do M3 Expressive: cada uma com o fundo de [colorOf] e cantos
+     * grandes ([bigDp]) só nas pontas do grupo, pequenos ([smallDp]) entre elas. Uma só fica com
+     * os quatro cantos grandes.
+     */
+    fun segment(views: List<View>, bigDp: Number = BIG, smallDp: Number = SMALL, colorOf: (View) -> Int) {
+        val n = views.size
+        views.forEachIndexed { i, v ->
+            val r = if (n == 1) FloatArray(8) { dp(bigDp).toFloat() } else segmentRadii(i, n, bigDp, smallDp)
+            v.background = touchableShape(colorOf(v), r)
+        }
     }
 
     /** Fundo com toque e os cantos de [radii] (8 valores, como em GradientDrawable.cornerRadii). */
@@ -198,7 +217,7 @@ class Ui(val ctx: Context, val p: Palette) {
 
     /** Cartão: fundo claro, cantos bem arredondados, espaço interno generoso. */
     fun card(): LinearLayout = vertical().apply {
-        background = rounded(p.surface, 28)
+        background = rounded(p.surface, BIG)
         setPadding(dp(20), dp(18), dp(20), dp(18))
         layoutParams = lp().apply { bottomMargin = dp(12) }
     }
@@ -390,12 +409,8 @@ class Ui(val ctx: Context, val p: Palette) {
      * fica com os cantos de um cartão normal.
      */
     fun addRow(card: LinearLayout, row: View) {
-        card.addView(row, lp().apply { if (card.childCount > 0) topMargin = dp(3) })
-        val n = card.childCount
-        for (i in 0 until n) {
-            val r = if (n == 1) FloatArray(8) { dp(28).toFloat() } else segmentRadii(i, n)
-            card.getChildAt(i).background = touchableShape(p.surface, r)
-        }
+        card.addView(row, lp().apply { if (card.childCount > 0) topMargin = dp(GROUP_GAP) })
+        segment((0 until card.childCount).map { card.getChildAt(it) }) { p.surface }
     }
 
     /** Linha só com o título e a chave liga/desliga (sem explicação). */

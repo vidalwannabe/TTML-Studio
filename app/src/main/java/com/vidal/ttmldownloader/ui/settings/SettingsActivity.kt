@@ -364,10 +364,11 @@ class SettingsActivity : Activity() {
                 setOnClickListener { foldersExpanded = !foldersExpanded; animateFolders(); renderFolders() }
             }, ui.lp().apply { bottomMargin = ui.dp(8) })
         }
+        val rows = ArrayList<View>()
         for (f in if (collapsible && !foldersExpanded) emptyList() else folders) {
             val songs = counts[f.docId]
             folderCard.addView(ui.horizontal().apply {
-                background = ui.rounded(p.surfaceVariant, 18)
+                rows += this
                 setPadding(ui.dp(14), ui.dp(6), ui.dp(6), ui.dp(6))
                 addView(ui.icon(R.drawable.ic_folder, p.primary, 22))
                 addView(ui.hgap(12))
@@ -380,11 +381,13 @@ class SettingsActivity : Activity() {
                 addView(ui.iconButton(R.drawable.ic_close, p.onSurfaceVariant, "Remove folder").apply {
                     setOnClickListener { removeFolder(f) }
                 })
-            }, ui.lp().apply { bottomMargin = ui.dp(8) })
+            }, ui.lp().apply { bottomMargin = ui.dp(Ui.GROUP_GAP) })
         }
+        // As pastas formam um grupo (cantos grandes só nas pontas), dentro do cartão
+        ui.segment(rows, 18, 4) { p.surfaceVariant }
         folderCard.addView(ui.horizontal().apply {
             addView(ui.tonalButton("Add folders", R.drawable.ic_add).apply { setOnClickListener { pickFolders() } })
-        }, ui.lp().apply { topMargin = ui.dp(4) })
+        }, ui.lp().apply { topMargin = ui.dp(10) })
     }
 
     /** Anima a próxima mudança do cartão das pastas (abrir, fechar, tirar ou pôr pastas). */

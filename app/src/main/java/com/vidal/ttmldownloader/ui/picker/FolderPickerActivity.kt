@@ -126,7 +126,7 @@ class FolderPickerActivity : Activity() {
             setOnClickListener { if (path.size > 1) go(path.size - 2) }
         }
         val pathCard = ui.horizontal().apply {
-            background = ui.rounded(p.surface, 18)
+            background = ui.rounded(p.surface, Ui.BIG)
             setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
             addView(upButton)
             addView(crumbsScroll, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -137,10 +137,8 @@ class FolderPickerActivity : Activity() {
         spinner = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
             indeterminateTintList = android.content.res.ColorStateList.valueOf(p.primary)
         }
-        listBox = ui.vertical().apply {
-            background = ui.rounded(p.surface, 28)
-            setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
-        }
+        // Lista em grupos do M3 Expressive: cada linha é um cartão ([render] pinta os cantos)
+        listBox = ui.vertical()
         addButton = ui.primaryButton("Add folders", R.drawable.ic_add).apply { setOnClickListener { addSelected() } }
 
         val content = ui.vertical().apply {
@@ -367,15 +365,17 @@ class FolderPickerActivity : Activity() {
 
         // Primeira linha: a pasta aberta inteira (com tudo o que tem dentro)
         val hereState = stateOf(here.docId)
-        listBox.addView(row(
+        val whole = row(
             "Whole folder: ${here.name}",
             if (subs != null && subs.isEmpty()) "Add this folder and everything inside" else "Includes every folder below",
             here.docId in selected, hereState, folders = 0, onEnter = null,
-        ) { toggle(here.docId) })
-        if (!subs.isNullOrEmpty()) listBox.addView(View(this).apply { setBackgroundColor(p.outline) }, ui.lp(h = 1).apply { setMargins(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(4)) })
-        for (s in subs.orEmpty()) {
-            listBox.addView(row(s.name, info(s.folders, s.songs, s.files), s.docId in selected, stateOf(s.docId), s.folders, { enter(s) }) { toggle(s.docId) })
-        }
+        ) { toggle(here.docId) }
+        listBox.addView(whole)
+        ui.segment(listOf(whole)) { it.tag as Int }
+        // As subpastas formam um grupo à parte, logo abaixo
+        val subRows = subs.orEmpty().map { s -> row(s.name, info(s.folders, s.songs, s.files), s.docId in selected, stateOf(s.docId), s.folders, { enter(s) }) { toggle(s.docId) } }
+        subRows.forEachIndexed { i, v -> listBox.addView(v, ui.lp().apply { topMargin = ui.dp(if (i == 0) Ui.GROUPS_GAP else Ui.GROUP_GAP) }) }
+        ui.segment(subRows) { it.tag as Int }
 
         countText.text = when {
             loading && subs == null -> "Looking for folders…"
@@ -420,11 +420,12 @@ class FolderPickerActivity : Activity() {
         val on = checked && state == null
         return ui.horizontal().apply {
             setPadding(ui.dp(16), ui.dp(10), ui.dp(8), ui.dp(10))
-            background = ui.touchable(if (on) p.primaryContainer else 0x00000000, 18)
-            addView(ui.icon(R.drawable.ic_folder, if (on) p.onPrimaryContainer else p.primary, 24))
+            // Cor do cartão (o grupo pinta os cantos em [render]): marcada no secondary container
+            tag = if (on) p.secondaryContainer else p.surface
+            addView(ui.icon(R.drawable.ic_folder, if (on) p.onSecondaryContainer else p.primary, 24))
             addView(ui.hgap(14))
             addView(ui.vertical().apply {
-                addView(ui.text(title, 15.5f, if (on) p.onPrimaryContainer else p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                addView(ui.text(title, 15.5f, if (on) p.onSecondaryContainer else p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
                 addView(ui.text(subtitle, 12.5f, p.onSurfaceVariant))
             }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             // Seta para entrar na pasta (só se ela tem subpastas)
@@ -440,7 +441,7 @@ class FolderPickerActivity : Activity() {
             if (state == null) { isClickable = true; setOnClickListener { onClick() } }
             alpha = if (state == "Included") 0.55f else 1f
             gravity = Gravity.CENTER_VERTICAL
-        }.also { it.layoutParams = ui.lp().apply { bottomMargin = ui.dp(2) } }
+        }
     }
 
     private fun toggle(docId: String) {

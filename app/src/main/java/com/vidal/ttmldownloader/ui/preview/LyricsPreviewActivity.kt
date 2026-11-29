@@ -148,8 +148,10 @@ class LyricsPreviewActivity : Activity() {
             clipToPadding = false
             clipChildren = false
             addView(controls)
-            if (synced && !unreadable) addView(timingBlock(), ui.lp().apply { topMargin = ui.dp(10) })
+            if (synced && !unreadable) addView(timingBlock(), ui.lp().apply { topMargin = ui.dp(Ui.GROUP_GAP) })
         }
+        // Controles e ajuste de tempo formam um grupo (M3 Expressive): cantos grandes só nas pontas
+        ui.segment((0 until bottom.childCount).map { bottom.getChildAt(it) }) { p.surface }
 
         // Barra de cima: voltar, título e, à direita, apagar a letra
         val bar = ui.topBar(R.drawable.ic_back, "Back", intent.getStringExtra("title") ?: "") { finish() }

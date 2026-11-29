@@ -239,10 +239,14 @@ class TrackAdapter(
 
     override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
         val r = rows[position]
+        val segment = segmentOf(position)
         val v = when (r) {
-            is Row.Group -> groupView(r, convertView ?: spareGroups.removeLastOrNull())
-            is Row.Song -> songView(r.track, r.depth, convertView ?: spareSongs.removeLastOrNull(), segmentOf(position, r))
+            is Row.Group -> groupView(r, convertView ?: spareGroups.removeLastOrNull(), segment)
+            is Row.Song -> songView(r.track, r.depth, convertView ?: spareSongs.removeLastOrNull(), segment)
         }
+        // Espaço acima: pequeno dentro de um grupo, maior entre grupos (a lista não tem divisória)
+        val top = ui.dp(if (position == 0) 8 else if (segment == 0 || segment == 1) Ui.GROUPS_GAP else Ui.GROUP_GAP)
+        if (v.paddingTop != top) v.setPadding(v.paddingLeft, top, v.paddingRight, v.paddingBottom)
         // Linhas do grupo que acabou de abrir (inclusive as de um álbum já aberto dentro do artista):
         // entram com fade e um deslize leve, uma vez só cada
         val rowKey = when (r) { is Row.Group -> "g:" + r.key; is Row.Song -> "s:" + keyOf(r.track) }
@@ -275,7 +279,7 @@ class TrackAdapter(
         var lastKey: String? = null
     }
 
-    private fun groupView(r: Row.Group, convertView: View?): View {
+    private fun groupView(r: Row.Group, convertView: View?, segment: Int = 0): View {
         val p = ui.p
         // Moldura com recuo à esquerda conforme o nível (artista → álbum)
         val outer = convertView ?: android.widget.FrameLayout(ui.ctx).apply {
@@ -303,7 +307,7 @@ class TrackAdapter(
             addView(row, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             tag = GroupHolder(row, cover, title, sub, pill, chevron)
         }
-        outer.setPadding(ui.dp(INDENT * r.depth), 0, 0, 0)
+        outer.setPadding(ui.dp(INDENT * r.depth), outer.paddingTop, 0, 0)
         val h = outer.tag as GroupHolder
         val row = h.row
         val first = r.tracks.first()
@@ -343,7 +347,7 @@ class TrackAdapter(
         val shown = r.tracks.filter { matches(it) }
         val sel = shown.count { keyOf(it) in selected }
         val allSel = sel > 0 && sel == shown.size
-        fill(row, if (allSel) p.primaryContainer else p.surface, 20)
+        fillSegment(row, if (allSel) p.primaryContainer else p.surface, segment, Ui.BIG)
         if (sel > 0 && !allSel) { h.pill.removeAllViews(); h.pill.addView(ui.pill("$sel selected", Tone(p.primaryContainer, p.onPrimaryContainer))) }
         if (allSel) { h.pill.removeAllViews(); h.pill.addView(ui.icon(R.drawable.ic_check, p.onPrimaryContainer, 22)) }
         val expand = {
@@ -462,17 +466,6 @@ class TrackAdapter(
         }
     }
 
-    /**
-     * Fundo do card, sem o círculo de toque. Só troca quando a cor muda: antes, cada atualização
-     * da lista (como depois de tocar para abrir um álbum) trocava o fundo de todos os cards, e eles
-     * piscavam.
-     */
-    private fun fill(row: View, color: Int, radiusDp: Int) {
-        if (row.getTag(R.id.tone_now) == color) return
-        row.setTag(R.id.tone_now, color)
-        row.background = ui.rounded(color, radiusDp)
-    }
-
     private fun label(s: Sync) = when (s) {
         Sync.WORD -> "Word synced"
         Sync.LINE -> "Line synced"
@@ -480,12 +473,20 @@ class TrackAdapter(
     }
 
     /**
-     * Lugar da música no grupo das músicas do mesmo álbum aberto: 0 = sozinha, 1 = primeira,
-     * 2 = do meio, 3 = última. Os cantos do card seguem isso ([fillSegment]).
+     * Lugar da linha no seu grupo (listas do M3 Expressive): 0 = sozinha, 1 = primeira, 2 = do
+     * meio, 3 = última. Um grupo são as linhas seguidas do mesmo tipo e do mesmo nível: os
+     * artistas (ou álbuns) de cima, os álbuns de um artista aberto, as músicas de um álbum aberto.
+     * Um grupo aberto separa os vizinhos dele. Os cantos do card seguem isso ([fillSegment]).
      */
-    private fun segmentOf(position: Int, r: Row.Song): Int {
-        val prev = rows.getOrNull(position - 1).let { it is Row.Song && it.parent == r.parent }
-        val next = rows.getOrNull(position + 1).let { it is Row.Song && it.parent == r.parent }
+    private fun segmentOf(position: Int): Int {
+        val r = rows[position]
+        fun same(o: Row?) = when {
+            o is Row.Song && r is Row.Song -> o.parent == r.parent
+            o is Row.Group && r is Row.Group -> o.depth == r.depth && o.parent == r.parent
+            else -> false
+        }
+        val prev = same(rows.getOrNull(position - 1))
+        val next = same(rows.getOrNull(position + 1))
         return when { !prev && !next -> 0; !prev -> 1; next -> 2; else -> 3 }
     }
 
@@ -493,15 +494,15 @@ class TrackAdapter(
      * Fundo do card da música com os cantos do grupo (M3 Expressive): grandes nas pontas do
      * álbum, pequenos entre as músicas. Só troca quando a cor ou o lugar mudam.
      */
-    private fun fillSegment(row: View, color: Int, segment: Int) {
+    private fun fillSegment(row: View, color: Int, segment: Int, bigDp: Int = 20) {
         val key = (color.toLong() shl 4) or segment.toLong()
         if (row.getTag(R.id.tone_now) == key) return
         row.setTag(R.id.tone_now, key)
         val radii = when (segment) {
-            0 -> FloatArray(8) { ui.dp(20).toFloat() }
-            1 -> ui.segmentRadii(0, 3, 20, 6)
-            2 -> ui.segmentRadii(1, 3, 20, 6)
-            else -> ui.segmentRadii(2, 3, 20, 6)
+            0 -> FloatArray(8) { ui.dp(bigDp).toFloat() }
+            1 -> ui.segmentRadii(0, 3, bigDp, Ui.SMALL)
+            2 -> ui.segmentRadii(1, 3, bigDp, Ui.SMALL)
+            else -> ui.segmentRadii(2, 3, bigDp, Ui.SMALL)
         }
         row.background = android.graphics.drawable.GradientDrawable().apply { setColor(color); cornerRadii = radii }
     }
@@ -553,7 +554,7 @@ class TrackAdapter(
             addView(inner, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             tag = inner
         }
-        outer.setPadding(ui.dp(INDENT * depth), 0, 0, 0)
+        outer.setPadding(ui.dp(INDENT * depth), outer.paddingTop, 0, 0)
         val row = outer.tag as LinearLayout
         val h = row.tag as SongHolder
         val (icon, tone, label) = look(t)

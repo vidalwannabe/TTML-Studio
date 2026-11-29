@@ -15,6 +15,7 @@ import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.model.Sort
 import com.vidal.ttmldownloader.scan.ScanJob
 import com.vidal.ttmldownloader.ui.Tone
+import com.vidal.ttmldownloader.ui.Ui
 
 /** Topo da tela inicial (logo, Rescan, Settings, busca, ordem e resumo da biblioteca) e o rodapé com a mensagem de lista vazia. Usa o estado da [MainActivity]. */
 internal class LibraryHeader(private val a: MainActivity) {
@@ -167,41 +168,67 @@ internal class LibraryHeader(private val a: MainActivity) {
      */
     fun showSortMenu(anchor: View): Unit = with(a) {
         val box = ui.vertical().apply {
-            background = ui.rounded(p.surface, 24)
             setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(8))
         }
+        // O fundo arredondado fica na janela do menu: o Android desenha a sombra pelo contorno
+        // dele (com o fundo transparente de antes, a elevação não aparecia)
         val popup = android.widget.PopupWindow(box, ui.dp(264), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
-            setBackgroundDrawable(ColorDrawable(0))
-            elevation = ui.dp(8).toFloat()
+            setBackgroundDrawable(ui.rounded(p.surface, Ui.BIG))
+            elevation = ui.dp(10).toFloat()
         }
         // Crescente / decrescente, como dois botões lado a lado
-        val toggle = ui.horizontal().apply {
+        // Crescente / decrescente: botão segmentado do M3. O fundo do escolhido (secondary container)
+        // é uma peça só, por trás dos dois, que desliza para o lado escolhido ao trocar
+        val toggle = android.widget.FrameLayout(a).apply {
             background = ui.rounded(p.surfaceVariant, 50)
             setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
         }
-        fun renderToggle() {
-            toggle.removeAllViews()
-            for ((asc, label, icon) in listOf(Triple(true, "Ascending", R.drawable.ic_arrow_up), Triple(false, "Descending", R.drawable.ic_arrow_down))) {
+        val indicator = View(a).apply { background = ui.rounded(p.secondaryContainer, 50) }
+        val options = ui.horizontal()
+        toggle.addView(indicator, android.widget.FrameLayout.LayoutParams(0, 0))
+        toggle.addView(options, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val parts = ArrayList<Triple<Boolean, ImageView, android.widget.TextView>>()
+        /** Pinta os dois lados e põe o fundo no escolhido ([animate]: deslizando). */
+        fun paint(animate: Boolean) {
+            for ((asc, icon, label) in parts) {
                 val on = adapter.ascending == asc
-                val tone = if (on) Tone(p.primary, p.onPrimary) else Tone(0x00000000, p.onSurfaceVariant)
-                toggle.addView(ui.horizontal().apply {
-                    gravity = Gravity.CENTER
-                    isClickable = true
-                    background = ui.touchable(tone.container, 50, tone.content)
-                    setPadding(ui.dp(8), ui.dp(8), ui.dp(10), ui.dp(8))
-                    addView(ui.icon(icon, tone.content, 18)); addView(ui.hgap(6))
-                    addView(ui.text(label, 13.5f, tone.content, ui.medium))
-                    contentDescription = label + if (on) ", selected" else ""
-                    setOnClickListener {
-                        if (adapter.ascending != asc) {
-                            it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                            adapter.ascending = asc; saveSort(); renderToggle()
-                        }
-                    }
-                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val fg = if (on) p.onSecondaryContainer else p.onSurfaceVariant
+                icon.drawable?.setTint(fg); label.setTextColor(fg)
+                (icon.parent as View).contentDescription = label.text.toString() + if (on) ", selected" else ""
             }
+            val half = options.width / 2
+            if (half == 0) return
+            val x = if (adapter.ascending) 0f else half.toFloat()
+            indicator.animate().cancel()
+            if (animate) indicator.animate().translationX(x).setDuration(260)
+                .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)).start()
+            else indicator.translationX = x
         }
-        renderToggle()
+        for ((asc, label, icon) in listOf(Triple(true, "Ascending", R.drawable.ic_arrow_up), Triple(false, "Descending", R.drawable.ic_arrow_down))) {
+            val iconView = ui.icon(icon, p.onSurfaceVariant, 18)
+            val labelView = ui.text(label, 13.5f, p.onSurfaceVariant, ui.medium)
+            parts += Triple(asc, iconView, labelView)
+            options.addView(ui.horizontal().apply {
+                gravity = Gravity.CENTER
+                isClickable = true
+                background = ui.touchable(0x00000000, 50, p.onSurface)
+                setPadding(ui.dp(8), ui.dp(8), ui.dp(10), ui.dp(8))
+                addView(iconView); addView(ui.hgap(6)); addView(labelView)
+                setOnClickListener {
+                    if (adapter.ascending != asc) {
+                        it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                        adapter.ascending = asc; saveSort(); paint(animate = true)
+                    }
+                }
+            }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        // O fundo ganha o tamanho de um lado quando o menu é medido
+        options.addOnLayoutChangeListener { v, l, t, r, b, ol, ot, or_, ob ->
+            if (r - l == or_ - ol && b - t == ob - ot) return@addOnLayoutChangeListener
+            indicator.layoutParams = android.widget.FrameLayout.LayoutParams((r - l) / 2, b - t)
+            v.post { paint(animate = false) }
+        }
+        paint(animate = false)
         box.addView(toggle, ui.lp().apply { leftMargin = ui.dp(4); rightMargin = ui.dp(4); bottomMargin = ui.dp(6) })
         for (s in Sort.values()) {
             // Com a lista por artista, ordenar por artista não muda nada: a opção não aparece
@@ -209,10 +236,10 @@ internal class LibraryHeader(private val a: MainActivity) {
             val on = adapter.effectiveSort == s
             box.addView(ui.horizontal().apply {
                 isClickable = true
-                background = ui.touchable(if (on) p.primaryContainer else p.surface, 16)
+                background = ui.touchable(if (on) p.secondaryContainer else p.surface, 16)
                 setPadding(ui.dp(14), ui.dp(12), ui.dp(12), ui.dp(12))
-                addView(ui.text(s.label, 15f, if (on) p.onPrimaryContainer else p.onSurface, ui.medium), ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                if (on) addView(ui.icon(R.drawable.ic_check, p.onPrimaryContainer, 20))
+                addView(ui.text(s.label, 15f, if (on) p.onSecondaryContainer else p.onSurface, ui.medium), ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                if (on) addView(ui.icon(R.drawable.ic_check, p.onSecondaryContainer, 20))
                 contentDescription = s.label + if (on) ", selected" else ""
                 setOnClickListener {
                     if (adapter.effectiveSort != s) { adapter.sort = s; adapter.ascending = s.natural; saveSort() }

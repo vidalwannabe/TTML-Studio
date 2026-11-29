@@ -133,7 +133,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         list = ListView(this).apply {
             setBackgroundColor(p.bg)
             divider = ColorDrawable(0)
-            dividerHeight = ui.dp(8)
+            // Sem divisória: o espaço entre as linhas vem dos grupos (TrackAdapter.segmentOf)
+            dividerHeight = 0
             selector = ColorDrawable(0)
             clipToPadding = false
             clipChildren = false
