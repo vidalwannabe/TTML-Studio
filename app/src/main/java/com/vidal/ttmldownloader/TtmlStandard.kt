@@ -26,6 +26,8 @@ object TtmlStandard {
     private val DUR = Regex("""\bdur="([^"]+)"""")
     private val ANY_TIME = Regex("""\b(?:begin|end|dur)="([^"]+)"""")
     private val STANDARD_TIME = Regex("""\d{2}:\d{2}:\d{2}\.\d{3}""")
+    private val LRC_TIMING = Regex("""\blrc:timing="(\w+)"""")
+    private val TT_OPEN = Regex("<tt\\b")
 
     /** Folga, em segundos, para tempos arredondados ou um pouco fora do elemento de cima. */
     private const val TOL = 0.05
@@ -193,26 +195,11 @@ object TtmlStandard {
         out.append(standard, last, standard.length)
         var text = out.toString()
         if (!text.contains(APPLE_NS)) {
-            val timing = Regex("""\blrc:timing="(\w+)"""").find(text)?.groupValues?.get(1)
+            val timing = LRC_TIMING.find(text)?.groupValues?.get(1)
                 ?: when (TtmlInfo.of(standard).sync) { Sync.WORD -> "Word"; Sync.LINE -> "Line"; Sync.NONE -> "None" }
-            text = text.replaceFirst(Regex("<tt\\b"), "<tt xmlns:itunes=\"$APPLE_NS\" itunes:timing=\"$timing\"")
+            text = text.replaceFirst(TT_OPEN, "<tt xmlns:itunes=\"$APPLE_NS\" itunes:timing=\"$timing\"")
         }
         return text
-    }
-
-    /**
-     * Para converter letras que já existem (botão em Settings): devolve o texto no formato pedido
-     * ([apple] = formato do Apple Music; senão, o padrão) ou null se ele já está nesse formato.
-     * Formato desconhecido lança erro, como em [standardize].
-     */
-    fun convertTo(apple: Boolean, raw: String): String? {
-        if (apple) {
-            if (raw.contains(APPLE_NS)) return null
-            return toApple(String(standardize(raw.toByteArray(Charsets.UTF_8)).data, Charsets.UTF_8))
-        }
-        val r = standardize(raw.toByteArray(Charsets.UTF_8))
-        if (r.action == Action.UNCHANGED) return null
-        return String(r.data, Charsets.UTF_8)
     }
 
     /**

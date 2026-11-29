@@ -34,6 +34,12 @@ import java.text.NumberFormat
 class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
 
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    /**
+     * Pastas escolhidas, lidas das preferências uma vez e de novo só quando podem ter mudado
+     * ([reloadFolders]: ao abrir, ao voltar de Settings e do seletor de pastas).
+     */
+    private var folders: List<MusicFolder> = emptyList()
+    private fun reloadFolders() { folders = MusicFolder.load(prefs) }
     private val tracks get() = Job.tracks
     private val nf: NumberFormat = NumberFormat.getIntegerInstance(java.util.Locale.US)
 
@@ -47,7 +53,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private lateinit var panel: LinearLayout
     /** O que o [panel] mostra agora. */
     private var panelMode = Panel.NONE
-    private enum class Panel { NONE, PROGRESS, REPORT, FIX, CONVERT, CONVERT_REPORT }
+    private enum class Panel { NONE, PROGRESS, REPORT, FIX }
     private lateinit var deleteButton: ImageView
     /** Pausar / continuar, no lugar da lixeira durante o download. */
     private lateinit var pauseButton: ImageView
@@ -93,18 +99,18 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     /** Leitura em andamento (para mostrar o avanço nos chips); nulo quando não há leitura. */
     @Volatile private var infoReader: TrackInfoReader? = null
     private var wasRunning = false
-    private var wasConverting = false
     private val running get() = Job.running
     private val stop get() = Job.stop
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ui = Ui(this, Palette(this))
+        reloadFolders()
 
         blackAtCreate = prefs.getBoolean("black", false)
         covers = CoverLoader(this, ui.dp(52))
         adapter = TrackAdapter(ui, tracks, covers) { openPreview(it) }
-        adapter.canSelect = { !running && !Job.converting }
+        adapter.canSelect = { !running }
         // Instalação nova: Date modified, mais recente primeiro (quem já escolheu fica com a sua)
         adapter.sort = Sort.of(prefs.getString("sort", null) ?: Sort.MODIFIED.key)
         adapter.ascending = prefs.getBoolean("sortAsc", adapter.sort.natural)
@@ -272,7 +278,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
      * procura nas pastas quando ainda não existe lista guardada (ou ela não cobre todas as pastas).
      */
     private fun openFromCache() {
-        if (MusicFolder.load(prefs).isEmpty()) return
+        if (folders.isEmpty()) return
         ScanJob.request(this, cacheOnly = true)
         updateRescanButton(); renderLibrary()
     }
@@ -444,7 +450,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
      * adicionar pastas.
      */
     private fun renderLayout() {
-        val none = MusicFolder.load(prefs).isEmpty()
+        val none = folders.isEmpty()
         fabBox.visibility = if (none) View.GONE else View.VISIBLE
         updateDockButtons()
         libraryHeader.visibility = if (none) View.GONE else View.VISIBLE
@@ -454,21 +460,26 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         if (::empty.isInitialized) renderLibrary()
     }
 
-    /** Pergunta antes de apagar todos os .ttml e .lrc das pastas escolhidas. Não dá para desfazer. */
+    /** Pergunta antes de apagar os .ttml e .lrc (das selecionadas ou das que aparecem na lista). Não dá para desfazer. */
     private fun confirmDeleteLyrics() {
         if (running) { toast("Wait until the download finishes, or tap Stop."); return }
-        if (Job.converting) { toast("Wait for the TTML conversion to finish."); return }
         if (scanning) { toast("Wait for the song search to finish."); return }
+        // Como o download: as selecionadas; sem seleção, as que aparecem na lista (filtro e busca)
         val sel = adapter.selecting
-        val target = if (sel) adapter.selectedTracks() else tracks.toList()
+        val shownOnly = !sel && adapter.narrowed
+        val target = if (sel) adapter.selectedTracks() else adapter.visibleTracks()
         val ttml = target.count { it.ttmlId != null }
         val lrc = target.count { it.lrcId != null }
-        if (ttml + lrc == 0) { toast(if (sel) "The selected songs have no lyrics." else "There are no lyrics in these folders."); return }
+        if (ttml + lrc == 0) {
+            toast(if (sel) "The selected songs have no lyrics." else if (shownOnly) "The songs shown have no lyrics." else "There are no lyrics in these folders.")
+            return
+        }
         ui.dialog()
-            .setTitle(if (sel) "Delete ${plural(target.size, "lyric", "lyrics")}?" else "Delete all lyrics?")
+            .setTitle(if (sel) "Delete ${plural(target.size, "lyric", "lyrics")}?" else if (shownOnly) "Delete the lyrics shown?" else "Delete all lyrics?")
             .setMessage(
                 "This deletes ${plural(ttml, "TTML file", "TTML files")} and ${plural(lrc, "LRC file", "LRC files")} " +
-                    (if (sel) "of the selected lyrics. " else "from your music folders. ") + "Your music files stay. This can't be undone.",
+                    (if (sel) "of the selected lyrics. " else if (shownOnly) "of the ${plural(target.size, "song", "songs")} shown. " else "from your music folders. ") +
+                    "Your music files stay. This can't be undone.",
             )
             .setPositiveButton("Delete") { _, _ -> deleteLyrics(target) }
             .setNegativeButton("Cancel", null)
@@ -495,7 +506,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
 
     /** Filtros da lista: os fixos e, com mais de uma pasta, um por pasta. */
     private fun filters(): List<Filter> {
-        val folders = MusicFolder.load(prefs)
         return Filter.FIXED + if (folders.size > 1) folders.map { Filter.folder(it) } else emptyList()
     }
 
@@ -645,7 +655,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
                 nf.format(tracks.count { it.lrcId != null }) + " with LRC"
         }
         renderChips()
-        val noFolders = MusicFolder.load(prefs).isEmpty()
+        val noFolders = folders.isEmpty()
         val showEmpty = adapter.count == 0
         empty.visibility = if (showEmpty || noFolders) View.VISIBLE else View.GONE
         empty.setPadding(ui.dp(24), ui.dp(if (noFolders) 72 else 28), ui.dp(24), ui.dp(12))
@@ -747,13 +757,11 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
 
     /** O que o espaço de cima do cartão flutuante mostra agora. */
     private fun dockMode(): Panel {
-        val idle = !scanning && MusicFolder.load(prefs).isNotEmpty()
+        val idle = !scanning && folders.isNotEmpty()
         return when {
-            running || Job.converting -> Panel.PROGRESS
+            running -> Panel.PROGRESS
             Job.finished -> Panel.REPORT
-            Job.convertResult != null -> Panel.CONVERT_REPORT
             adapter.filter.key == Filter.CENSORED.key && idle -> Panel.FIX
-            adapter.filter.key == Filter.TTML.key && idle -> Panel.CONVERT
             else -> Panel.NONE
         }
     }
@@ -773,8 +781,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
                 Panel.PROGRESS -> { (progressView.parent as? ViewGroup)?.removeView(progressView); panel.addView(progressView) }
                 Panel.REPORT -> panel.addView(reportView())
                 Panel.FIX -> panel.addView(fixView())
-                Panel.CONVERT -> panel.addView(convertView())
-                Panel.CONVERT_REPORT -> panel.addView(convertReportView())
                 Panel.NONE -> {}
             }
             panel.visibility = if (mode == Panel.NONE) View.GONE else View.VISIBLE
@@ -826,14 +832,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
 
     /** Progresso do download (ou do Fix) em andamento ([Job]). */
     private fun updateProgress() {
-        if (Job.converting && !running) {
-            val done = Job.convertDone; val total = Job.convertTotal
-            progressBar.max = maxOf(total, 1); progressBar.progress = done
-            progressPercent.text = if (total == 0) "" else "${done * 100 / total}%"
-            progressTitle.text = "Converting TTML…"
-            progressDetail.text = "${nf.format(done)} of ${nf.format(total)}  ·  " + if (Job.convertToApple) "to Apple Music format" else "to standard TTML"
-            return
-        }
         val done = Job.done; val total = Job.total; val current = Job.current
         progressBar.max = maxOf(total, 1)
         progressBar.progress = done
@@ -1005,94 +1003,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmFix() }
     }
 
-    /** Botão "Convert TTML format" (com o filtro TTML ligado), no mesmo estilo do Fix. */
-    private fun convertView(): View = ui.horizontal().apply {
-        isClickable = true
-        background = ui.touchable(p.primaryContainer, 20, p.onPrimaryContainer)
-        setPadding(ui.dp(14), ui.dp(10), ui.dp(12), ui.dp(10))
-        addView(ui.icon(R.drawable.ic_refresh, p.onPrimaryContainer, 22))
-        addView(ui.hgap(12))
-        addView(ui.vertical().apply {
-            addView(ui.text("Convert TTML format", 15f, p.onPrimaryContainer, ui.medium))
-            addView(ui.text("To Apple Music or standard TTML", 12.5f, ui.alpha(p.onPrimaryContainer, 0.75f)))
-        }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        addView(ui.icon(R.drawable.ic_chevron_right, p.onPrimaryContainer, 20))
-        contentDescription = "Convert TTML format, to Apple Music or standard TTML"
-        setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmConvert() }
-    }
-
-    /** Resumo da última conversão, com um X para fechar. */
-    private fun convertReportView(): View = ui.vertical().apply {
-        val r = Job.convertResult ?: return@apply
-        val (icon, tone) = if (r.errors > 0) R.drawable.ic_error to Tone(p.errorContainer, p.error)
-            else R.drawable.ic_check to Tone(p.successContainer, p.success)
-        addView(ui.horizontal().apply {
-            addView(ui.badge(icon, tone, 32, 18))
-            addView(ui.hgap(10))
-            addView(ui.vertical().apply {
-                addView(ui.text("TTML converted", 16f, p.onSurface, ui.medium))
-                addView(ui.text(if (Job.convertToApple) "To Apple Music format" else "To standard TTML", 12.5f, p.onSurfaceVariant))
-            }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(ui.iconButton(R.drawable.ic_close, p.onSurfaceVariant, "Close the summary", 0x00000000, 40).apply {
-                setOnClickListener { Job.convertResult = null; renderDock() }
-            })
-        })
-        val pills = ui.horizontal()
-        fun add(n: Int, label: String, t: Tone, always: Boolean = false) {
-            if (n == 0 && !always) return
-            if (pills.childCount > 0) pills.addView(ui.hgap(6))
-            pills.addView(ui.pill("$label  ${nf.format(n)}", t))
-        }
-        add(r.converted, "converted", Tone(p.successContainer, p.success), always = true)
-        add(r.same, "already in that format", Tone(p.surfaceVariant, p.onSurfaceVariant))
-        add(r.errors, "errors", Tone(p.errorContainer, p.error))
-        addView(HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(pills)
-        }, ui.lp().apply { topMargin = ui.dp(10) })
-    }
-
-    /** Pergunta o destino e converte as letras TTML do filtro (ou só das selecionadas). */
-    private fun confirmConvert() {
-        if (running || Job.converting) return
-        if (scanning) { toast("Wait for the song search to finish."); return }
-        val sel = adapter.selecting
-        val base = if (sel) adapter.selectedTracks() else tracks.toList()
-        val todo = base.filter { it.ttmlId != null }
-        if (todo.isEmpty()) { toast(if (sel) "None of the selected songs has TTML lyrics." else "No TTML lyrics here."); return }
-        ui.dialog()
-            .setTitle("Convert ${plural(todo.size, "TTML file", "TTML files")}?")
-            .setItems(arrayOf("To Apple Music format", "To standard TTML")) { _, which -> startConvert(todo, which == 0) }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    /**
-     * Converte em segundo plano com o [TtmlConverter]. O estado fica no [Job] (a conversão continua
-     * com a tela fechada) e a tela é avisada pelo [Job.listener], como no download.
-     */
-    private fun startConvert(list: List<Track>, toApple: Boolean) {
-        if (running || Job.converting) return
-        Job.converting = true
-        Job.convertDone = 0; Job.convertTotal = list.size; Job.convertToApple = toApple
-        Job.convertResult = null; Job.finished = false
-        adapter.clearSelection()
-        infoGen++ // para a leitura em segundo plano enquanto os arquivos são regravados
-        renderDock()
-        val app = applicationContext
-        Thread {
-            val r = try {
-                TtmlConverter.run(app, list, toApple) { n -> Job.convertDone = n; Job.main.post { Job.listener?.onProgress() } }
-            } catch (_: Exception) { TtmlConverter.Result(0, 0, list.size) }
-            Job.main.post {
-                Job.converting = false
-                Job.convertResult = r
-                Job.listener?.onTrackChanged()
-                Job.listener?.onProgress()
-            }
-        }.start()
-    }
-
     /**
      * Troca os asteriscos das letras TTML do filtro Censored (ou só das selecionadas), sem baixar a
      * letra de novo: busca no LRCLIB e usa o [Uncensor]. Roda no [DownloadService], como o download.
@@ -1100,9 +1010,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private fun confirmFix() {
         if (running) return
         if (scanning) { toast("Wait for the song search to finish."); return }
-        if (Job.converting) { toast("Wait for the TTML conversion to finish."); return }
         val sel = adapter.selecting
-        val base = if (sel) adapter.selectedTracks() else tracks.toList()
+        val base = if (sel) adapter.selectedTracks() else adapter.visibleTracks()
         val todo = base.filter { it.ttmlId != null && Filter.CENSORED.test(it) }
         if (todo.isEmpty()) { toast(if (sel) "None of the selected songs has censored TTML lyrics." else "No censored TTML lyrics here."); return }
         ui.dialog()
@@ -1125,6 +1034,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 2 && resultCode == RESULT_OK) {
             Job.needsRescan = false
+            reloadFolders()
             renderLayout()
             rescan()
         }
@@ -1139,7 +1049,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private fun rescan(full: Boolean = false) {
         if (deleting) return
         if (running) { toast("Wait until the download finishes, or tap Stop."); return }
-        if (Job.converting) { toast("Wait for the TTML conversion to finish."); return }
         infoGen++ // a leitura em segundo plano recomeça depois, com a lista nova
         ScanJob.request(this, full = full) // durante outra procura, só agenda mais uma
         updateRescanButton(); renderLibrary()
@@ -1169,11 +1078,12 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     }
 
     /**
-     * Lê, em segundo plano, as tags e as letras que os filtros Line-synced, Censored e No ISRC usam.
+     * Lê, em segundo plano, as letras que as etiquetas de sincronia e os filtros lentos (Word-synced,
+     * Line-synced, Plain lyrics e Censored) usam.
      * Não roda durante o download nem durante a procura de músicas.
      */
     private fun readInfo(ignoreCache: Boolean = false) {
-        if (running || scanning || Job.converting) return
+        if (running || scanning) return
         val gen = ++infoGen
         val list = tracks.toList()
         if (list.all { it.lyricsRead }) { renderChips(); return }
@@ -1220,17 +1130,19 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     /** Começa o download no [DownloadService], que continua mesmo com o app em segundo plano. */
     private fun beginDownload() {
         if (scanning) { toast("Wait for the song search to finish."); return }
-        if (Job.converting) { toast("Wait for the TTML conversion to finish."); return }
-        if (tracks.isEmpty()) { toast(if (MusicFolder.load(prefs).isEmpty()) "Add a music folder first." else "No songs in these folders."); return }
-        // Com músicas selecionadas, só elas; sem seleção, todas. As que já têm letra (.ttml ou .lrc)
-        // ficam de fora, a menos que "Download and replace" esteja ligado (aí a letra é trocada).
+        if (tracks.isEmpty()) { toast(if (folders.isEmpty()) "Add a music folder first." else "No songs in these folders."); return }
+        // Com músicas selecionadas, só elas; sem seleção, as que aparecem na lista agora (com o
+        // filtro e a busca de agora; sem filtro nem busca, todas). As que já têm letra (.ttml ou
+        // .lrc) ficam de fora, a menos que "Download and replace" esteja ligado (aí a letra é trocada).
         val replace = prefs.getBoolean("force", false)
         val sel = adapter.selecting
-        val base = if (sel) adapter.selectedTracks() else tracks.toList()
+        val shownOnly = !sel && adapter.narrowed
+        val base = if (sel) adapter.selectedTracks() else adapter.visibleTracks()
+        if (base.isEmpty()) { toast("No songs here."); return }
         val todo = if (replace) base else base.filter { !it.hasLyrics }
         if (todo.isEmpty()) {
             toast(
-                (if (sel) "The selected songs already have lyrics." else "All songs already have lyrics.") +
+                (if (sel) "The selected songs already have lyrics." else if (shownOnly) "All songs shown already have lyrics." else "All songs already have lyrics.") +
                     " To replace them, turn on “Download and replace” in Settings.",
             )
             return
@@ -1248,7 +1160,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         }
         Job.only = todo.map { adapter.keyOf(it) }.toSet()
         Job.fixing = fix
-        Job.convertResult = null
         if (fix) { Job.skippedHasLyrics = 0; Job.skippedTracks = emptyList() }
         Job.roundTracks = todo
         Job.uncensoredTracks.clear()
@@ -1271,18 +1182,28 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     }
 
     override fun onTrackChanged() {
-        adapter.refresh()
-        renderChips()
+        // Durante o download, isto roda várias vezes por música. Sem filtro, sem busca e sem a ordem
+        // "Most missing lyrics", nenhuma música muda de lugar: basta redesenhar as linhas visíveis.
+        if (adapter.narrowed || adapter.effectiveSort == Sort.MISSING) adapter.refresh() else adapter.notifyDataSetChanged()
+        scheduleChips()
         if (!running) renderLibrary()
+    }
+
+    private var chipsPending = false
+
+    /** Atualiza os chips no máximo a cada 300 ms (refazer os chips a cada mudança de status pesava). */
+    private fun scheduleChips() {
+        if (chipsPending) return
+        chipsPending = true
+        list.postDelayed({ chipsPending = false; if (!isDestroyed) renderChips() }, 300)
     }
 
     override fun onProgress() {
         // Download terminou: lê as letras novas para os filtros lentos
-        if ((wasRunning && !running) || (wasConverting && !Job.converting)) readInfo()
+        if (wasRunning && !running) readInfo()
         wasRunning = running
-        wasConverting = Job.converting
         // Terminou agora: monta o relatório com os números finais
-        renderDock(force = !running && !Job.converting)
+        renderDock(force = !running)
         setDownloadButton()
         updateDockButtons()
     }
@@ -1292,6 +1213,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         // Preto puro mudou em Settings: recria a tela com as cores novas (a procura e o download
         // continuam fora da tela)
         if (prefs.getBoolean("black", false) != blackAtCreate) { recreate(); return }
+        reloadFolders() // podem ter mudado em Settings
         Job.listener = this
         ScanJob.listener = this
         if (adapter.byArtist != prefs.getBoolean("byArtist", false)) { adapter.byArtist = prefs.getBoolean("byArtist", false); updateSortButton() }
@@ -1304,7 +1226,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         // Pastas mudaram em Settings ou letras foram apagadas na prévia: relê as pastas
         if (Job.needsRescan && !running && !scanning) { Job.needsRescan = false; rescan() }
         // O download terminou com o app fechado: lê as letras novas para os filtros lentos
-        else if ((wasRunning && !running) || (wasConverting && !Job.converting)) { wasRunning = false; wasConverting = false; readInfo() }
+        else if (wasRunning && !running) { wasRunning = false; readInfo() }
         // A procura terminou com a tela fechada (ou esta tela é nova): lê o que faltar
         else if (!scanning && !running && infoReader == null) readInfo()
         updateRescanButton()

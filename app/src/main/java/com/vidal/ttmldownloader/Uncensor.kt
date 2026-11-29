@@ -19,10 +19,17 @@ object Uncensor {
     private val SPAN = Regex("""(<span\b[^>]*>)([^<]*)(</span>)""")
     private val P = Regex("""(<p\b[^>]*>)(.*?)(</p>)""", RegexOption.DOT_MATCHES_ALL)
     private val NO_TEXT_ROLE = Regex("""ttm:role="x-(translation|roman)"""")
+    private val NON_WORD_STAR = Regex("[^\\w*']")
+    private val NON_WORD = Regex("[^\\w']")
+    private val NON_SPACE = Regex("\\S+")
+    private val SPACES = Regex("\\s+")
+    private val LETTERS = Regex("[A-Za-z']+")
+    private val CENSORED_TOKEN = Regex("""^([^\w*]*)([A-Za-z]*)(\*+)([A-Za-z']*)([^\w*']*)$""")
+    private val LRC_MARKS = Regex("""\[[^\]]*]|<[^>]*>""")
 
     private class Word(val tok: String, val start: Int, val end: Int) // start/end = trecho de texto que contém só esta palavra (-1 = não editável)
 
-    private fun core(tok: String) = tok.lowercase().replace(Regex("[^\\w*']"), "").trim('\'')
+    private fun core(tok: String) = tok.lowercase().replace(NON_WORD_STAR, "").trim('\'')
 
     /** Palavras do TTML, com a posição do texto quando a palavra está sozinha num trecho. */
     private fun ttmlWords(t: String): List<Word> {
@@ -34,7 +41,7 @@ object Uncensor {
             if (spans.isEmpty()) {
                 // Letra só por linha: o texto fica direto no <p>. Cada palavra tem a própria posição.
                 if (body.contains('<')) continue
-                for (m in Regex("\\S+").findAll(body)) words += Word(m.value, base + m.range.first, base + m.range.last + 1)
+                for (m in NON_SPACE.findAll(body)) words += Word(m.value, base + m.range.first, base + m.range.last + 1)
                 continue
             }
             // Sílabas coladas (spans sem espaço entre elas) formam uma palavra só.
@@ -45,7 +52,7 @@ object Uncensor {
             }
             for (g in groups) {
                 val text = g.joinToString("") { it.groupValues[2] }
-                val pieces = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val pieces = text.split(SPACES).filter { it.isNotEmpty() }
                 val single = g.size == 1 && pieces.size == 1
                 val r = g[0].groups[2]!!.range
                 for (piece in pieces) words += if (single) Word(piece, base + r.first, base + r.last + 1) else Word(piece, -1, -1)
@@ -55,9 +62,9 @@ object Uncensor {
     }
 
     private fun replacement(tok: String, word: String): String? {
-        val m2 = Regex("""^([^\w*]*)([A-Za-z]*)(\*+)([A-Za-z']*)([^\w*']*)$""").find(tok) ?: return null
-        var base = word.replace(Regex("[^\\w']"), "").trim('\'')
-        if ('*' in word || !Regex("[A-Za-z']+").matches(base)) return null
+        val m2 = CENSORED_TOKEN.find(tok) ?: return null
+        var base = word.replace(NON_WORD, "").trim('\'')
+        if ('*' in word || !LETTERS.matches(base)) return null
         val pre = m2.groupValues[2]; val suf = m2.groupValues[4]
         if (pre.isNotEmpty() && !base.lowercase().startsWith(pre.lowercase())) return null
         if (suf.isNotEmpty() && !base.lowercase().endsWith(suf.lowercase().trim('\''))) return null
@@ -97,8 +104,8 @@ object Uncensor {
         val words = ttmlWords(ttml)
         val a = words.map { if ('*' in it.tok) "\u0000" else core(it.tok) }
         val censored = a.count { it == "\u0000" }
-        val srcText = source.lines().joinToString(" ") { it.replace(Regex("""\[[^\]]*]|<[^>]*>"""), " ") }
-        val src = srcText.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val srcText = source.lines().joinToString(" ") { it.replace(LRC_MARKS, " ") }
+        val src = srcText.split(SPACES).filter { it.isNotEmpty() }
         val b = src.map { core(it) }
         if (censored == 0 || src.isEmpty()) return Result(ttml, censored, 0, 0.0, emptyList())
         val ops = opcodes(a, b)

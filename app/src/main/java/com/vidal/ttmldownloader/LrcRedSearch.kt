@@ -49,6 +49,8 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
 
     companion object {
         const val MAX_DIFF = 2.0
+        private val MARKS = Regex("\\p{M}")
+        private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]")
 
         fun parse(body: String): List<Hit> {
             val o = JSONObject(body)
@@ -61,7 +63,7 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
         }
 
         private fun norm(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{M}"), "").replace("&", "and").replace(Regex("[^\\p{L}\\p{N}]"), "")
+            .replace(MARKS, "").replace("&", "and").replace(NON_ALNUM, "")
 
         /** O melhor resultado: mesmo título, mesmo artista e duração até [MAX_DIFF] s; o de duração mais perto. */
         fun pick(hits: List<Hit>, title: String, artist: String, durationSec: Double): Hit? {

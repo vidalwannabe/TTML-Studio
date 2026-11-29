@@ -60,7 +60,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         for (f in folders) {
             val before = tracks.size
             try {
-                if (!walk(f.tree, f.docId, null, listOf(f.name), tracks, useCacheOnly)) return null
+                if (!walk(f.tree, f.docId, listOf(f.name), tracks, useCacheOnly)) return null
             } catch (e: Exception) {
                 errors += "${f.path}: ${e.message}"
             }
@@ -145,7 +145,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
     private fun key(tree: Uri, id: String) = tree.toString() + "|" + id
 
     /** Lê uma pasta (ou usa a cópia guardada) e desce nas subpastas. Devolve false se faltar cache. */
-    private fun walk(tree: Uri, dirId: String, mtime: Long?, path: List<String>, out: MutableList<Track>, cacheOnly: Boolean): Boolean {
+    private fun walk(tree: Uri, dirId: String, path: List<String>, out: MutableList<Track>, cacheOnly: Boolean): Boolean {
         val k = key(tree, dirId)
         val cached = old[k]
         val dir = when {
@@ -165,7 +165,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         for (e in dir.entries.sortedBy { it.name.lowercase() }) {
             if (e.isDir) {
                 if (e.name.startsWith(".")) continue
-                if (!walk(tree, e.id, e.mtime, path + e.name, out, cacheOnly)) return false
+                if (!walk(tree, e.id, path + e.name, out, cacheOnly)) return false
             } else if (Tags.isAudio(e.name)) {
                 val base = e.name.substringBeforeLast('.')
                 val t = ttml[base]; val l = lrc[base]

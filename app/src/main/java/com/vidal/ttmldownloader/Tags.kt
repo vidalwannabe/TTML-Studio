@@ -19,6 +19,7 @@ object Tags {
     fun isAudio(name: String) = AUDIO_EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
 
     private val ISRC = Regex("[A-Z]{2}[A-Z0-9]{3}\\d{7}")
+    private val XID_ISRC = Regex("(?i)isrc:([A-Z0-9]{12})")
 
     /**
      * [tail]: lê os últimos n bytes do arquivo (para a tag APE do .mp3); nulo = sem APE.
@@ -294,7 +295,7 @@ object Tags {
                 "xid " -> {
                     // Formato do Apple: "<fornecedor>:isrc:<ISRC>"
                     val v = children(b, item.second, item.third).firstOrNull { it.first == "data" }?.let { dataValue(b, it) }
-                    if (v != null) xid = Regex("(?i)isrc:([A-Z0-9]{12})").find(v)?.groupValues?.get(1)
+                    if (v != null) xid = XID_ISRC.find(v)?.groupValues?.get(1)
                 }
             }
         }

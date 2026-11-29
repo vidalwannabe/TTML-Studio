@@ -71,7 +71,7 @@ class Track(
     val base get() = name.substringBeforeLast('.')
 
     /** Nome sem o número da faixa no começo ("07 - Viva La Vida - Coldplay" → "Viva La Vida - Coldplay"). */
-    val title get() = base.replace(Regex("""^\d{1,3}\s*[-.]\s*"""), "").ifEmpty { base }
+    val title by lazy { base.replace(TRACK_NUMBER, "").ifEmpty { base } }
 
     /** Chave do álbum (a pasta da música). */
     val albumKey get() = "$tree|$dirId"
@@ -82,9 +82,13 @@ class Track(
 
     /** Título e pasta sem acentos e em minúsculas, calculado uma vez, para a busca e a ordem. */
     val searchText by lazy { norm(title + "\n" + folder) }
+    /** Nome do álbum e do artista sem acentos e em minúsculas, calculados uma vez (agrupar e ordenar a lista). */
+    val albumSort by lazy { norm(albumName) }
+    val artistSort by lazy { norm(artistName.ifEmpty { "Unknown artist" }) }
 
     companion object {
         private val MARKS = Regex("\\p{M}")
+        private val TRACK_NUMBER = Regex("""^\d{1,3}\s*[-.]\s*""")
         fun norm(s: String): String = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "")
     }
 }
@@ -198,6 +202,10 @@ class TrackAdapter(
 
     fun keyOf(t: Track) = "${t.tree}|${t.docId}"
     fun selectedTracks() = all.filter { keyOf(it) in selected }
+    /** Músicas que aparecem na lista agora (filtro e busca de agora); sem filtro nem busca, todas. */
+    fun visibleTracks() = all.filter { matches(it) }
+    /** Há filtro ou busca: a lista mostra só parte das músicas. */
+    val narrowed get() = filter.key != Filter.ALL.key || normQuery.isNotEmpty()
 
     fun clearSelection() { selected.clear(); refresh(); onSelectionChanged() }
 
@@ -233,22 +241,30 @@ class TrackAdapter(
      * por nome.
      */
     private fun sorted(groups: Map<String, List<Track>>, name: (List<Track>) -> String): List<Map.Entry<String, List<Track>>> {
-        val byName = compareBy<Map.Entry<String, List<Track>>> { Track.norm(name(it.value)) }
-        val primary: Comparator<Map.Entry<String, List<Track>>> = when (effectiveSort) {
-            Sort.ALBUM -> byName
-            Sort.ARTIST -> compareBy { Track.norm(it.value.first().artistName) }
-            Sort.MODIFIED -> compareBy { g -> g.value.maxOf { it.mtime } }
-            Sort.MISSING -> compareBy { g -> g.value.count { !it.hasLyrics } }
-            Sort.SONGS -> compareBy { it.value.size }
+        // As chaves de cada grupo são calculadas uma vez antes de ordenar (antes, o comparador
+        // tirava acentos e contava músicas a cada comparação, milhares de vezes por atualização)
+        class Keyed(val e: Map.Entry<String, List<Track>>, val name: String, val primary: Comparable<*>)
+        val keyed = groups.entries.map { e ->
+            val g = e.value
+            Keyed(e, name(g), when (effectiveSort) {
+                Sort.ALBUM -> name(g)
+                Sort.ARTIST -> g.first().artistSort
+                Sort.MODIFIED -> g.maxOf { it.mtime }
+                Sort.MISSING -> g.count { !it.hasLyrics }
+                Sort.SONGS -> g.size
+            })
         }
-        return groups.entries.sortedWith((if (ascending) primary else primary.reversed()).then(byName))
+        @Suppress("UNCHECKED_CAST")
+        val byPrimary = Comparator<Keyed> { a, b -> (a.primary as Comparable<Any>).compareTo(b.primary) }
+        val byName = compareBy<Keyed> { it.name }
+        return keyed.sortedWith((if (ascending) byPrimary else byPrimary.reversed()).then(byName)).map { it.e }
     }
 
     fun refresh() {
         val out = mutableListOf<Row>()
         val open = query.isNotEmpty()
         fun albums(tracks: List<Track>, depth: Int, parent: String?) {
-            for ((key, group) in sorted(tracks.groupBy { it.albumKey }) { it.first().albumName }) {
+            for ((key, group) in sorted(tracks.groupBy { it.albumKey }) { it.first().albumSort }) {
                 val shown = group.filter { matches(it) }
                 if (shown.isEmpty()) continue
                 out += Row.Group(key, group, depth, false, parent)
@@ -256,7 +272,7 @@ class TrackAdapter(
             }
         }
         if (byArtist) {
-            for ((key, group) in sorted(all.groupBy { "artist:" + Track.norm(artistOf(it)) }) { artistOf(it.first()) }) {
+            for ((key, group) in sorted(all.groupBy { "artist:" + it.artistSort }) { it.first().artistSort }) {
                 if (group.none { matches(it) }) continue
                 out += Row.Group(key, group, 0, true, null)
                 if (key in expanded || open) albums(group, 1, key)

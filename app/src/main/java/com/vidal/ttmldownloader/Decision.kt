@@ -42,8 +42,7 @@ object Decision {
             Sync.NONE -> when {
                 old != null && old.sync != Sync.NONE -> Choice.Keep("Kept the existing LRC (the TTML has no timing)")
                 lib != null && lib.synced && canWriteLrc -> {
-                    val (lrc, word) = bestLrc(lib, WordLrc.lrcLineStarts(lib.text), title)
-                    Choice.Lrc(lrc, "the lrc.red TTML had no timing")
+                    Choice.Lrc(bestLrc(lib, WordLrc.lrcLineStarts(lib.text), title).first, "the lrc.red TTML had no timing")
                 }
                 else -> Choice.Ttml(note)
             }

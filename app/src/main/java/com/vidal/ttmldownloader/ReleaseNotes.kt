@@ -6,6 +6,11 @@ package com.vidal.ttmldownloader
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "2.53" to listOf(
+            "Download and delete only touch the songs shown when a filter or search is on.",
+            "Convert TTML format removed.",
+            "Faster song list, sync reading and downloads.",
+        ),
         "2.50" to listOf(
             "Added word sync and plain lyrics filters.",
         ),

@@ -23,6 +23,10 @@ class TtmlInfo(
         private val BEGIN = Regex("""\bbegin="([^"]+)"""")
         private val AGENT = Regex("""\bttm:agent="([^"]+)"""")
         private val TIMING = Regex("""\blrc:timing="(\w+)"""")
+        private val SPACES = Regex("\\s+")
+        private val P_BLOCK = Regex("""<p\b[^>]*>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
+        private val EXTRA_SPAN = Regex("""<span\b[^>]*ttm:role="x-(translation|roman)"[^>]*>.*?</span>""", RegexOption.DOT_MATCHES_ALL)
+        private val ANY_TAG = Regex("<[^>]+>")
 
         fun of(text: String): TtmlInfo {
             var sync = Sync.NONE
@@ -44,7 +48,7 @@ class TtmlInfo(
                 if (closing.isNotEmpty()) {
                     if (local == "p" && inP) {
                         inP = false
-                        val line = unescape(pText.toString()).replace(Regex("\\s+"), " ").trim()
+                        val line = unescape(pText.toString()).replace(SPACES, " ").trim()
                         if (pHasTime && line.isNotEmpty()) starts += line to pStart
                     }
                     if (stack.size > 1) stack.removeLast()
@@ -71,7 +75,7 @@ class TtmlInfo(
             }
             return TtmlInfo(
                 sync, voices, text.contains("ttm:role=\"x-bg\""), lines,
-                Censor.count(Regex("""<p\b[^>]*>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL).findAll(text)
+                Censor.count(P_BLOCK.findAll(text)
                     .joinToString(" ") { textOf(it.groupValues[1]) }),
                 starts,
             )
@@ -79,8 +83,8 @@ class TtmlInfo(
 
         /** Texto de um trecho de XML, sem as tags e sem as traduções/romanizações. */
         fun textOf(xml: String): String = unescape(
-            xml.replace(Regex("""<span\b[^>]*ttm:role="x-(translation|roman)"[^>]*>.*?</span>""", RegexOption.DOT_MATCHES_ALL), " ")
-                .replace(Regex("<[^>]+>"), ""),
+            xml.replace(EXTRA_SPAN, " ")
+                .replace(ANY_TAG, ""),
         )
 
         fun unescape(s: String) = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")

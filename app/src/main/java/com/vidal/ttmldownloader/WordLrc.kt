@@ -10,6 +10,10 @@ import kotlin.math.abs
  */
 object WordLrc {
 
+    private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]")
+    private val LRC_LINE = Regex("""^\[(\d{1,2}):(\d{2}(?:[.:]\d{1,3})?)]\s*(.*)$""", RegexOption.MULTILINE)
+    private val ANGLE_TAG = Regex("<[^>]*>")
+
     class Word(val text: String, val startMs: Long)
     class Line(val text: String, val startMs: Long, val endMs: Long?, val words: List<Word>)
 
@@ -92,7 +96,7 @@ object WordLrc {
         }
     }
 
-    private fun norm(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+    private fun norm(s: String) = s.lowercase().replace(NON_ALNUM, "")
 
     /**
      * Confere se os tempos do Lyricsfile batem com uma referência confiável (as linhas do TTML do
@@ -119,8 +123,8 @@ object WordLrc {
 
     /** Linhas de um LRC por linha: (texto, início em segundos). */
     fun lrcLineStarts(lrc: String): List<Pair<String, Double>> =
-        Regex("""^\[(\d{1,2}):(\d{2}(?:[.:]\d{1,3})?)]\s*(.*)$""", RegexOption.MULTILINE).findAll(lrc).map {
-            it.groupValues[3].replace(Regex("<[^>]*>"), "").trim() to
+        LRC_LINE.findAll(lrc).map {
+            it.groupValues[3].replace(ANGLE_TAG, "").trim() to
                 (it.groupValues[1].toInt() * 60 + it.groupValues[2].replace(':', '.').toDouble())
         }.filter { it.first.isNotEmpty() }.toList()
 }

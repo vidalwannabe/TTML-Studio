@@ -7,6 +7,9 @@ package com.vidal.ttmldownloader
  */
 object LyricsTimeline {
 
+    private val SPACES = Regex("\\s+")
+    private val VOICE_PREFIX = Regex("""^v\d+:""")
+
     class Word(val text: String, val startMs: Long, val endMs: Long?, val background: Boolean)
     class Line(val text: String, val startMs: Long?, val endMs: Long?, val words: List<Word>)
 
@@ -51,7 +54,7 @@ object LyricsTimeline {
                 if (local == "span") flushWord()
                 if (local == "p" && inP) {
                     inP = false
-                    val t = TtmlInfo.unescape(lineText.toString()).replace(Regex("\\s+"), " ").trim()
+                    val t = TtmlInfo.unescape(lineText.toString()).replace(SPACES, " ").trim()
                     if (t.isNotEmpty()) lines += Line(t, pStart?.let { ms(it) }, pEnd?.let { ms(it) }, words.toList())
                     words.clear(); lineText.setLength(0)
                 }
@@ -92,7 +95,7 @@ object LyricsTimeline {
                 if (s.isNotEmpty() && !s.startsWith("[")) out += Line(s, null, null, emptyList())
                 continue
             }
-            val body = m.groupValues[2].replace(Regex("""^v\d+:"""), "")
+            val body = m.groupValues[2].replace(VOICE_PREFIX, "")
             val marks = LRC_WORD.findAll(body).toList()
             val words = mutableListOf<Word>()
             for ((i, w) in marks.withIndex()) {
@@ -101,7 +104,7 @@ object LyricsTimeline {
                 val next = if (i + 1 < marks.size) lrcMs(marks[i + 1].groupValues[1], marks[i + 1].groupValues[2]) else null
                 if (t.isNotBlank()) words += Word(t, lrcMs(w.groupValues[1], w.groupValues[2]), next, false)
             }
-            val clean = body.replace(LRC_WORD, "").replace(Regex("\\s+"), " ").trim()
+            val clean = body.replace(LRC_WORD, "").replace(SPACES, " ").trim()
             for (tm in LRC_TIME.findAll(m.groupValues[1])) {
                 if (clean.isEmpty()) continue
                 out += Line(clean, lrcMs(tm.groupValues[1], tm.groupValues[2]), null, words)

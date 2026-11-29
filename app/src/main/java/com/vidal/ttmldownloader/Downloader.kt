@@ -16,7 +16,7 @@ import java.net.URL
 /** Contagem do que aconteceu na rodada, para o resumo no fim. */
 class Counts {
     var ttml = 0; var lrcSynced = 0; var lrcPlain = 0; var none = 0; var hasLrc = 0
-    var noIsrc = 0; var errors = 0; var keptLrc = 0; var uncensored = 0
+    var errors = 0; var keptLrc = 0; var uncensored = 0
     /** Fix censored words: letras corrigidas e as que ficaram como estavam ("couldn't fix"). */
     var fixed = 0; var notFixed = 0
 }
@@ -69,13 +69,6 @@ object Job {
      * precisa reler as pastas quando voltar.
      */
     @Volatile var needsRescan = false
-    /** Conversão das letras TTML ([TtmlConverter]) em andamento: o download e o Fix esperam ela terminar. */
-    @Volatile var converting = false
-    /** Progresso da conversão, o destino (true = formato Apple) e o resultado da última (null = sem resumo para mostrar). */
-    @Volatile var convertDone = 0
-    @Volatile var convertTotal = 0
-    @Volatile var convertToApple = false
-    @Volatile var convertResult: TtmlConverter.Result? = null
     /** Número de músicas em cada pasta escolhida (docId), contado na última procura. Settings mostra. */
     val folderCounts: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
     @Volatile var done = 0

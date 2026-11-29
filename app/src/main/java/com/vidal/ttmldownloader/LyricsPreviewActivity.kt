@@ -27,7 +27,7 @@ import java.util.Locale
  * (e, se a letra for por palavra, cada palavra) no tempo certo. Serve para conferir a sincronia sem
  * abrir outro player. Tocar numa linha pula para ela.
  *
- * Embaixo do bloco de play, um bloco ajusta o tempo da letra (de −5 s a +5 s). O ajuste vale na
+ * Embaixo do bloco de play, um bloco ajusta o tempo da letra (até o "Timing range" de Settings). O ajuste vale na
  * prévia na hora; o arquivo só muda ao tocar em salvar ([LyricsShift]). No canto de cima, um botão
  * apaga a letra aberta.
  */
@@ -201,13 +201,13 @@ class LyricsPreviewActivity : Activity() {
 
     // ---------------------------------------------------------------- ajuste de tempo
 
-    /** Bloco do ajuste: valor, salvar, e o slider de −5 s a +5 s com botões de 50 ms. */
+    /** Bloco do ajuste: valor, salvar, e o slider (até o Timing range para cada lado) com botões de 50 ms. */
     private fun timingBlock(): LinearLayout {
         offsetText = ui.text("", 15f, p.onSurface, ui.medium).apply { fontFeatureSettings = "tnum" }
         saveButton = ui.iconButton(R.drawable.ic_save, p.primary, "Save timing", 0x00000000, 44).apply {
             setOnClickListener { saveTiming() }
         }
-        // Slider em passos de 50 ms: 0 = −5 s, 100 = sem ajuste, 200 = +5 s
+        // Slider em passos de 50 ms: 0 = −alcance, meio = sem ajuste, fim = +alcance
         offsetSeek = SeekBar(this).apply {
             max = (2 * maxOffset / STEP).toInt()
             progress = (maxOffset / STEP).toInt()
