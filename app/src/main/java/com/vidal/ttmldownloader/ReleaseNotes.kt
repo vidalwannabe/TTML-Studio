@@ -6,6 +6,9 @@ package com.vidal.ttmldownloader
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "2.80" to listOf(
+            "Rescan also reads the lyrics sync and album covers, so albums open ready the first time.",
+        ),
         "2.70" to listOf(
             "Auto update checks for a new version every time you come back to the app.",
         ),

@@ -176,7 +176,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         // Ao abrir: mostra a lista guardada, sem procurar de novo (a procura completa é o botão Rescan)
         if (!running) {
             if (tracks.isEmpty()) openFromCache()
-            else { adapter.refresh(); renderLibrary(); InfoJob.request(this) } // o app continuava aberto na memória: mantém a lista
+            else { adapter.refresh(); adapter.prewarm(); renderLibrary(); InfoJob.request(this) } // o app continuava aberto na memória: mantém a lista
         }
         maybeReleaseNotes()
     }
@@ -607,9 +607,11 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     /** Contagem à direita do resumo: aparece só durante o scan, depois da primeira leitura. */
     private fun showScanCount() {
         val found = ScanJob.found
-        val show = ScanJob.running && found >= 0
+        val pct = ScanJob.preparePercent()
+        val show = ScanJob.running && (found >= 0 || pct != null)
         ui.fade(scanCount, show)
-        if (show) scanCount.text = plural(found, "song", "songs")
+        if (show) scanCount.text = if (ScanJob.preparing) "${pct ?: 0}%" else plural(found, "song", "songs")
+        if (::librarySummary.isInitialized && ScanJob.preparing && !deleting) librarySummary.text = "Reading lyrics and covers…"
     }
 
     /** Resumo da biblioteca, filtros e mensagem de lista vazia. */
@@ -618,6 +620,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         ui.fade(scanSpinner, scanning)
         showScanCount()
         librarySummary.text = when {
+            ScanJob.preparing && !deleting -> "Reading lyrics and covers…"
             scanning -> "Looking for songs in your folders…"
             n == 0 -> "No songs yet."
             else -> plural(n, "song", "songs") + "  ·  " +
@@ -1035,6 +1038,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     /** A procura terminou ([ScanJob] já pôs as músicas em [Job.tracks]). */
     override fun onScanDone(r: Scanner.Result, full: Boolean) {
         adapter.refresh()
+        adapter.prewarm()
         renderLayout()
         updateRescanButton()
         r.errors.firstOrNull()?.let { toast("Can't open $it") }

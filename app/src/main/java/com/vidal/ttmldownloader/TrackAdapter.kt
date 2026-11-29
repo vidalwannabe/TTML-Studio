@@ -235,9 +235,8 @@ class TrackAdapter(
                     val k = c.getTag(R.id.anim_row) as? String ?: continue
                     if (k !in before && c.top > firstMovedTop) moved += c to maxDy
                 }
-                // Duração pela distância: a mesma velocidade com 1 ou com 10 álbuns (de 150 a 400 ms)
-                val dist = kotlin.math.abs(maxDy).toFloat() / lv.resources.displayMetrics.density
-                val ms = (dist * MS_PER_DP).toLong().coerceIn(MIN_MS, MAX_MS)
+                // Duração fixa, qualquer que seja o número de linhas
+                val ms = ANIM_MS
                 val until = android.os.SystemClock.uptimeMillis() + ms
                 for ((c, dy) in moved) {
                     c.animate().cancel()
@@ -378,11 +377,30 @@ class TrackAdapter(
     override fun getViewTypeCount() = 2
     override fun getItemViewType(position: Int) = if (rows[position] is Row.Group) 0 else 1
 
+    /**
+     * Linhas montadas antes de serem precisas ([prewarm]): na primeira vez que um grupo abre, a
+     * lista usa estas em vez de criar todas as linhas novas no meio da animação.
+     */
+    private val spareGroups = ArrayList<View>()
+    private val spareSongs = ArrayList<View>()
+
+    /** Monta linhas de reserva aos poucos, quando a tela está parada. Chame depois do scan. */
+    fun prewarm() {
+        val first = all.firstOrNull() ?: return
+        android.os.Looper.myQueue().addIdleHandler {
+            when {
+                spareSongs.size < SPARE_SONGS -> spareSongs += songView(first, 1, null)
+                spareGroups.size < SPARE_GROUPS -> spareGroups += groupView(Row.Group(first.albumKey, listOf(first), 1, false, null), null)
+            }
+            spareSongs.size < SPARE_SONGS || spareGroups.size < SPARE_GROUPS
+        }
+    }
+
     override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
         val r = rows[position]
         val v = when (r) {
-            is Row.Group -> groupView(r, convertView)
-            is Row.Song -> songView(r.track, r.depth, convertView)
+            is Row.Group -> groupView(r, convertView ?: spareGroups.removeLastOrNull())
+            is Row.Song -> songView(r.track, r.depth, convertView ?: spareSongs.removeLastOrNull())
         }
         // Linhas do grupo que acabou de abrir (inclusive as de um álbum já aberto dentro do artista):
         // entram com fade e um deslize leve, uma vez só cada
@@ -394,7 +412,7 @@ class TrackAdapter(
         val showing = v.getTag(R.id.anim_row) == rowKey
         v.setTag(R.id.anim_row, rowKey)
         val now = android.os.SystemClock.uptimeMillis()
-        if (inside && now - openedAt < 350 && animated.add(rowKey)) {
+        if (inside && now - openedAt < ANIM_MS && animated.add(rowKey)) {
             v.animate().cancel()
             v.alpha = 0f; v.translationY = -ui.dp(10).toFloat()
             // Com o flip em andamento, ele começa a entrada (com a duração pela distância e em
@@ -460,7 +478,7 @@ class TrackAdapter(
         }
         // Seta: gira com animação quando o mesmo grupo abre ou fecha
         val target = if (open) 90f else 0f
-        if (h.lastKey == r.key && h.chevron.rotation != target) h.chevron.animate().rotation(target).setDuration(200).start()
+        if (h.lastKey == r.key && h.chevron.rotation != target) h.chevron.animate().rotation(target).setDuration(ANIM_MS).setInterpolator(EASE).start()
         else { h.chevron.animate().cancel(); h.chevron.rotation = target }
         h.lastKey = r.key
         // Etiqueta de estado durante o download (baixando agora ou com erro)
@@ -718,11 +736,13 @@ class TrackAdapter(
     }
 
     companion object {
-        /** Abrir e fechar grupos: ms por dp de deslocamento, limites da duração e passo da cascata. */
-        private const val MS_PER_DP = 1.2f
+        /** Abrir e fechar grupos: duração (fixa), duração mínima de uma entrada e passo da cascata. */
+        private const val ANIM_MS = 500L
         private const val MIN_MS = 150L
-        private const val MAX_MS = 400L
         private const val STAGGER_MS = 20L
+        /** Linhas de reserva ([prewarm]): mais que as que cabem numa tela. */
+        private const val SPARE_SONGS = 16
+        private const val SPARE_GROUPS = 8
         /** Curva única para as linhas que entram e as que deslizam (terminam juntas). */
         private val EASE = android.view.animation.DecelerateInterpolator(1.5f)
 

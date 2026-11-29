@@ -32,12 +32,34 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
 
     companion object {
         /** Cache na memória de todo o app (sobrevive à tela recriada). */
-        private val cache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+        /**
+         * Grande o bastante para todas as capas da biblioteca (elas são carregadas de uma vez no
+         * scan, em [prefetch]): um quinto da memória do app, no mínimo 16 MB. Cada capa tem 52 dp
+         * em RGB_565 (sem transparência), cerca de 50 KB.
+         */
+        private val cache = object : LruCache<String, Bitmap>(maxOf(16 * 1024 * 1024, (Runtime.getRuntime().maxMemory() / 5).toInt())) {
             override fun sizeOf(key: String, value: Bitmap) = value.byteCount
         }
         /** Álbuns sem capa nenhuma (para não tentar de novo a cada rolagem). */
         private val missing = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         private val pool = Executors.newFixedThreadPool(2)
+
+        /** Tamanho das capas da lista (52 dp), o mesmo da MainActivity. */
+        fun listSize(ctx: Context) = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_DIP, 52f, ctx.resources.displayMetrics).toInt()
+
+        /**
+         * Carrega na memória a capa de todos os álbuns de [tracks] (do disco ou, na primeira vez,
+         * da pasta ou da música), para a lista não mostrar capas carregando ao abrir um artista ou
+         * rolar. Roda no scan, fora da thread principal; volta quando terminar.
+         */
+        fun prefetch(ctx: Context, tracks: List<Track>) {
+            val loader = CoverLoader(ctx.applicationContext, listSize(ctx))
+            val albums = tracks.groupBy { it.albumKey }.values.map { it.first() }
+            val workers = Executors.newFixedThreadPool(4)
+            for (t in albums) workers.execute { try { loader.fetch(t.albumKey, t.tree, t.coverId, t.docId) } catch (_: Exception) { } }
+            workers.shutdown()
+            workers.awaitTermination(2, java.util.concurrent.TimeUnit.MINUTES)
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -57,14 +79,25 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
         placeholder()
         if (k in missing) return
         pool.execute {
-            val bmp = try { fromDisk(k) ?: (fromFile(tree, coverId) ?: embedded(tree, firstTrackId))?.let { square(it) }?.also { toDisk(k, it) } } catch (_: Exception) { null }
+            val bmp = try { fetch(key, tree, coverId, firstTrackId) } catch (_: Exception) { null }
             main.post {
-                if (bmp == null) { missing += k; return@post }
-                cache.put(k, bmp)
-                if (view.tag == k) { show(bmp); view.setTag(R.id.cover_shown, true) }
+                if (bmp != null && view.tag == k) { show(bmp); view.setTag(R.id.cover_shown, true) }
             }
         }
     }
+
+    /** Lê a capa (memória, disco ou arquivo) e guarda na memória; null sem capa. Fora da thread principal. */
+    private fun fetch(key: String, tree: Uri, coverId: String?, firstTrackId: String): Bitmap? {
+        val k = cacheKey(key, coverId)
+        cache.get(k)?.let { return it }
+        if (k in missing) return null
+        val bmp = fromDisk(k) ?: (fromFile(tree, coverId) ?: embedded(tree, firstTrackId))?.let { square(it) }?.also { toDisk(k, it) }?.let { compact(it) }
+        if (bmp == null) missing += k else cache.put(k, bmp)
+        return bmp
+    }
+
+    /** Capa sem transparência: metade da memória (cabem todas as capas no cache). */
+    private fun compact(b: Bitmap): Bitmap = if (b.config == Bitmap.Config.RGB_565) b else b.copy(Bitmap.Config.RGB_565, false) ?: b
 
     private fun cacheKey(key: String, coverId: String?) = "$key|${coverId ?: ""}|$sizePx"
 
@@ -75,7 +108,7 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
 
     private fun fromDisk(k: String): Bitmap? {
         val f = file(k)
-        return if (f.isFile) BitmapFactory.decodeFile(f.path) else null
+        return if (f.isFile) BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }) else null
     }
 
     private fun toDisk(k: String, bmp: Bitmap) {
