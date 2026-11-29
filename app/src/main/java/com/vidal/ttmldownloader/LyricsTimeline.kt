@@ -40,7 +40,7 @@ object LyricsTimeline {
             if (inWord && wordStart != null && wordText.isNotEmpty()) words += Word(TtmlInfo.unescape(wordText.toString()), ms(wordStart!!), wordEnd?.let { ms(it) }, wordBg)
             inWord = false; wordText.setLength(0)
         }
-        for (m in TAG.findAll(text)) {
+        for (m in TAG.scan(text)) {
             val between = text.substring(last, m.range.first)
             last = m.range.last + 1
             val top = stack.last()
@@ -96,7 +96,7 @@ object LyricsTimeline {
                 continue
             }
             val body = m.groupValues[2].replace(VOICE_PREFIX, "")
-            val marks = LRC_WORD.findAll(body).toList()
+            val marks = LRC_WORD.scan(body).toList()
             val words = mutableListOf<Word>()
             for ((i, w) in marks.withIndex()) {
                 val textEnd = if (i + 1 < marks.size) marks[i + 1].range.first else body.length
@@ -105,7 +105,7 @@ object LyricsTimeline {
                 if (t.isNotBlank()) words += Word(t, lrcMs(w.groupValues[1], w.groupValues[2]), next, false)
             }
             val clean = body.replace(LRC_WORD, "").replace(SPACES, " ").trim()
-            for (tm in LRC_TIME.findAll(m.groupValues[1])) {
+            for (tm in LRC_TIME.scan(m.groupValues[1])) {
                 if (clean.isEmpty()) continue
                 out += Line(clean, lrcMs(tm.groupValues[1], tm.groupValues[2]), null, words)
             }

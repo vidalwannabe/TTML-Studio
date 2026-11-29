@@ -34,14 +34,14 @@ object Uncensor {
     /** Palavras do TTML, com a posição do texto quando a palavra está sozinha num trecho. */
     private fun ttmlWords(t: String): List<Word> {
         val words = mutableListOf<Word>()
-        for (pm in P.findAll(t)) {
+        for (pm in P.scan(t)) {
             val body = pm.groups[2]!!.value
             val base = pm.groups[2]!!.range.first
-            val spans = SPAN.findAll(body).filter { !NO_TEXT_ROLE.containsMatchIn(it.groupValues[1]) }.toList()
+            val spans = SPAN.scan(body).filter { !NO_TEXT_ROLE.containsMatchIn(it.groupValues[1]) }.toList()
             if (spans.isEmpty()) {
                 // Letra só por linha: o texto fica direto no <p>. Cada palavra tem a própria posição.
                 if (body.contains('<')) continue
-                for (m in NON_SPACE.findAll(body)) words += Word(m.value, base + m.range.first, base + m.range.last + 1)
+                for (m in NON_SPACE.scan(body)) words += Word(m.value, base + m.range.first, base + m.range.last + 1)
                 continue
             }
             // Sílabas coladas (spans sem espaço entre elas) formam uma palavra só.

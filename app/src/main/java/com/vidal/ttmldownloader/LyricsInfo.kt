@@ -40,7 +40,7 @@ class TtmlInfo(
             var pHasTime = false
             val pText = StringBuilder()
             var last = 0
-            for (m in TAG.findAll(text)) {
+            for (m in TAG.scan(text)) {
                 if (inP) pText.append(text, last, m.range.first)
                 last = m.range.last + 1
                 val (closing, name, attrs, self) = m.destructured
@@ -75,7 +75,7 @@ class TtmlInfo(
             }
             return TtmlInfo(
                 sync, voices, text.contains("ttm:role=\"x-bg\""), lines,
-                Censor.count(P_BLOCK.findAll(text)
+                Censor.count(P_BLOCK.scan(text)
                     .joinToString(" ") { textOf(it.groupValues[1]) }),
                 starts,
             )
@@ -107,7 +107,7 @@ class LrcInfo(val sync: Sync, val voices: Set<String>) {
                 LINE.containsMatchIn(text) -> Sync.LINE
                 else -> Sync.NONE
             }
-            return LrcInfo(sync, VOICE.findAll(text).map { it.groupValues[1] }.toSet())
+            return LrcInfo(sync, VOICE.scan(text).map { it.groupValues[1] }.toSet())
         }
     }
 }
@@ -115,7 +115,7 @@ class LrcInfo(val sync: Sync, val voices: Set<String>) {
 /** Palavras censuradas com asteriscos ("n****", "****", "mother*****"). "M*A*S*H" não conta. */
 object Censor {
     val TOKEN = Regex("""[A-Za-z']*\*{2,}[A-Za-z']*""")
-    fun count(text: String) = TOKEN.findAll(text).count()
+    fun count(text: String) = TOKEN.scan(text).count()
 }
 
 /**

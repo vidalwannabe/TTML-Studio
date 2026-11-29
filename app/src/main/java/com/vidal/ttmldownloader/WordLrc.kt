@@ -123,7 +123,7 @@ object WordLrc {
 
     /** Linhas de um LRC por linha: (texto, início em segundos). */
     fun lrcLineStarts(lrc: String): List<Pair<String, Double>> =
-        LRC_LINE.findAll(lrc).map {
+        LRC_LINE.scan(lrc).map {
             it.groupValues[3].replace(ANGLE_TAG, "").trim() to
                 (it.groupValues[1].toInt() * 60 + it.groupValues[2].replace(':', '.').toDouble())
         }.filter { it.first.isNotEmpty() }.toList()

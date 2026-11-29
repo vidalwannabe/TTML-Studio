@@ -36,7 +36,7 @@ object LyricsShift {
             TtmlStandard.Layout.UNKNOWN -> error("could not tell how the times are counted")
             else -> {}
         }
-        val tags = TAG.findAll(text).toList()
+        val tags = TAG.scan(text).toList()
 
         // Elementos com begin que têm algum descendente com begin (só para a contagem "SAME")
         val container = BooleanArray(tags.size)
@@ -86,7 +86,7 @@ object LyricsShift {
                 }
             }
             if ((doBegin || doEnd) && attrs.isNotEmpty()) {
-                val newAttrs = BEGIN_END.replace(attrs) { a ->
+                val newAttrs = BEGIN_END.replaceEach(attrs) { a ->
                     val which = a.groupValues[1]; val v = a.groupValues[2]
                     if ((which == "begin" && !doBegin) || (which == "end" && !doEnd)) a.value
                     else "$which=\"${formatLike(v, TtmlStandard.secs(v) + ms / 1000.0, ms)}\""
@@ -179,10 +179,10 @@ object LyricsShift {
      */
     fun shiftLrc(text: String, ms: Long): String {
         if (ms == 0L) return text
-        val lines = LRC_LEAD.replace(text) { m ->
-            m.groupValues[1] + LRC_LINE_STAMP.replace(m.groupValues[2]) { stamp(it, '[', ']', ms) }
+        val lines = LRC_LEAD.replaceEach(text) { m ->
+            m.groupValues[1] + LRC_LINE_STAMP.replaceEach(m.groupValues[2]) { stamp(it, '[', ']', ms) }
         }
-        return LRC_WORD_STAMP.replace(lines) { stamp(it, '<', '>', ms) }
+        return LRC_WORD_STAMP.replaceEach(lines) { stamp(it, '<', '>', ms) }
     }
 
     private fun stamp(m: MatchResult, open: Char, close: Char, shiftMs: Long): String {

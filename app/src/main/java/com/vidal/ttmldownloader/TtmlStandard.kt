@@ -100,7 +100,7 @@ object TtmlStandard {
         // Para cada elemento aberto: begin e end (como estão escritos) do elemento de cima com tempo.
         val stack = ArrayDeque<Pair<Double, Double?>?>().apply { addLast(null) }
         var timed = 0; var absOnly = 0; var relOnly = 0; var both = 0
-        for (m in TAG.findAll(text)) {
+        for (m in TAG.scan(text)) {
             val (closing, _, attrs, selfClose) = m.destructured
             if (closing.isNotEmpty()) {
                 if (stack.size > 1) stack.removeLast()
@@ -142,12 +142,12 @@ object TtmlStandard {
 
     /** Todos os tempos (begin, end e dur) estão num formato que [secs] lê. */
     fun allTimesReadable(text: String): Boolean =
-        ANY_TIME.findAll(text).all { runCatching { secs(it.groupValues[1]) }.isSuccess }
+        ANY_TIME.scan(text).all { runCatching { secs(it.groupValues[1]) }.isSuccess }
 
     /** Verdadeiro se algum tempo não está em hh:mm:ss.fff ou se o arquivo tem a marca do Apple. */
     fun needsFormat(text: String): Boolean =
         APPLE.containsMatchIn(text) ||
-            ANY_TIME.findAll(text).any { !STANDARD_TIME.matches(it.groupValues[1].trim()) }
+            ANY_TIME.scan(text).any { !STANDARD_TIME.matches(it.groupValues[1].trim()) }
 
     /**
      * Reescreve os tempos em hh:mm:ss.fff e tira a marca do Apple. Com [shift], também passa os
@@ -159,7 +159,7 @@ object TtmlStandard {
         val stack = ArrayDeque<Double>().apply { addLast(0.0) } // início absoluto do elemento de cima com tempo
         val out = StringBuilder(text.length + text.length / 8)
         var last = 0
-        for (m in TAG.findAll(text)) {
+        for (m in TAG.scan(text)) {
             out.append(text, last, m.range.first)
             last = m.range.last + 1
             val (closing, name, attrs, selfClose) = m.destructured
@@ -170,10 +170,10 @@ object TtmlStandard {
             }
             val parent = if (shift) stack.last() else 0.0
             val mine = BEGIN.find(attrs)?.let { secs(it.groupValues[1]) } ?: parent
-            var newAttrs = BEGIN_END.replace(attrs) {
+            var newAttrs = BEGIN_END.replaceEach(attrs) {
                 "${it.groupValues[1]}=\"${fmt(secs(it.groupValues[2]) - parent)}\""
             }
-            newAttrs = DUR.replace(newAttrs) { "dur=\"${fmt(secs(it.groupValues[1]))}\"" }
+            newAttrs = DUR.replaceEach(newAttrs) { "dur=\"${fmt(secs(it.groupValues[1]))}\"" }
             out.append('<').append(name).append(newAttrs).append(if (selfClose.isNotEmpty()) "/>" else ">")
             if (selfClose.isEmpty()) stack.addLast(mine)
         }
@@ -193,7 +193,7 @@ object TtmlStandard {
         val stack = ArrayDeque<Double>().apply { addLast(0.0) } // início absoluto do elemento de cima
         val out = StringBuilder(standard.length + 128)
         var last = 0
-        for (m in TAG.findAll(standard)) {
+        for (m in TAG.scan(standard)) {
             out.append(standard, last, m.range.first)
             last = m.range.last + 1
             val (closing, name, attrs, selfClose) = m.destructured
@@ -204,7 +204,7 @@ object TtmlStandard {
             }
             val parent = stack.last()
             val mine = BEGIN.find(attrs)?.let { parent + secs(it.groupValues[1]) } ?: parent
-            val newAttrs = BEGIN_END.replace(attrs) { "${it.groupValues[1]}=\"${fmt(parent + secs(it.groupValues[2]))}\"" }
+            val newAttrs = BEGIN_END.replaceEach(attrs) { "${it.groupValues[1]}=\"${fmt(parent + secs(it.groupValues[2]))}\"" }
             out.append('<').append(name).append(newAttrs).append(if (selfClose.isNotEmpty()) "/>" else ">")
             if (selfClose.isEmpty()) stack.addLast(mine)
         }
