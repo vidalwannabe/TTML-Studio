@@ -39,6 +39,13 @@ object Job {
     /** Músicas puladas no download por já terem letra (para o relatório). */
     @Volatile var skippedHasLyrics = 0
     /**
+     * Músicas da rodada, as puladas por já terem letra e as que tiveram asteriscos trocados: o
+     * relatório mostra a lista de cada categoria (as outras saem do estado de cada música).
+     */
+    @Volatile var roundTracks: List<Track> = emptyList()
+    @Volatile var skippedTracks: List<Track> = emptyList()
+    val uncensoredTracks: MutableSet<Track> = java.util.Collections.synchronizedSet(LinkedHashSet())
+    /**
      * Pastas escolhidas ou letras mudaram em outra tela (Settings ou a prévia): a tela principal
      * precisa reler as pastas quando voltar.
      */
@@ -161,7 +168,7 @@ class Downloader(private val ctx: Context) {
         t.ttmlId = writeSafely(t, t.base + ".ttml", r.text.toByteArray(Charsets.UTF_8), id)
         t.ttmlFacts = TrackInfoReader.ttmlFacts(r.text)
         changed += t
-        c.fixed++; c.uncensored += r.replaced
+        c.fixed++; c.uncensored += r.replaced; Job.uncensoredTracks += t
         update(t, State.TTML, "Fixed ${r.replaced} of ${r.censored} censored words with LRCLIB")
     }
 
@@ -329,7 +336,7 @@ class Downloader(private val ctx: Context) {
         // Regra 5: o .lrc por palavra fica, a menos que o TTML traga mais vozes.
         if (Decision.keepWordLrc(info, oldInfo)) {
             c.keptLrc++
-            update(t, State.HAS_LRC, "Kept the word-synced LRC (the TTML has no extra voices)")
+            update(t, State.HAS_LRC, "Kept the existing LRC (the TTML has no extra voices)")
             return
         }
 
@@ -338,7 +345,7 @@ class Downloader(private val ctx: Context) {
         var note = via
         if (info.censored > 0 && lib != null) {
             val r = Uncensor.apply(ttml, lib.plain ?: lib.text)
-            if (r.replaced > 0) { ttml = r.text; c.uncensored += r.replaced; note += ", ${r.replaced} of ${r.censored} censored words fixed" }
+            if (r.replaced > 0) { ttml = r.text; c.uncensored += r.replaced; Job.uncensoredTracks += t; note += ", ${r.replaced} of ${r.censored} censored words fixed" }
         }
 
         // Regras 1 a 4 (Decision.kt)
@@ -379,7 +386,7 @@ class Downloader(private val ctx: Context) {
         changed += t
         if (force) t.ttmlId = deleteOld(t, t.ttmlId) // a letra nova substitui o .ttml antigo
         c.lrcSynced++
-        update(t, State.LRC, "Downloaded from LRCLIB, $how")
+        update(t, State.LRC, "Downloaded from LRCLIB" + if (how.isEmpty()) "" else ", $how")
     }
 
     /**
@@ -399,8 +406,7 @@ class Downloader(private val ctx: Context) {
             is Lrclib.Outcome.Found -> {
                 val l = r.lyrics
                 if (l.synced) {
-                    val (lrc, word) = Decision.bestLrc(l, WordLrc.lrcLineStarts(l.text), t.title)
-                    writeLrc(t, lrc, if (word) "word-synced" else "line-synced")
+                    writeLrc(t, Decision.bestLrc(l, WordLrc.lrcLineStarts(l.text), t.title).first, "")
                 } else {
                     val plain = AppMark.markLrc(l.text.trimEnd() + "\n")
                     t.lrcId = writeSafely(t, t.base + ".lrc", plain.toByteArray(Charsets.UTF_8), t.lrcId)
@@ -408,7 +414,7 @@ class Downloader(private val ctx: Context) {
                     changed += t
                     if (force) t.ttmlId = deleteOld(t, t.ttmlId)
                     c.lrcPlain++
-                    update(t, State.LRC, "Downloaded from LRCLIB, plain text, no timing")
+                    update(t, State.LRC, "Downloaded from LRCLIB")
                 }
             }
             Lrclib.Outcome.Instrumental -> { c.none++; update(t, State.INSTRUMENTAL, "$reason; instrumental on LRCLIB") }

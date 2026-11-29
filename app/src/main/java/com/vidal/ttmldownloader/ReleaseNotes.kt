@@ -1,0 +1,20 @@
+package com.vidal.ttmldownloader
+
+/**
+ * Notas de cada versão, guardadas no app (aparecem sem internet). A tela inicial mostra as da
+ * versão nova na primeira abertura depois de atualizar.
+ */
+object ReleaseNotes {
+    private val NOTES = mapOf(
+        "2.28" to listOf(
+            "Lyrics tags in sync colors: green for word synced, blue for line synced, orange for plain lyrics.",
+            "Tap a number in the download summary to see those songs.",
+            "Songs by artist, pure black background and a longer timing range in the new Tweaks section.",
+            "Contact for lrc.red in its own popup.",
+            "Automatic updates from GitHub (off by default).",
+            "The song search keeps going when you leave the screen, and album covers load once.",
+        ),
+    )
+
+    fun of(version: String): List<String>? = NOTES[version]
+}

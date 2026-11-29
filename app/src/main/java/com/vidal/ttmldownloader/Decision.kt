@@ -13,7 +13,10 @@ package com.vidal.ttmldownloader
 object Decision {
 
     sealed class Choice {
-        /** Gravar o TTML. [how] completa a mensagem da música (por exemplo ", line-synced"), ou fica vazio. */
+        /**
+         * Gravar o TTML. [how] completa a mensagem da música (por exemplo, quantos asteriscos foram
+         * trocados), ou fica vazio. A sincronia não entra: a etiqueta da lista já mostra.
+         */
         class Ttml(val how: String) : Choice()
         /** Gravar este .lrc do LRCLIB. */
         class Lrc(val text: String, val how: String) : Choice()
@@ -37,19 +40,19 @@ object Decision {
         when (info.sync) {
             Sync.WORD -> Choice.Ttml(note)
             Sync.NONE -> when {
-                old != null && old.sync != Sync.NONE -> Choice.Keep("The TTML has no timing; kept the synced LRC")
+                old != null && old.sync != Sync.NONE -> Choice.Keep("Kept the existing LRC (the TTML has no timing)")
                 lib != null && lib.synced && canWriteLrc -> {
                     val (lrc, word) = bestLrc(lib, WordLrc.lrcLineStarts(lib.text), title)
-                    Choice.Lrc(lrc, if (word) "word-synced, the TTML had no timing" else "line-synced, the TTML had no timing")
+                    Choice.Lrc(lrc, "the lrc.red TTML had no timing")
                 }
-                else -> Choice.Ttml(", no timing anywhere$note")
+                else -> Choice.Ttml(note)
             }
             Sync.LINE -> {
                 val words = lib?.takeIf { it.hasWordSync && canWriteLrc }?.lyricsfile?.let { WordLrc.parse(it) }
                 if (words != null && WordLrc.agrees(words, info.lineStarts)) {
-                    Choice.Lrc(WordLrc.toLrc(words, title, null), "word-synced, better than the line-synced TTML")
+                    Choice.Lrc(WordLrc.toLrc(words, title, null), "more precise timing than the lrc.red TTML")
                 } else {
-                    Choice.Ttml(", line-synced$note")
+                    Choice.Ttml(note)
                 }
             }
         }

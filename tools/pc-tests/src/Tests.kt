@@ -379,11 +379,11 @@ private fun testDecision() {
     }
     test("regra 2: TTML sem tempo perde para o LRCLIB sincronizado") {
         val c = Decision.choose(none, null, true, libLine, "T", "")
-        eq(name(c), "Lrc"); eq((c as Decision.Choice.Lrc).how, "line-synced, the TTML had no timing")
+        eq(name(c), "Lrc"); eq((c as Decision.Choice.Lrc).how, "the lrc.red TTML had no timing")
     }
     test("regra 2: sem tempo em nenhum lugar, grava o TTML pelo texto") {
         val c = Decision.choose(none, null, true, null, "T", "")
-        eq(name(c), "Ttml"); eq((c as Decision.Choice.Ttml).how, ", no timing anywhere")
+        eq(name(c), "Ttml"); eq((c as Decision.Choice.Ttml).how, "")
         eq(name(Decision.choose(none, null, false, libLine, "T", "")), "Ttml", "não pode trocar o .lrc que já existe")
     }
     test("regra 3: TTML por linha perde para o LRCLIB por palavra com tempos certos") {
@@ -398,7 +398,7 @@ private fun testDecision() {
     }
     test("regra 4: os dois por linha, grava o TTML") {
         val c = Decision.choose(line, null, true, libLine, "T", ", 1 of 1 censored words fixed")
-        eq((c as Decision.Choice.Ttml).how, ", line-synced, 1 of 1 censored words fixed")
+        eq((c as Decision.Choice.Ttml).how, ", 1 of 1 censored words fixed")
     }
     test("o LRCLIB só é consultado quando ajuda") {
         eq(Decision.needsLrclib(word), true, "TTML por palavra com asteriscos")

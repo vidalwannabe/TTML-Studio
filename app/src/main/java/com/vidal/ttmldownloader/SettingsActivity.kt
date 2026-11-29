@@ -47,6 +47,13 @@ class SettingsActivity : Activity() {
     private var apple = false
     private var force = false
     private var folders: List<MusicFolder> = emptyList()
+    private var autoUpdate = false
+    /** Alcance do slider de ajuste de tempo da prévia, em segundos (de 5 s a 4 min, de 5 em 5). */
+    private var shiftRange = 5
+    private var black = false
+    private var byArtist = false
+    /** Preto puro das cores desta tela (salvar com outro valor recria a tela). */
+    private var blackShown = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,6 +66,11 @@ class SettingsActivity : Activity() {
         apple = prefs.getBoolean("apple", false)
         force = prefs.getBoolean("force", false)
         folders = MusicFolder.load(prefs)
+        autoUpdate = prefs.getBoolean("autoUpdate", false)
+        shiftRange = prefs.getInt("shiftRange", 5)
+        black = prefs.getBoolean("black", false)
+        byArtist = prefs.getBoolean("byArtist", false)
+        blackShown = black
 
         // Espaço embaixo para o botão de salvar não cobrir o fim da tela
         val content = ui.vertical().apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(100)) }
@@ -77,27 +89,37 @@ class SettingsActivity : Activity() {
             "The app doesn't favor a source: the best sync wins (word synced > line synced > plain lyrics). On a tie, lrc.red is used.",
             13f, p.onSurfaceVariant,
         ).apply { setPadding(ui.dp(6), 0, ui.dp(6), ui.dp(10)) })
-        val contact = ui.vertical().apply {
-            // Alinhado com o texto das linhas de toggle (16 dp de espaço interno)
-            setPadding(ui.dp(16), ui.dp(2), ui.dp(16), ui.dp(4))
-            addView(ui.text(
-                "lrc.red asks apps to identify who downloads lyrics. Your email and link are only sent with each request to lrc.red.",
-                14f, p.onSurfaceVariant,
-            ).apply { setPadding(0, 0, 0, ui.dp(14)) })
-            addView(ui.labeledField(R.drawable.ic_mail, "Email", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, email, "your_email@proton.me") {
-                email = it; updateFab()
-            })
-            addView(ui.labeledField(R.drawable.ic_link, "Your link (website, GitHub…)", InputType.TYPE_TEXT_VARIATION_URI, link, "github.com/your_user") {
-                link = it; updateFab()
-            })
+        // Contato do lrc.red: uma linha que abre um popup com o e-mail e o link (só com o lrc.red ligado).
+        // A linha diz só se o contato está preenchido, sem mostrar o e-mail.
+        val contactRow = ui.horizontal().apply {
+            isClickable = true
+            background = ui.touchable(0x00000000, Ui.ROW_RADIUS)
+            setPadding(ui.dp(16), ui.dp(12), ui.dp(12), ui.dp(12))
         }
-        // Os campos de contato só aparecem com o lrc.red ligado
+        val contactState = ui.text("", 13.5f, p.onSurfaceVariant)
+        fun updateContact() {
+            val set = email.contains('@') && link.isNotBlank()
+            contactState.text = if (set) "Set" else "Not set"
+            contactState.setTextColor(if (set) p.onSurfaceVariant else p.warning)
+            contactRow.contentDescription = "Contact for lrc.red, " + if (set) "set" else "not set"
+        }
+        contactRow.apply {
+            addView(ui.icon(R.drawable.ic_mail, p.onSurfaceVariant, 22))
+            addView(ui.hgap(14))
+            addView(ui.vertical().apply {
+                addView(ui.text("Contact", 15.5f, p.onSurface, ui.medium))
+                addView(contactState)
+            }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(ui.icon(R.drawable.ic_chevron_right, p.onSurfaceVariant, 20))
+            setOnClickListener { editContact { updateContact(); updateFab() } }
+        }
+        updateContact()
         fun updateSources() {
-            contact.visibility = if (lrcred) View.VISIBLE else View.GONE
+            contactRow.visibility = if (lrcred) View.VISIBLE else View.GONE
         }
         content.addView(ui.toggleCard().apply {
             ui.addRow(this, ui.switchRow("lrc.red", lrcred) { lrcred = it; updateSources(); updateFab() })
-            ui.addRow(this, contact)
+            ui.addRow(this, contactRow)
             ui.addRow(this, ui.switchRow("LRCLIB", lrclib) { lrclib = it; updateFab() })
         })
         updateSources()
@@ -118,6 +140,35 @@ class SettingsActivity : Activity() {
             ) { apple = it; updateFab() })
         })
 
+        // Ajustes finos
+        content.addView(ui.sectionHeader("Tweaks"))
+        content.addView(ui.toggleCard().apply {
+            // Alcance do slider de ajuste de tempo da prévia: − e + de 5 em 5 segundos
+            val value = ui.text("", 15f, p.onSurface, ui.medium).apply {
+                fontFeatureSettings = "tnum"; gravity = android.view.Gravity.CENTER
+                minWidth = ui.dp(84)
+            }
+            fun showRange() { value.text = rangeLabel(shiftRange) }
+            showRange()
+            ui.addRow(this, ui.horizontal().apply {
+                setPadding(ui.dp(16), ui.dp(10), ui.dp(8), ui.dp(10))
+                addView(ui.vertical().apply {
+                    addView(ui.text("Timing range", 15.5f, p.onSurface, ui.medium))
+                    addView(ui.text("How far the timing slider in the lyrics preview goes.", 13.5f, p.onSurfaceVariant))
+                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.hgap(8))
+                addView(ui.iconButton(R.drawable.ic_remove, p.onSurfaceVariant, "Smaller range", p.surfaceVariant, 40).apply {
+                    setOnClickListener { shiftRange = maxOf(5, shiftRange - 5); showRange(); updateFab() }
+                })
+                addView(value)
+                addView(ui.iconButton(R.drawable.ic_add, p.onSurfaceVariant, "Larger range", p.surfaceVariant, 40).apply {
+                    setOnClickListener { shiftRange = minOf(240, shiftRange + 5); showRange(); updateFab() }
+                })
+            })
+            ui.addRow(this, ui.switchRow("Pure black", "Black background in dark mode, for AMOLED screens.", black) { black = it; updateFab() })
+            ui.addRow(this, ui.switchRow("Songs by artist", "Group the list by artist, then album, then song.", byArtist) { byArtist = it; updateFab() })
+        })
+
         // O que fazer com as letras que já existem
         content.addView(ui.sectionHeader("Downloads"))
         content.addView(ui.toggleCard().apply {
@@ -126,6 +177,16 @@ class SettingsActivity : Activity() {
                 "Replace existing lyrics instead of skipping them.",
                 force,
             ) { force = it; updateFab() })
+        })
+
+        // Atualização automática pelos releases do GitHub
+        content.addView(ui.sectionHeader("Updates"))
+        content.addView(ui.toggleCard().apply {
+            ui.addRow(this, ui.switchRow(
+                "Automatic updates",
+                "When the app opens, check GitHub for a new version and offer to install it.",
+                autoUpdate,
+            ) { autoUpdate = it; updateFab() })
         })
 
         content.addView(ui.sectionHeader("About"))
@@ -191,7 +252,11 @@ class SettingsActivity : Activity() {
             lrcred != prefs.getBoolean("lrcred", true) ||
             lrclib != prefs.getBoolean("lrclib", true) ||
             apple != prefs.getBoolean("apple", false) ||
-            force != prefs.getBoolean("force", false)
+            force != prefs.getBoolean("force", false) ||
+            autoUpdate != prefs.getBoolean("autoUpdate", false) ||
+            shiftRange != prefs.getInt("shiftRange", 5) ||
+            black != prefs.getBoolean("black", false) ||
+            byArtist != prefs.getBoolean("byArtist", false)
 
     /** Com mudanças pendentes, o botão de salvar fica na cor principal (mais forte). */
     private fun updateFab() {
@@ -218,15 +283,53 @@ class SettingsActivity : Activity() {
             .putBoolean("lrclib", lrclib)
             .putBoolean("apple", apple)
             .putBoolean("force", force)
+            .putBoolean("autoUpdate", autoUpdate)
+            .putInt("shiftRange", shiftRange)
+            .putBoolean("black", black)
+            .putBoolean("byArtist", byArtist)
             .apply()
+        if (black != blackShown) { recreate(); Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show(); return }
         updateFab()
         Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
+    }
+
+    /** "±5 s", "±1 min", "±1 min 30 s". */
+    private fun rangeLabel(sec: Int): String {
+        val m = sec / 60; val s = sec % 60
+        return "±" + when {
+            m == 0 -> "$s s"
+            s == 0 -> "$m min"
+            else -> "$m min $s s"
+        }
+    }
+
+    /**
+     * Popup com o e-mail e o link do contato do lrc.red. Confirmar põe os valores no rascunho (só
+     * são gravados ao salvar); cancelar não muda nada.
+     */
+    private fun editContact(done: () -> Unit) {
+        var e = email; var l = link
+        val box = ui.vertical().apply {
+            setPadding(ui.dp(24), ui.dp(8), ui.dp(24), 0)
+            addView(ui.text(
+                "lrc.red asks apps to identify who downloads lyrics. Your email and link are only sent with each request to lrc.red.",
+                14f, p.onSurfaceVariant,
+            ).apply { setPadding(0, 0, 0, ui.dp(14)) })
+            addView(ui.labeledField(R.drawable.ic_mail, "Email", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, email, "your_email@proton.me") { e = it })
+            addView(ui.labeledField(R.drawable.ic_link, "Your link (website, GitHub…)", InputType.TYPE_TEXT_VARIATION_URI, link, "github.com/your_user") { l = it })
+        }
+        ui.dialog()
+            .setTitle("Contact for lrc.red")
+            .setView(box)
+            .setPositiveButton("OK") { _, _ -> email = e; link = l; done() }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     /** Sair (barra de cima ou Voltar do Android): com mudanças não salvas, pergunta antes. */
     private fun leave() {
         if (!dirty()) { finish(); return }
-        android.app.AlertDialog.Builder(this)
+        ui.dialog()
             .setTitle("Discard changes?")
             .setMessage("Your changes to the settings aren't saved yet.")
             .setPositiveButton("Discard") { _, _ -> finish() }

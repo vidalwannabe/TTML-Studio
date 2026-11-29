@@ -11,37 +11,90 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import android.util.LruCache
 import android.widget.ImageView
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 /**
- * Carrega as capas dos álbuns para a lista, pequenas e em segundo plano, guardando as já carregadas
- * na memória. Usa a imagem da pasta (cover.jpg e parecidas) e, se não houver, a capa embutida na
- * primeira música do álbum.
+ * Carrega as capas dos álbuns para a lista, pequenas e em segundo plano. Usa a imagem da pasta
+ * (cover.jpg e parecidas) e, se não houver, a capa embutida na primeira música do álbum.
+ *
+ * Por que as capas recarregavam ao rolar: o cache na memória era de cada tela e guardava a imagem
+ * do tamanho que vinha (miniaturas do Android e capas decodificadas só reduzidas por potência de 2,
+ * muitas vezes 4 a 10 vezes maiores que os 52 dp da lista). Poucos álbuns enchiam os 12 MB, as
+ * capas mais antigas saíam e eram lidas de novo ao voltar a rolar; e reabrir o app recomeçava tudo.
+ *
+ * Agora cada capa é reduzida para o tamanho exato da lista (corte quadrado no centro), fica num
+ * cache na memória de todo o app e também no disco (`cacheDir/covers/<hash>.jpg`), e não é lida
+ * de novo nem depois de reabrir o app.
  */
 class CoverLoader(private val ctx: Context, private val sizePx: Int) {
 
-    private val cache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    companion object {
+        /** Cache na memória de todo o app (sobrevive à tela recriada). */
+        private val cache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+            override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+        }
+        /** Álbuns sem capa nenhuma (para não tentar de novo a cada rolagem). */
+        private val missing = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        private val pool = Executors.newFixedThreadPool(2)
     }
-    /** Álbuns sem capa nenhuma (para não tentar de novo a cada rolagem). */
-    private val missing = mutableSetOf<String>()
-    private val pool = Executors.newFixedThreadPool(2)
+
     private val main = Handler(Looper.getMainLooper())
+    private val dir = File(ctx.cacheDir, "covers")
+
+    /** Capa já carregada (na memória) para [key], ou null. */
+    fun cached(key: String, coverId: String?): Bitmap? = cache.get(cacheKey(key, coverId))
 
     /** Mostra a capa em [view] (o [key] fica na tag, para não trocar a capa de uma linha reaproveitada). */
     fun load(key: String, tree: Uri, coverId: String?, firstTrackId: String, view: ImageView, placeholder: () -> Unit, show: (Bitmap) -> Unit) {
-        view.tag = key
-        cache.get(key)?.let { show(it); return }
+        val k = cacheKey(key, coverId)
+        // Mesma capa já na linha: nada a fazer (evita o placeholder piscando a cada atualização)
+        if (view.tag == k && view.getTag(R.id.cover_shown) == true) return
+        view.tag = k
+        view.setTag(R.id.cover_shown, false)
+        cache.get(k)?.let { show(it); view.setTag(R.id.cover_shown, true); return }
         placeholder()
-        if (key in missing) return
+        if (k in missing) return
         pool.execute {
-            val bmp = try { fromFile(tree, coverId) ?: embedded(tree, firstTrackId) } catch (_: Exception) { null }
+            val bmp = try { fromDisk(k) ?: (fromFile(tree, coverId) ?: embedded(tree, firstTrackId))?.let { square(it) }?.also { toDisk(k, it) } } catch (_: Exception) { null }
             main.post {
-                if (bmp == null) { missing += key; return@post }
-                cache.put(key, bmp)
-                if (view.tag == key) show(bmp)
+                if (bmp == null) { missing += k; return@post }
+                cache.put(k, bmp)
+                if (view.tag == k) { show(bmp); view.setTag(R.id.cover_shown, true) }
             }
         }
+    }
+
+    private fun cacheKey(key: String, coverId: String?) = "$key|${coverId ?: ""}|$sizePx"
+
+    private fun file(k: String): File {
+        val md = MessageDigest.getInstance("MD5").digest(k.toByteArray())
+        return File(dir, md.joinToString("") { "%02x".format(it) } + ".jpg")
+    }
+
+    private fun fromDisk(k: String): Bitmap? {
+        val f = file(k)
+        return if (f.isFile) BitmapFactory.decodeFile(f.path) else null
+    }
+
+    private fun toDisk(k: String, bmp: Bitmap) {
+        try {
+            dir.mkdirs()
+            val f = file(k)
+            val tmp = File(f.path + ".part")
+            tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            tmp.renameTo(f)
+        } catch (_: Exception) { }
+    }
+
+    /** Corte quadrado no centro, no tamanho exato da lista. */
+    private fun square(src: Bitmap): Bitmap {
+        val side = minOf(src.width, src.height)
+        if (side <= 0) return src
+        val x = (src.width - side) / 2; val y = (src.height - side) / 2
+        val cropped = if (src.width == side && src.height == side) src else Bitmap.createBitmap(src, x, y, side, side)
+        return if (side == sizePx) cropped else Bitmap.createScaledBitmap(cropped, sizePx, sizePx, true)
     }
 
     private fun fromFile(tree: Uri, id: String?): Bitmap? {

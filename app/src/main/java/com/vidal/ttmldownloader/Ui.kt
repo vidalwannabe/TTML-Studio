@@ -32,9 +32,15 @@ class Palette(ctx: Context) {
     private fun pick(light: Int, dark: Int) = if (this.dark) dark else light
     private val sys = { id: Int -> ctx.getColor(id) }
 
+    /** Tweak "Pure black": no modo escuro, fundo preto puro (telas AMOLED). */
+    private val black = dark && ctx.getSharedPreferences("app", Context.MODE_PRIVATE).getBoolean("black", false)
+
     // Fundo do tema claro um tom mais escuro que os cartões (brancos), para os blocos se destacarem
-    val bg = if (dynamic) sys(pick(android.R.color.system_neutral2_100, android.R.color.system_neutral1_900)) else pick(0xFFE6E4EF.toInt(), 0xFF121218.toInt())
-    val surface = if (dynamic) pick(0xFFFFFFFF.toInt(), sys(android.R.color.system_neutral1_800)) else pick(0xFFFFFFFF.toInt(), 0xFF1D1C25.toInt())
+    val bg = if (black) 0xFF000000.toInt()
+        else if (dynamic) sys(pick(android.R.color.system_neutral2_100, android.R.color.system_neutral1_900)) else pick(0xFFE6E4EF.toInt(), 0xFF121218.toInt())
+    // Com o preto puro, os cartões ficam um pouco mais claros que o fundo para continuarem visíveis
+    val surface = if (black) (if (dynamic) sys(android.R.color.system_neutral1_900) else 0xFF17161D.toInt())
+        else if (dynamic) pick(0xFFFFFFFF.toInt(), sys(android.R.color.system_neutral1_800)) else pick(0xFFFFFFFF.toInt(), 0xFF1D1C25.toInt())
     val surfaceVariant = if (dynamic) sys(pick(android.R.color.system_neutral2_50, android.R.color.system_neutral2_700)) else pick(0xFFEEECF6.toInt(), 0xFF2B2A35.toInt())
     val onSurface = if (dynamic) sys(pick(android.R.color.system_neutral1_900, android.R.color.system_neutral1_50)) else pick(0xFF1B1A22.toInt(), 0xFFE6E4EF.toInt())
     val onSurfaceVariant = if (dynamic) sys(pick(android.R.color.system_neutral2_600, android.R.color.system_neutral2_200)) else pick(0xFF5F5D6C.toInt(), 0xFFAAA8B8.toInt())
@@ -120,6 +126,43 @@ class Ui(val ctx: Context, val p: Palette) {
     fun space(dpH: Int): View = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(1, dp(dpH)) }
 
     fun hgap(dpW: Int): View = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(dp(dpW), 1) }
+
+    // ---------------------------------------------------------------- popups
+
+    /**
+     * Popup no estilo do app: cantos arredondados (28 dp, como os cartões), fundo surface e textos
+     * e botões na paleta do app, nos temas claro e escuro. Use no lugar de AlertDialog.Builder:
+     * o [android.app.AlertDialog.Builder.show] dele já aplica o estilo.
+     */
+    fun dialog(): android.app.AlertDialog.Builder = AppDialog(this)
+
+    private class AppDialog(private val ui: Ui) : android.app.AlertDialog.Builder(
+        ui.ctx,
+        if (ui.p.dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert,
+    ) {
+        override fun show(): android.app.AlertDialog {
+            val d = create()
+            ui.styleDialog(d)
+            d.show()
+            ui.styleDialogContent(d)
+            return d
+        }
+    }
+
+    /** Fundo arredondado na cor dos cartões (antes de mostrar). */
+    fun styleDialog(d: android.app.Dialog) {
+        d.window?.setBackgroundDrawable(android.graphics.drawable.InsetDrawable(rounded(p.surface, 28), dp(16), dp(24), dp(16), dp(24)))
+    }
+
+    /** Cores do título, da mensagem e dos botões (depois de mostrar, quando eles existem). */
+    fun styleDialogContent(d: android.app.AlertDialog) {
+        val titleId = ctx.resources.getIdentifier("alertTitle", "id", "android")
+        if (titleId != 0) d.findViewById<TextView>(titleId)?.apply { setTextColor(p.onSurface); typeface = medium }
+        d.findViewById<TextView>(android.R.id.message)?.setTextColor(p.onSurfaceVariant)
+        for (which in intArrayOf(android.content.DialogInterface.BUTTON_POSITIVE, android.content.DialogInterface.BUTTON_NEGATIVE, android.content.DialogInterface.BUTTON_NEUTRAL)) {
+            d.getButton(which)?.apply { setTextColor(p.primary); isAllCaps = false; typeface = medium }
+        }
+    }
 
     // ---------------------------------------------------------------- barras do sistema
 

@@ -130,9 +130,10 @@ enum class Sort(val key: String, val label: String, val natural: Boolean) {
 }
 
 /**
- * Lista agrupada por álbum: cada álbum é um cabeçalho com capa, nome, artista e quantas músicas
- * têm letra; tocar abre ou fecha as músicas dele. Com uma busca digitada, os álbuns com resultado
- * abrem sozinhos. Tocar numa música com letra abre a prévia.
+ * Lista agrupada por álbum (ou, com [byArtist], por artista → álbum → música): cada grupo é um
+ * cabeçalho com capa, nome e quantas músicas têm letra; tocar abre ou fecha o que está dentro, com
+ * uma animação curta. Cada nível aninhado tem um pequeno recuo à esquerda. Com uma busca digitada,
+ * os grupos com resultado abrem sozinhos. Tocar numa música com letra abre a prévia.
  */
 class TrackAdapter(
     private val ui: Ui,
@@ -142,8 +143,9 @@ class TrackAdapter(
 ) : BaseAdapter() {
 
     private sealed class Row {
-        class Album(val key: String, val tracks: List<Track>, val shown: Int) : Row()
-        class Song(val track: Track) : Row()
+        /** Artista ou álbum. [parent]: chave do grupo de cima (null no primeiro nível). */
+        class Group(val key: String, val tracks: List<Track>, val depth: Int, val artist: Boolean, val parent: String?) : Row()
+        class Song(val track: Track, val depth: Int, val parent: String) : Row()
     }
 
     /** Filtro escolhido (só um por vez). */
@@ -159,14 +161,20 @@ class TrackAdapter(
     /** Crescente: A→Z, mais antigo primeiro, menos músicas (ou menos letras faltando) primeiro. */
     var ascending = true
         set(v) { field = v; refresh() }
+    /** Lista por artista (Tweaks): artista → álbuns → músicas. */
+    var byArtist = false
+        set(v) { field = v; refresh() }
 
     private val expanded = mutableSetOf<String>()
     private var rows: List<Row> = emptyList()
+    /** Grupo que acabou de abrir e quando: as linhas de dentro dele entram com animação. */
+    private var openedKey: String? = null
+    private var openedAt = 0L
 
     // ---------------------------------------------------------------- seleção
     /** Músicas selecionadas (chave = pasta mãe + id da música). Vazio = nada selecionado. */
     val selected = linkedSetOf<String>()
-    /** Chamado quando um álbum é aberto (a tela passa as músicas dele para a frente da leitura). */
+    /** Chamado quando um álbum (ou artista) é aberto (a tela passa as músicas para a frente da leitura). */
     var onAlbumOpened: (List<Track>) -> Unit = {}
     /** Chamado quando a seleção muda (a tela atualiza a barra e os botões). */
     var onSelectionChanged: () -> Unit = {}
@@ -188,8 +196,8 @@ class TrackAdapter(
         refresh(); onSelectionChanged()
     }
 
-    /** Marca ou desmarca o álbum inteiro (só as músicas visíveis com o filtro e a busca). */
-    private fun toggleAlbum(tracks: List<Track>) {
+    /** Marca ou desmarca o grupo inteiro (só as músicas visíveis com o filtro e a busca). */
+    private fun toggleGroup(tracks: List<Track>) {
         if (!canSelect()) return
         val shown = tracks.filter { matches(it) }
         if (shown.all { keyOf(it) in selected }) shown.forEach { selected.remove(keyOf(it)) }
@@ -204,9 +212,14 @@ class TrackAdapter(
     /** Músicas que passam pelo filtro [f] (e pela busca), para o número do chip. */
     fun count(f: Filter) = all.count { matchesQuery(it) && f.test(it) }
 
-    /** Álbuns na ordem escolhida. Empates ficam em ordem de nome do álbum (sempre de A a Z). */
-    private fun sorted(groups: Map<String, List<Track>>): List<Map.Entry<String, List<Track>>> {
-        val byName = compareBy<Map.Entry<String, List<Track>>> { Track.norm(it.value.first().albumName) }
+    private fun artistOf(t: Track) = t.artistName.ifEmpty { "Unknown artist" }
+
+    /**
+     * Grupos na ordem escolhida. [name] dá o nome usado no desempate (sempre de A a Z) e na ordem
+     * por nome.
+     */
+    private fun sorted(groups: Map<String, List<Track>>, name: (List<Track>) -> String): List<Map.Entry<String, List<Track>>> {
+        val byName = compareBy<Map.Entry<String, List<Track>>> { Track.norm(name(it.value)) }
         val primary: Comparator<Map.Entry<String, List<Track>>> = when (sort) {
             Sort.ALBUM -> byName
             Sort.ARTIST -> compareBy { Track.norm(it.value.first().artistName) }
@@ -219,12 +232,22 @@ class TrackAdapter(
 
     fun refresh() {
         val out = mutableListOf<Row>()
-        for ((key, group) in sorted(all.groupBy { it.albumKey })) {
-            val shown = group.filter { matches(it) }
-            if (shown.isEmpty()) continue
-            out += Row.Album(key, group, shown.size)
-            if (key in expanded || query.isNotEmpty()) shown.forEach { out += Row.Song(it) }
+        val open = query.isNotEmpty()
+        fun albums(tracks: List<Track>, depth: Int, parent: String?) {
+            for ((key, group) in sorted(tracks.groupBy { it.albumKey }) { it.first().albumName }) {
+                val shown = group.filter { matches(it) }
+                if (shown.isEmpty()) continue
+                out += Row.Group(key, group, depth, false, parent)
+                if (key in expanded || open) shown.forEach { out += Row.Song(it, depth + 1, key) }
+            }
         }
+        if (byArtist) {
+            for ((key, group) in sorted(all.groupBy { "artist:" + Track.norm(artistOf(it)) }) { artistOf(it.first()) }) {
+                if (group.none { matches(it) }) continue
+                out += Row.Group(key, group, 0, true, null)
+                if (key in expanded || open) albums(group, 1, key)
+            }
+        } else albums(all, 0, null)
         rows = out
         notifyDataSetChanged()
     }
@@ -233,22 +256,39 @@ class TrackAdapter(
     override fun getItem(position: Int): Any = rows[position]
     override fun getItemId(position: Int) = position.toLong()
     override fun getViewTypeCount() = 2
-    override fun getItemViewType(position: Int) = if (rows[position] is Row.Album) 0 else 1
+    override fun getItemViewType(position: Int) = if (rows[position] is Row.Group) 0 else 1
 
-    override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View = when (val r = rows[position]) {
-        is Row.Album -> albumView(r, convertView)
-        is Row.Song -> songView(r.track, convertView)
+    override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+        val r = rows[position]
+        val v = when (r) {
+            is Row.Group -> groupView(r, convertView)
+            is Row.Song -> songView(r.track, r.depth, convertView)
+        }
+        // Linhas do grupo que acabou de abrir: entram com fade e um deslize leve
+        val parentKey = when (r) { is Row.Group -> r.parent; is Row.Song -> r.parent }
+        if (parentKey != null && parentKey == openedKey && android.os.SystemClock.uptimeMillis() - openedAt < 350) {
+            v.alpha = 0f; v.translationY = -ui.dp(10).toFloat()
+            v.animate().alpha(1f).translationY(0f).setDuration(200).start()
+        } else if (v.alpha != 1f || v.translationY != 0f) {
+            v.animate().cancel(); v.alpha = 1f; v.translationY = 0f
+        }
+        return v
     }
 
-    // ---------------------------------------------------------------- cabeçalho do álbum
+    // ---------------------------------------------------------------- cabeçalho do grupo (artista ou álbum)
 
-    private class AlbumHolder(val cover: ImageView, val title: TextView, val sub: TextView, val pill: LinearLayout, val chevron: ImageView)
+    private class GroupHolder(val row: LinearLayout, val cover: ImageView, val title: TextView, val sub: TextView, val pill: LinearLayout, val chevron: ImageView) {
+        var lastKey: String? = null
+    }
 
-    private fun albumView(r: Row.Album, convertView: View?): View {
+    private fun groupView(r: Row.Group, convertView: View?): View {
         val p = ui.p
-        val row = convertView ?: ui.horizontal().apply {
-            background = ui.touchable(p.surface, 20)
-            setPadding(ui.dp(10), ui.dp(10), ui.dp(12), ui.dp(10))
+        // Moldura com recuo à esquerda conforme o nível (artista → álbum)
+        val outer = convertView ?: android.widget.FrameLayout(ui.ctx).apply {
+            val row = ui.horizontal().apply {
+                background = ui.touchable(p.surface, 20)
+                setPadding(ui.dp(10), ui.dp(10), ui.dp(12), ui.dp(10))
+            }
             val cover = ImageView(context).apply {
                 layoutParams = LinearLayout.LayoutParams(ui.dp(52), ui.dp(52))
                 scaleType = ImageView.ScaleType.CENTER_CROP
@@ -261,27 +301,41 @@ class TrackAdapter(
             val title = ui.text("", 15.5f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
             val sub = ui.text("", 13f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
             val pill = ui.horizontal()
-            val chevron = ui.iconButton(R.drawable.ic_chevron_right, p.onSurfaceVariant, "Open or close album", 0x00000000, 40)
-            addView(cover); addView(ui.hgap(14))
-            addView(ui.vertical().apply { addView(title); addView(sub) }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(pill); addView(ui.hgap(6)); addView(chevron)
-            tag = AlbumHolder(cover, title, sub, pill, chevron)
+            val chevron = ui.iconButton(R.drawable.ic_chevron_right, p.onSurfaceVariant, "Open or close", 0x00000000, 40)
+            row.addView(cover); row.addView(ui.hgap(14))
+            row.addView(ui.vertical().apply { addView(title); addView(sub) }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(pill); row.addView(ui.hgap(6)); row.addView(chevron)
+            addView(row, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            tag = GroupHolder(row, cover, title, sub, pill, chevron)
         }
-        val h = row.tag as AlbumHolder
+        outer.setPadding(ui.dp(INDENT * r.depth), 0, 0, 0)
+        val h = outer.tag as GroupHolder
+        val row = h.row
         val first = r.tracks.first()
         val withLyrics = r.tracks.count { it.hasLyrics }
         val open = r.key in expanded || query.isNotEmpty()
-        h.title.text = first.albumName
-        val counts = "${withLyrics} of ${r.tracks.size} with lyrics"
-        h.sub.text = if (first.artistName.isEmpty()) counts else "${first.artistName}  ·  $counts"
-        h.chevron.rotation = if (open) 90f else 0f
-        // Etiqueta de estado do álbum durante o download (baixando agora ou com erro)
+        val counts = "$withLyrics of ${r.tracks.size} with lyrics"
+        if (r.artist) {
+            h.title.text = artistOf(first)
+            val albums = r.tracks.map { it.albumKey }.distinct().size
+            h.sub.text = "${if (albums == 1) "1 album" else "$albums albums"}  ·  $counts"
+        } else {
+            h.title.text = first.albumName
+            h.sub.text = if (first.artistName.isEmpty() || r.depth > 0) counts else "${first.artistName}  ·  $counts"
+        }
+        // Seta: gira com animação quando o mesmo grupo abre ou fecha
+        val target = if (open) 90f else 0f
+        if (h.lastKey == r.key && h.chevron.rotation != target) h.chevron.animate().rotation(target).setDuration(200).start()
+        else { h.chevron.animate().cancel(); h.chevron.rotation = target }
+        h.lastKey = r.key
+        // Etiqueta de estado durante o download (baixando agora ou com erro)
         h.pill.removeAllViews()
         when {
             r.tracks.any { it.state == State.WORKING } -> h.pill.addView(ui.pill("Downloading", Tone(p.primaryContainer, p.onPrimaryContainer)))
             r.tracks.any { it.state == State.ERROR } -> h.pill.addView(ui.pill("${r.tracks.count { it.state == State.ERROR }} errors", Tone(p.errorContainer, p.error)))
         }
-        covers.load(r.key, first.tree, first.coverId, first.docId, h.cover, placeholder = {
+        // Capa: a do álbum (no artista, a do primeiro álbum)
+        covers.load(first.albumKey, first.tree, first.coverId, first.docId, h.cover, placeholder = {
             // Sem capa (ou ainda carregando): nota musical num quadrado claro
             h.cover.setImageDrawable(ui.ctx.getDrawable(R.drawable.ic_music)!!.mutate().apply { setTint(p.onSurfaceVariant) })
             h.cover.background = ui.rounded(p.surfaceVariant, 12)
@@ -290,7 +344,7 @@ class TrackAdapter(
             h.cover.setPadding(0, 0, 0, 0); h.cover.background = null
             h.cover.setImageBitmap(bmp)
         }
-        // Seleção do álbum: todo marcado = fundo de destaque; parte marcada = etiqueta com o número
+        // Seleção do grupo: todo marcado = fundo de destaque; parte marcada = etiqueta com o número
         val shown = r.tracks.filter { matches(it) }
         val sel = shown.count { keyOf(it) in selected }
         val allSel = sel > 0 && sel == shown.size
@@ -299,17 +353,21 @@ class TrackAdapter(
         if (allSel) { h.pill.removeAllViews(); h.pill.addView(ui.icon(R.drawable.ic_check, p.onPrimaryContainer, 22)) }
         val expand = {
             if (query.isEmpty()) {
-                if (!expanded.remove(r.key)) { expanded += r.key; onAlbumOpened(r.tracks) }
+                if (!expanded.remove(r.key)) {
+                    expanded += r.key
+                    openedKey = r.key; openedAt = android.os.SystemClock.uptimeMillis()
+                    onAlbumOpened(shown)
+                }
                 refresh()
             }
         }
         h.chevron.setOnClickListener { expand() }
-        row.contentDescription = "${first.albumName}, ${h.sub.text}, " + (if (open) "expanded" else "collapsed") +
+        row.contentDescription = "${h.title.text}, ${h.sub.text}, " + (if (open) "expanded" else "collapsed") +
             (if (allSel) ", selected" else if (sel > 0) ", $sel selected" else "") + ". Long press to select"
-        // Toque: abre/fecha (ou, selecionando, marca o álbum). Toque longo: marca o álbum.
-        row.setOnClickListener { if (selecting) toggleAlbum(r.tracks) else expand() }
-        row.setOnLongClickListener { if (!canSelect()) return@setOnLongClickListener false; it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); toggleAlbum(r.tracks); true }
-        return row
+        // Toque: abre/fecha (ou, selecionando, marca o grupo). Toque longo: marca o grupo inteiro.
+        row.setOnClickListener { if (selecting) toggleGroup(r.tracks) else expand() }
+        row.setOnLongClickListener { if (!canSelect()) return@setOnLongClickListener false; it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); toggleGroup(r.tracks); true }
+        return outer
     }
 
     // ---------------------------------------------------------------- música
@@ -319,19 +377,28 @@ class TrackAdapter(
         var lastState: State? = null
     }
 
+    /** Cor de uma letra pela sincronia, qualquer que seja o formato: verde, azul ou laranja. */
+    private fun syncTone(s: Sync?): Tone {
+        val p = ui.p
+        return when (s) {
+            Sync.WORD -> Tone(p.successContainer, p.success)
+            Sync.LINE -> Tone(p.infoContainer, p.info)
+            Sync.NONE -> Tone(p.warningContainer, p.warning)
+            null -> Tone(p.surfaceVariant, p.onSurfaceVariant)
+        }
+    }
+
     /**
      * Etiqueta de uma letra: o formato (TTML ou LRC) e, ao lado, a sincronia ("Word synced",
-     * "Line synced" ou "Plain lyrics"). Enquanto a sincronia não chega, um traço no lugar dela pisca
-     * de leve; quando chega, o texto entra com uma animação curta.
+     * "Line synced" ou "Plain lyrics"), na cor da sincronia. Enquanto a sincronia não chega, um
+     * traço no lugar dela pisca de leve; quando chega, o texto entra com uma animação curta.
      */
-    private inner class LyricTag(format: String, val tone: Tone) {
-        val box: LinearLayout = ui.horizontal().apply {
-            background = ui.rounded(tone.container, 50)
-            setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4))
-        }
-        private val sync: TextView = ui.text("", 12.5f, ui.alpha(tone.content, 0.8f))
-        private val dot: TextView = ui.text("·", 12.5f, ui.alpha(tone.content, 0.6f), ui.medium)
-        private val placeholder = View(ui.ctx).apply { background = ui.rounded(ui.alpha(tone.content, 0.3f), 50) }
+    private inner class LyricTag(format: String) {
+        val box: LinearLayout = ui.horizontal().apply { setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4)) }
+        private val name: TextView = ui.text(format, 12.5f, ui.p.onSurfaceVariant, ui.medium)
+        private val sync: TextView = ui.text("", 12.5f, ui.p.onSurfaceVariant)
+        private val dot: TextView = ui.text("·", 12.5f, ui.p.onSurfaceVariant, ui.medium)
+        private val placeholder = View(ui.ctx)
         private val pulse = android.animation.ObjectAnimator.ofFloat(placeholder, "alpha", 0.35f, 1f).apply {
             duration = 650
             repeatMode = android.animation.ValueAnimator.REVERSE
@@ -341,7 +408,7 @@ class TrackAdapter(
         private var shown: Sync? = null
 
         init {
-            box.addView(ui.text(format, 12.5f, tone.content, ui.medium))
+            box.addView(name)
             box.addView(dot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(5); rightMargin = ui.dp(5) })
             box.addView(sync)
             box.addView(placeholder, LinearLayout.LayoutParams(ui.dp(58), ui.dp(8)))
@@ -351,6 +418,12 @@ class TrackAdapter(
         fun bind(trackKey: String, present: Boolean, value: Sync?) {
             if (!present) { box.visibility = View.GONE; pulse.cancel(); key = trackKey; shown = null; return }
             box.visibility = View.VISIBLE
+            val tone = syncTone(value)
+            box.background = ui.rounded(tone.container, 50)
+            name.setTextColor(tone.content)
+            dot.setTextColor(ui.alpha(tone.content, 0.6f))
+            sync.setTextColor(ui.alpha(tone.content, 0.85f))
+            placeholder.background = ui.rounded(ui.alpha(tone.content, 0.3f), 50)
             if (value == null) {
                 sync.visibility = View.GONE
                 placeholder.visibility = View.VISIBLE
@@ -378,11 +451,10 @@ class TrackAdapter(
         Sync.NONE -> "Plain lyrics"
     }
 
-    private fun songView(t: Track, convertView: View?): View {
+    private fun songView(t: Track, depth: Int, convertView: View?): View {
         val p = ui.p
-        // O bloco da música fica dentro de uma moldura com margem à esquerda: parece "dentro" do álbum
+        // O bloco da música fica dentro de uma moldura com recuo à esquerda: parece "dentro" do álbum
         val outer = convertView ?: android.widget.FrameLayout(ui.ctx).apply {
-            setPadding(ui.dp(28), 0, 0, 0)
             val inner = ui.horizontal().apply {
             background = ui.touchable(p.surface, 18)
             setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
@@ -391,8 +463,8 @@ class TrackAdapter(
             val title = ui.text("", 15f, p.onSurface, ui.medium).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
             val status = ui.text("", 13f, p.onSurfaceVariant, ui.medium).apply { maxLines = 3 }
             val tags = ui.horizontal()
-            val ttmlTag = LyricTag("TTML", Tone(p.successContainer, p.success))
-            val lrcTag = LyricTag("LRC", Tone(p.infoContainer, p.info))
+            val ttmlTag = LyricTag("TTML")
+            val lrcTag = LyricTag("LRC")
             tags.addView(ttmlTag.box)
             tags.addView(lrcTag.box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(6) })
             // Embaixo do ícone de estado: "by app" quando a letra foi baixada por este app
@@ -418,6 +490,7 @@ class TrackAdapter(
             addView(inner, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             tag = inner
         }
+        outer.setPadding(ui.dp(INDENT * depth), 0, 0, 0)
         val row = outer.tag as LinearLayout
         val h = row.tag as SongHolder
         val (icon, tone, label) = look(t)
@@ -434,7 +507,7 @@ class TrackAdapter(
         h.status.visibility = if (t.status.isEmpty()) View.GONE else View.VISIBLE
         h.status.text = t.status
         h.status.setTextColor(if (t.state == State.PENDING) p.onSurfaceVariant else tone.content)
-        // Etiquetas TTML e LRC, cada uma com a sincronia do próprio arquivo
+        // Etiquetas TTML e LRC, cada uma com a sincronia (e a cor) do próprio arquivo
         val k = keyOf(t)
         h.ttml.bind(k, t.ttmlId != null, t.ttmlFacts?.sync)
         h.lrc.bind(k, t.lrcId != null, t.lrcFacts?.sync)
@@ -458,25 +531,32 @@ class TrackAdapter(
         return outer
     }
 
-    /** Ícone, cores e descrição (para leitores de tela) de cada status. */
+    /**
+     * Ícone, cores e descrição (para leitores de tela) de cada status. Com letra, a cor segue a
+     * sincronia da letra principal (a mesma das etiquetas).
+     */
     private fun look(t: Track): Triple<Int, Tone, String> {
         val p = ui.p
         val neutral = Tone(p.surfaceVariant, p.onSurfaceVariant)
-        val ok = Tone(p.successContainer, p.success)
-        val info = Tone(p.infoContainer, p.info)
+        val lyrics = syncTone(t.lyricSync)
         return when (t.state) {
             State.PENDING -> when {
-                t.ttmlId != null -> Triple(R.drawable.ic_check, ok, "has TTML")
-                t.lrcId != null -> Triple(R.drawable.ic_lyrics, info, "has LRC")
+                t.ttmlId != null -> Triple(R.drawable.ic_check, lyrics, "has TTML")
+                t.lrcId != null -> Triple(R.drawable.ic_lyrics, lyrics, "has LRC")
                 else -> Triple(R.drawable.ic_music, neutral, "no lyrics")
             }
             State.WORKING -> Triple(R.drawable.ic_hourglass, Tone(p.primaryContainer, p.onPrimaryContainer), "downloading")
-            State.TTML -> Triple(R.drawable.ic_check, ok, "has TTML")
-            State.LRC, State.HAS_LRC -> Triple(R.drawable.ic_lyrics, info, "has LRC")
+            State.TTML -> Triple(R.drawable.ic_check, lyrics, "has TTML")
+            State.LRC, State.HAS_LRC -> Triple(R.drawable.ic_lyrics, lyrics, "has LRC")
             State.NONE -> Triple(R.drawable.ic_remove, Tone(p.warningContainer, p.warning), "no lyrics found")
             State.NOT_FIXED -> Triple(R.drawable.ic_lyrics, Tone(p.warningContainer, p.warning), "couldn't fix censored words")
             State.INSTRUMENTAL -> Triple(R.drawable.ic_music, neutral, "instrumental")
             State.ERROR -> Triple(R.drawable.ic_error, Tone(p.errorContainer, p.error), "error")
         }
+    }
+
+    companion object {
+        /** Recuo à esquerda de cada nível aninhado (dp). */
+        private const val INDENT = 28
     }
 }

@@ -61,6 +61,8 @@ class LyricsPreviewActivity : Activity() {
     private lateinit var offsetSeek: SeekBar
     private lateinit var saveButton: ImageView
     private var saving = false
+    /** Ajuste máximo para cada lado (ms): o "Timing range" de Settings → Tweaks (padrão 5 s). */
+    private val maxOffset by lazy { getSharedPreferences("app", MODE_PRIVATE).getInt("shiftRange", 5).coerceIn(5, 240) * 1000L }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -207,12 +209,12 @@ class LyricsPreviewActivity : Activity() {
         }
         // Slider em passos de 50 ms: 0 = −5 s, 100 = sem ajuste, 200 = +5 s
         offsetSeek = SeekBar(this).apply {
-            max = (2 * MAX_OFFSET / STEP).toInt()
-            progress = (MAX_OFFSET / STEP).toInt()
+            max = (2 * maxOffset / STEP).toInt()
+            progress = (maxOffset / STEP).toInt()
             progressTintList = android.content.res.ColorStateList.valueOf(p.primary)
             thumbTintList = android.content.res.ColorStateList.valueOf(p.primary)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) { if (fromUser) setOffset(v * STEP - MAX_OFFSET) }
+                override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) { if (fromUser) setOffset(v * STEP - maxOffset) }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
@@ -244,12 +246,12 @@ class LyricsPreviewActivity : Activity() {
 
     private fun nudge(by: Long) {
         setOffset(offsetMs + by)
-        offsetSeek.progress = ((offsetMs + MAX_OFFSET) / STEP).toInt()
+        offsetSeek.progress = ((offsetMs + maxOffset) / STEP).toInt()
     }
 
     /** Muda o ajuste (só na prévia) e atualiza o valor e o botão de salvar. */
     private fun setOffset(ms: Long) {
-        offsetMs = ms.coerceIn(-MAX_OFFSET, MAX_OFFSET)
+        offsetMs = ms.coerceIn(-maxOffset, maxOffset)
         offsetText.text = when {
             offsetMs > 0 -> "+$offsetMs ms"
             offsetMs < 0 -> "−${-offsetMs} ms"
@@ -303,7 +305,7 @@ class LyricsPreviewActivity : Activity() {
                 rawText = out
                 lines = try { LyricsTimeline.parse(lyricsName, out.toByteArray(Charsets.UTF_8)) } catch (_: Exception) { lines }
                 buildLines()
-                offsetSeek.progress = (MAX_OFFSET / STEP).toInt()
+                offsetSeek.progress = (maxOffset / STEP).toInt()
                 setOffset(0)
                 Toast.makeText(this, "Timing saved", Toast.LENGTH_SHORT).show()
             }
@@ -325,7 +327,7 @@ class LyricsPreviewActivity : Activity() {
     /** Apaga só a letra aberta na prévia, depois de confirmar. A tela inicial relê as pastas. */
     private fun confirmDelete() {
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
-        android.app.AlertDialog.Builder(this)
+        ui.dialog()
             .setTitle("Delete lyrics?")
             .setMessage("This deletes $lyricsName. Your music file stays. This can't be undone.")
             .setPositiveButton("Delete") { _, _ -> deleteLyrics() }
@@ -414,8 +416,7 @@ class LyricsPreviewActivity : Activity() {
     }
 
     companion object {
-        /** Ajuste máximo, para cada lado, e o passo do slider e dos botões (ms). */
-        private const val MAX_OFFSET = 5000L
+        /** Passo do slider e dos botões (ms). */
         private const val STEP = 50L
     }
 }

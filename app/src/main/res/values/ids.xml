@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Marca, na ImageView da capa, que a capa (não o placeholder) já está na tela -->
+    <item name="cover_shown" type="id" />
+</resources>

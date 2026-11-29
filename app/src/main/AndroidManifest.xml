@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -37,6 +38,12 @@
             android:name=".LyricsPreviewActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />
+        <!-- Entrega o APK da atualização automática ao instalador do Android (Updater.kt) -->
+        <provider
+            android:name=".ApkProvider"
+            android:authorities="com.vidal.ttmldownloader.apk"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <service
             android:name=".DownloadService"
             android:exported="false"
