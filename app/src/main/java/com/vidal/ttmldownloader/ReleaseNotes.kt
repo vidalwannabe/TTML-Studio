@@ -6,6 +6,9 @@ package com.vidal.ttmldownloader
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "2.36" to listOf(
+            "Contact removed.",
+        ),
         "2.28" to listOf(
             "Lyrics tags in sync colors: green for word synced, blue for line synced, orange for plain lyrics.",
             "Tap a number in the download summary to see those songs.",

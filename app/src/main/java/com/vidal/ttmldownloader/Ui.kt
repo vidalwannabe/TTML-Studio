@@ -355,7 +355,7 @@ class Ui(val ctx: Context, val p: Palette) {
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
 
-    /** Título de seção (como "Contact" e "Options" na tela Settings). */
+    /** Título de seção (como "Sources" e "Tweaks" na tela Settings). */
     fun sectionHeader(s: String): TextView = text(s, 14f, p.primary, medium).apply {
         setPadding(dp(6), dp(14), dp(6), dp(8))
         letterSpacing = 0.01f
@@ -378,40 +378,6 @@ class Ui(val ctx: Context, val p: Palette) {
         addView(iconButton(res, p.onSurface, description).apply { setOnClickListener { onClick() } })
         addView(hgap(8))
         addView(text(title, 22f, p.onSurface, medium))
-    }
-
-    /** Campo com ícone e etiqueta pequena em cima do texto (tela Settings). */
-    fun labeledField(res: Int, label: String, type: Int, value: String?, placeholder: String? = null, onChange: (String) -> Unit): LinearLayout {
-        val edit = EditText(ctx).apply {
-            // Texto cinza de exemplo, que aparece enquanto o campo está vazio
-            hint = placeholder
-            setHintTextColor(alpha(p.onSurfaceVariant, 0.6f))
-            inputType = InputType.TYPE_CLASS_TEXT or type
-            setText(value ?: "")
-            setSingleLine(true)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-            setTextColor(p.onSurface)
-            background = null
-            setPadding(0, dp(2), 0, 0)
-            addTextChangedListener(object : android.text.TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: android.text.Editable?) { onChange(s?.toString()?.trim() ?: "") }
-            })
-        }
-        return horizontal().apply {
-            background = rounded(p.surfaceVariant, 16)
-            setPadding(dp(16), dp(9), dp(16), dp(10))
-            layoutParams = lp().apply { bottomMargin = dp(10) }
-            isClickable = true
-            setOnClickListener { edit.requestFocus(); edit.setSelection(edit.text.length) }
-            addView(icon(res, p.onSurfaceVariant, 20))
-            addView(hgap(12))
-            addView(vertical().apply {
-                addView(text(label, 12f, p.primary, medium))
-                addView(edit, lp())
-            }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        }
     }
 
     /** Caixinha de marcar arredondada, desenhada aqui para seguir as cores do app. */

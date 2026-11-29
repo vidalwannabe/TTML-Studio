@@ -66,6 +66,12 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private lateinit var libraryHeader: LinearLayout
     private lateinit var rescanButton: ImageView
     private lateinit var settingsButton: ImageView
+    /** Linha do logo (com Rescan e Settings), no topo da lista. */
+    private lateinit var logoRow: LinearLayout
+    /** Cópias flutuantes de Rescan e Settings, no canto de cima, quando a linha do logo sai da tela. */
+    private lateinit var floatBar: LinearLayout
+    private lateinit var floatRescan: ImageView
+    private var floatShown = false
     private lateinit var sortButton: ImageView
     private lateinit var download: LinearLayout
     // Progresso (dentro do cartão flutuante)
@@ -152,10 +158,35 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
             addView(selText, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(ui.textButton("Select all").apply { setTextColor(p.onPrimaryContainer); setOnClickListener { adapter.selectAllVisible() } })
         }
+        // Rescan e Settings flutuantes: aparecem quando a linha do logo sai da tela rolando a lista
+        floatRescan = ui.iconButton(R.drawable.ic_refresh, p.onSurfaceVariant, "Rescan all folders", p.surface, 40).apply {
+            elevation = ui.dp(4).toFloat()
+            setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); rescan(full = true) }
+        }
+        floatBar = ui.horizontal().apply {
+            visibility = View.GONE
+            alpha = 0f
+            // Espaço em volta para a sombra não ser cortada
+            setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(8))
+            clipToPadding = false
+            addView(floatRescan)
+            addView(ui.hgap(8))
+            addView(ui.iconButton(R.drawable.ic_settings, p.onSurfaceVariant, "Settings", p.surface, 40).apply {
+                elevation = ui.dp(4).toFloat()
+                setOnClickListener { openSettings() }
+            })
+        }
+        list.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(v: android.widget.AbsListView?, state: Int) {}
+            override fun onScroll(v: android.widget.AbsListView?, first: Int, visible: Int, total: Int) = updateFloat()
+        })
         root = android.widget.FrameLayout(this).apply {
             setBackgroundColor(p.bg)
             addView(list, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(fabBox, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+            addView(floatBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+                topMargin = ui.dp(8); rightMargin = ui.dp(12)
+            })
             addView(selBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
         }
         setContentView(root)
@@ -271,6 +302,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private fun renderSelection() {
         val n = adapter.selected.size
         selBar.visibility = if (n > 0) View.VISIBLE else View.GONE
+        updateFloat()
         selText.text = plural(n, "lyric selected", "lyrics selected")
         deleteButton.contentDescription = if (n > 0) "Delete the selected lyrics" else "Delete all lyrics"
         setDownloadButton()
@@ -322,7 +354,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private fun buildHeader(): View = ui.vertical().apply {
         clipChildren = false // a faixa de chips passa da margem da lista até as bordas da tela
         // Topo: logo, nome, uma frase e a engrenagem (Settings)
-        addView(ui.horizontal().apply {
+        logoRow = ui.horizontal().apply {
             setPadding(ui.dp(4), ui.dp(22), 0, ui.dp(20))
             addView(ImageView(context).apply {
                 setImageDrawable(getDrawable(R.drawable.ic_logo))
@@ -349,7 +381,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
                 setOnClickListener { openSettings() }
             }
             addView(settingsButton)
-        })
+        }
+        addView(logoRow)
 
         // Biblioteca: título, resumo e filtros (somem quando não há pasta escolhida)
         libraryHeader = ui.vertical()
@@ -446,8 +479,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         addView(empty)
     }
 
-    private fun hasContact() = prefs.getString("email", "")!!.contains('@') && prefs.getString("link", "")!!.isNotBlank()
-
     /**
      * Partes da tela que dependem de haver pastas. Sem pasta (elas ficam em Settings), somem o
      * botão de download, o Rescan, o progresso e a lista de músicas, e aparece um aviso para
@@ -459,6 +490,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         deleteButton.visibility = if (running) View.GONE else View.VISIBLE
         libraryHeader.visibility = if (none) View.GONE else View.VISIBLE
         rescanButton.visibility = if (none) View.GONE else View.VISIBLE
+        updateFloat()
         renderDock()
         updateRescanButton()
         if (::empty.isInitialized) renderLibrary()
@@ -560,7 +592,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     // ---------------------------------------------------------------- ordem
 
     private fun updateSortButton() {
-        sortButton.contentDescription = "Sort: ${adapter.sort.label}, " + if (adapter.ascending) "ascending" else "descending"
+        sortButton.contentDescription = "Sort: ${adapter.effectiveSort.label}, " + if (adapter.ascending) "ascending" else "descending"
     }
 
     private fun saveSort() {
@@ -613,7 +645,9 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         renderToggle()
         box.addView(toggle, ui.lp().apply { leftMargin = ui.dp(4); rightMargin = ui.dp(4); bottomMargin = ui.dp(6) })
         for (s in Sort.values()) {
-            val on = adapter.sort == s
+            // Com a lista por artista, ordenar por artista não muda nada: a opção não aparece
+            if (s == Sort.ARTIST && adapter.byArtist) continue
+            val on = adapter.effectiveSort == s
             box.addView(ui.horizontal().apply {
                 isClickable = true
                 background = ui.touchable(if (on) p.primaryContainer else p.surface, 16)
@@ -622,7 +656,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
                 if (on) addView(ui.icon(R.drawable.ic_check, p.onPrimaryContainer, 20))
                 contentDescription = s.label + if (on) ", selected" else ""
                 setOnClickListener {
-                    if (adapter.sort != s) { adapter.sort = s; adapter.ascending = s.natural; saveSort() }
+                    if (adapter.effectiveSort != s) { adapter.sort = s; adapter.ascending = s.natural; saveSort() }
                     popup.dismiss()
                 }
             }, ui.lp().apply { topMargin = ui.dp(2) })
@@ -1092,13 +1126,34 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         if (Job.needsRescan) { Job.needsRescan = false; rescan() }
     }
 
-    /** Rescan cinza e sem efeito durante a procura de músicas. */
+    /** Rescan cinza e sem efeito durante a procura de músicas (o do topo e o flutuante). */
     private fun updateRescanButton() {
-        if (!::rescanButton.isInitialized) return
-        val b = rescanButton
-        b.isEnabled = !scanning
-        b.drawable?.setTint(if (scanning) ui.alpha(p.onSurfaceVariant, 0.38f) else p.onSurfaceVariant)
-        b.background = ui.touchable(if (scanning) ui.alpha(p.surface, 0.6f) else p.surface, 50)
+        if (!::rescanButton.isInitialized || !::floatRescan.isInitialized) return
+        for (b in listOf(rescanButton, floatRescan)) {
+            b.isEnabled = !scanning
+            b.drawable?.setTint(if (scanning) ui.alpha(p.onSurfaceVariant, 0.38f) else p.onSurfaceVariant)
+            b.background = ui.touchable(if (scanning) ui.alpha(p.surface, 0.6f) else p.surface, 50)
+        }
+    }
+
+    /**
+     * Mostra (com fade) os botões flutuantes quando a linha do logo saiu da tela. Somem com a
+     * linha do logo de volta, com a barra de seleção aberta e sem pastas.
+     */
+    private fun updateFloat() {
+        if (!::floatBar.isInitialized || !::logoRow.isInitialized) return
+        val first = list.getChildAt(0)
+        val past = list.firstVisiblePosition > 0 || (first != null && first.top + logoRow.bottom <= 0)
+        val show = past && selBar.visibility != View.VISIBLE && libraryHeader.visibility == View.VISIBLE // sem pastas, a biblioteca some
+        if (show == floatShown) return
+        floatShown = show
+        floatBar.animate().cancel()
+        if (show) {
+            floatBar.visibility = View.VISIBLE
+            floatBar.animate().alpha(1f).setDuration(150).withEndAction(null).start()
+        } else {
+            floatBar.animate().alpha(0f).setDuration(150).withEndAction { if (!floatShown) floatBar.visibility = View.GONE }.start()
+        }
     }
 
     /**
@@ -1133,8 +1188,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
 
     /**
      * Antes de começar, confere as fontes. Com o lrc.red e o LRCLIB desligados, nada pode ser
-     * baixado. Com o lrc.red ligado mas sem e-mail e link, ele não pode ser usado: pergunta se a
-     * pessoa quer adicionar o contato ou baixar só do LRCLIB (se o LRCLIB estiver ligado).
+     * baixado.
      */
     private fun startDownload() {
         val lrcredOn = prefs.getBoolean("lrcred", true)
@@ -1146,20 +1200,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
                 .setPositiveButton("Settings") { _, _ -> openSettings() }
                 .setNegativeButton("Cancel", null)
                 .show()
-            return
-        }
-        if (lrcredOn && !hasContact()) {
-            val b = ui.dialog()
-                .setTitle("Add your contact?")
-                .setMessage(
-                    "lrc.red only allows downloads from apps that send an email and a website. " +
-                        if (lrclibOn) "Without them, lyrics will be downloaded from LRCLIB only."
-                        else "Without them, nothing can be downloaded, because LRCLIB is off.",
-                )
-                .setPositiveButton("Add") { _, _ -> openSettings() }
-            if (lrclibOn) b.setNegativeButton("Not now") { _, _ -> beginDownload() }
-            else b.setNegativeButton("Not now", null)
-            b.show()
             return
         }
         beginDownload()
@@ -1240,7 +1280,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         if (prefs.getBoolean("black", false) != blackAtCreate) { recreate(); return }
         Job.listener = this
         ScanJob.listener = this
-        if (adapter.byArtist != prefs.getBoolean("byArtist", false)) adapter.byArtist = prefs.getBoolean("byArtist", false)
+        if (adapter.byArtist != prefs.getBoolean("byArtist", false)) { adapter.byArtist = prefs.getBoolean("byArtist", false); updateSortButton() }
         // Voltou da tela de permissão de instalar apps: abre a instalação da atualização
         Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
         // Ao voltar para o app, mostra o que aconteceu enquanto ele estava fechado.

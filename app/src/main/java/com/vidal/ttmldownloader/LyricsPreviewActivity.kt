@@ -1,6 +1,7 @@
 package com.vidal.ttmldownloader
 
 import android.app.Activity
+import android.graphics.Color
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -188,9 +189,8 @@ class LyricsPreviewActivity : Activity() {
         current = -2
         if (lines.isEmpty()) body.addView(ui.text("Couldn't read these lyrics.", 16f, p.onSurfaceVariant))
         for (l in lines) {
-            val tv = ui.text(l.text, 22f, p.onSurfaceVariant, ui.bold).apply {
+            val tv = ui.text(l.text, 22f, upcoming, ui.bold).apply {
                 setPadding(0, ui.dp(10), 0, ui.dp(10))
-                alpha = 0.55f
                 val start = l.startMs
                 if (start != null) setOnClickListener { player?.seekTo(maxOf(0L, start + offsetMs).toInt()); update() }
             }
@@ -261,8 +261,8 @@ class LyricsPreviewActivity : Activity() {
         val can = offsetMs != 0L && !saving
         saveButton.isEnabled = can
         saveButton.alpha = if (can) 1f else 0.38f
-        // A linha do momento pode mudar com o ajuste
-        lineViews.getOrNull(current)?.let { tv -> lines.getOrNull(current)?.let { tv.text = it.text } }
+        // A linha do momento pode mudar com o ajuste: repinta todas e deixa update() achar a nova
+        restyle()
         update()
     }
 
@@ -377,29 +377,57 @@ class LyricsPreviewActivity : Activity() {
         val pos = real - offsetMs
         val idx = LyricsTimeline.currentLine(lines, pos)
         if (idx != current) {
-            lineViews.getOrNull(current)?.apply { alpha = 0.55f; text = lines[current].text; setTextColor(p.onSurfaceVariant) }
             current = idx
-            lineViews.getOrNull(idx)?.let { tv ->
-                tv.alpha = 1f; tv.setTextColor(p.onSurface)
-                scroll.smoothScrollTo(0, maxOf(0, tv.top - scroll.height / 3))
-            }
+            // Pulos para trás ou para frente: repinta todas (as que passaram, a do momento e as próximas)
+            restyle()
+            lineViews.getOrNull(idx)?.let { tv -> scroll.smoothScrollTo(0, maxOf(0, tv.top - scroll.height / 3)) }
         }
-        // Por palavra: as palavras já cantadas ficam na cor de destaque
+        // Por palavra: as palavras já cantadas ficam na cor de destaque; as outras, no cinza das próximas linhas
         val line = lines.getOrNull(idx) ?: return
         if (line.words.isEmpty()) return
-        val tv = lineViews[idx]
+        lineViews[idx].text = wordSpans(line) { w -> if (w.startMs <= pos) p.primary else upcoming }
+    }
+
+    /** Cinza das linhas que ainda vão ser cantadas (e das palavras ainda não cantadas da linha do momento). */
+    private val upcoming get() = ui.alpha(p.onSurfaceVariant, 0.55f)
+
+    /**
+     * Pinta cada linha conforme a posição dela em relação à do momento ([current]): as que já
+     * passaram na cor de destaque, a do momento em cor normal (as palavras, em [update]) e as
+     * próximas em cinza.
+     */
+    private fun restyle() {
+        for ((i, tv) in lineViews.withIndex()) {
+            val l = lines.getOrNull(i) ?: continue
+            tv.alpha = 1f
+            when {
+                i < current -> {
+                    tv.setTextColor(p.primary)
+                    tv.text = if (l.words.isEmpty()) l.text else wordSpans(l) { p.primary }
+                }
+                i == current -> {
+                    tv.setTextColor(p.onSurface)
+                    tv.text = l.text
+                }
+                else -> {
+                    tv.setTextColor(upcoming)
+                    tv.text = l.text
+                }
+            }
+        }
+    }
+
+    /** Texto da linha palavra por palavra, cada uma na cor dada (as de vocal de fundo mais fracas). */
+    private fun wordSpans(line: LyricsTimeline.Line, color: (LyricsTimeline.Word) -> Int): SpannableStringBuilder {
         val sb = SpannableStringBuilder()
         for ((i, w) in line.words.withIndex()) {
             val start = sb.length
             sb.append(w.text.trimEnd())
-            val color = when {
-                w.startMs <= pos -> p.primary
-                else -> p.onSurface
-            }
-            sb.setSpan(ForegroundColorSpan(if (w.background) ui.alpha(color, 0.6f) else color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val c = color(w)
+            sb.setSpan(ForegroundColorSpan(if (w.background) ui.alpha(c, Color.alpha(c) / 255f * 0.6f) else c), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             if (i < line.words.size - 1) sb.append(' ')
         }
-        tv.text = sb
+        return sb
     }
 
     override fun onResume() { super.onResume(); handler.post(tick) }

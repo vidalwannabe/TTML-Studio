@@ -12,7 +12,7 @@ import kotlin.random.Random
 /**
  * Procura letras no LRCLIB (lrclib.net) pelo título, artista, álbum e duração da música.
  *
- * Regras do LRCLIB (lrclib.net/docs): User-Agent com nome, versão e link do app; pedidos um de
+ * Regras do LRCLIB (lrclib.net/docs): User-Agent com nome, versão e endereço do app; pedidos um de
  * cada vez, com uma pausa entre eles; respeitar o Retry-After quando ele responder 429.
  * A letra só serve se a duração bater com a da música (até 2 s de diferença).
  */

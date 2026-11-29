@@ -80,16 +80,15 @@ class Downloader(private val ctx: Context) {
 
     companion object {
         const val LRCLIB_UA = "TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader)"
+        /** User-Agent fixo do lrc.red: identificação do app e um endereço de exemplo, igual para todos. */
+        const val LRCRED_UA = "TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader; your_email@example.com)"
     }
 
     private val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
     private val resolver = ctx.contentResolver
     /** Toggle "lrc.red" em Settings. Desligado, o download vai só ao LRCLIB (se ele estiver ligado). */
     private val useLrcRed = prefs.getBoolean("lrcred", true)
-    /** Sem e-mail e link, o lrc.red não é usado (ele exige um contato); só o LRCLIB. */
-    private val hasContact = prefs.getString("email", "")!!.contains('@') && prefs.getString("link", "")!!.isNotBlank()
-    private val ua = if (hasContact) "TtmlDownloader/1.0 (+${prefs.getString("link", "")}; ${prefs.getString("email", "")})"
-        else "TtmlDownloader/1.0"
+    private val ua = LRCRED_UA
     /**
      * "Download and replace": baixa de novo e troca a letra que a música já tem, de qualquer tipo.
      * As decisões ignoram o .lrc antigo, e a letra nova toma o lugar das antigas (.ttml e .lrc)
@@ -98,7 +97,7 @@ class Downloader(private val ctx: Context) {
     private val force = prefs.getBoolean("force", false)
     /** Grava o TTML no formato do Apple Music (tempos absolutos), que o Symfonium entende. */
     private val apple = prefs.getBoolean("apple", false)
-    // O LRCLIB pede só a identificação do app (nome, versão e link do projeto), não o contato de quem usa.
+    // O LRCLIB pede só a identificação do app (nome, versão e endereço do projeto).
     private val lrclib = if (prefs.getBoolean("lrclib", true)) Lrclib(LRCLIB_UA) else null
     private val c = Job.counts
     private var last = 0L
@@ -248,7 +247,6 @@ class Downloader(private val ctx: Context) {
 
     private fun process(t: Track) {
         if (!useLrcRed) { fallback(t, "LRCLIB only (lrc.red is off)"); return }
-        if (!hasContact) { fallback(t, "LRCLIB only (no contact for lrc.red)"); return }
         val tagIsrc = t.isrc ?: Tags.isrc(t.name, resolver.openInputStream(doc(t, t.docId))!!) { n -> tail(doc(t, t.docId), n) }
         t.isrc = tagIsrc
         var via = ""

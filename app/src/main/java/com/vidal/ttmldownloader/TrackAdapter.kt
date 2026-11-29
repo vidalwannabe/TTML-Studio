@@ -118,7 +118,7 @@ class Filter(val key: String, val label: String, val slow: Boolean = false, val 
 
 /** Ordem dos álbuns. [natural]: direção usada ao escolher a opção (true = crescente). */
 enum class Sort(val key: String, val label: String, val natural: Boolean) {
-    ALBUM("album", "Album", true),
+    ALBUM("album", "Name", true),
     ARTIST("artist", "Artist", true),
     MODIFIED("modified", "Date modified", false),
     MISSING("missing", "Most missing lyrics", false),
@@ -164,6 +164,11 @@ class TrackAdapter(
     /** Lista por artista (Tweaks): artista → álbuns → músicas. */
     var byArtist = false
         set(v) { field = v; refresh() }
+    /**
+     * Ordem usada de fato: com a lista por artista, a opção Artist some do menu e, se era a
+     * escolhida, a lista fica por nome (a preferência guardada não muda).
+     */
+    val effectiveSort get() = if (byArtist && sort == Sort.ARTIST) Sort.ALBUM else sort
 
     private val expanded = mutableSetOf<String>()
     private var rows: List<Row> = emptyList()
@@ -220,7 +225,7 @@ class TrackAdapter(
      */
     private fun sorted(groups: Map<String, List<Track>>, name: (List<Track>) -> String): List<Map.Entry<String, List<Track>>> {
         val byName = compareBy<Map.Entry<String, List<Track>>> { Track.norm(name(it.value)) }
-        val primary: Comparator<Map.Entry<String, List<Track>>> = when (sort) {
+        val primary: Comparator<Map.Entry<String, List<Track>>> = when (effectiveSort) {
             Sort.ALBUM -> byName
             Sort.ARTIST -> compareBy { Track.norm(it.value.first().artistName) }
             Sort.MODIFIED -> compareBy { g -> g.value.maxOf { it.mtime } }

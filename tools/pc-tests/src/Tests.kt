@@ -447,11 +447,10 @@ private fun testLrcRedSearchOffline() {
 }
 
 private fun testLrcRedSearchOnline() {
-    val contact = System.getenv("LRCRED_CONTACT")
-    if (contact.isNullOrBlank()) { println("\n(sem LRCRED_CONTACT: pulei a busca real no lrc.red)"); return }
     section("Busca no lrc.red por título, com internet")
     var last = 0L
-    val s = LrcRedSearch("TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader; $contact)") {
+    // Mesmo User-Agent fixo do app (Downloader.LRCRED_UA, que não compila fora do Android)
+    val s = LrcRedSearch("TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader; your_email@example.com)") {
         val w = 1050 - (System.currentTimeMillis() - last); if (w > 0) Thread.sleep(w); last = System.currentTimeMillis()
     }
     test("Creep (Radiohead), 238,6 s: acha o ISRC GBAYE9200070") { eq(s.find("Creep", "Radiohead", 238.6), "GBAYE9200070") }

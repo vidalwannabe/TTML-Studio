@@ -1,8 +1,7 @@
 #!/bin/bash
 # Testa no computador as partes do app que não dependem do Android, com o próprio código do app.
 # Uso: tools/pc-tests/run.sh [--online] [--corpus]
-#   --online  também faz pedidos reais ao LRCLIB e à busca do lrc.red (esta só com a variável
-#             LRCRED_CONTACT, o e-mail que o lrc.red exige no User-Agent)
+#   --online  também faz pedidos reais ao LRCLIB e à busca do lrc.red
 #   --corpus  também roda nos arquivos reais da biblioteca, se as pastas existirem (veja Tests.kt)
 set -e
 cd "$(dirname "$0")"
