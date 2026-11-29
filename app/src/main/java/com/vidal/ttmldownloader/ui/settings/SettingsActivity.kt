@@ -59,9 +59,12 @@ class SettingsActivity : Activity() {
     /** Alcance do slider de ajuste de tempo da prévia, em segundos (de 5 s a 4 min, de 5 em 5). */
     private var shiftRange = 5
     private var black = false
+    /** Cores dinâmicas (do papel de parede); desligado, as cores do ícone do app. */
+    private var dynamic = true
     private var byArtist = false
     /** Preto puro das cores desta tela (salvar com outro valor recria a tela). */
     private var blackShown = false
+    private var dynamicShown = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,6 +79,8 @@ class SettingsActivity : Activity() {
         autoUpdate = prefs.getBoolean("autoUpdate", false)
         shiftRange = prefs.getInt("shiftRange", 5)
         black = prefs.getBoolean("black", false)
+        dynamic = prefs.getBoolean("dynamic", true)
+        dynamicShown = dynamic
         byArtist = prefs.getBoolean("byArtist", false)
         blackShown = black
         foldersExpanded = intent.getBooleanExtra(EXTRA_FOLDERS_OPEN, false)
@@ -117,38 +122,6 @@ class SettingsActivity : Activity() {
             ) { apple = it; updateFab() })
         })
 
-        // Ajustes finos
-        content.addView(ui.sectionHeader("Tweaks"))
-        content.addView(ui.toggleCard().apply {
-            // Alcance do slider de ajuste de tempo da prévia: − e + de 5 em 5 segundos, colados no número
-            val value = ui.text("", 20f, p.onSurface, ui.medium).apply {
-                fontFeatureSettings = "tnum"; gravity = android.view.Gravity.CENTER
-                minWidth = ui.dp(64)
-            }
-            fun showRange() {
-                value.text = "$shiftRange s"
-                value.contentDescription = "Timing range, $shiftRange seconds"
-            }
-            showRange()
-            ui.addRow(this, ui.horizontal().apply {
-                setPadding(ui.dp(16), ui.dp(10), ui.dp(8), ui.dp(10))
-                addView(ui.vertical().apply {
-                    addView(ui.text("Timing range", 15.5f, p.onSurface, ui.medium))
-                    addView(ui.text("How far the timing slider in the lyrics preview goes.", 13.5f, p.onSurfaceVariant))
-                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(ui.hgap(8))
-                addView(ui.iconButton(R.drawable.ic_remove, p.onSurfaceVariant, "Smaller range, 5 seconds less", p.surfaceVariant, 40).apply {
-                    setOnClickListener { shiftRange = maxOf(5, shiftRange - 5); showRange(); updateFab() }
-                })
-                addView(value)
-                addView(ui.iconButton(R.drawable.ic_add, p.onSurfaceVariant, "Larger range, 5 seconds more", p.surfaceVariant, 40).apply {
-                    setOnClickListener { shiftRange = minOf(240, shiftRange + 5); showRange(); updateFab() }
-                })
-            })
-            ui.addRow(this, ui.switchRow("Pure black", "Black background in dark mode, for AMOLED screens.", black) { black = it; updateFab() })
-            ui.addRow(this, ui.switchRow("Group by artist", "Group the list by artist > album > song.", byArtist) { byArtist = it; updateFab() })
-        })
-
         // O que fazer com as letras que já existem
         content.addView(ui.sectionHeader("Downloads"))
         content.addView(ui.toggleCard().apply {
@@ -166,6 +139,40 @@ class SettingsActivity : Activity() {
             ) { backup = it; updateFab() }
             ui.setRowEnabled(backupRow, force)
             ui.addRow(this, backupRow)
+        })
+
+        // Ajustes finos
+        content.addView(ui.sectionHeader("Tweaks"))
+        content.addView(ui.toggleCard().apply {
+            // Alcance do slider de ajuste de tempo da prévia: − e + de 5 em 5 segundos, colados no número
+            val value = ui.text("", 20f, p.onSurface, ui.medium).apply {
+                fontFeatureSettings = "tnum"; gravity = android.view.Gravity.CENTER
+                minWidth = ui.dp(64)
+            }
+            fun showRange() {
+                value.text = "$shiftRange s"
+                value.contentDescription = "Timing range, $shiftRange seconds"
+            }
+            showRange()
+            ui.addRow(this, ui.horizontal().apply {
+                setPadding(ui.dp(20), ui.dp(14), ui.dp(12), ui.dp(14))
+                addView(ui.vertical().apply {
+                    addView(ui.text("Timing range", 15.5f, p.onSurface, ui.medium))
+                    addView(ui.text("How far the timing slider in the lyrics preview goes.", 13.5f, p.onSurfaceVariant))
+                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.hgap(8))
+                addView(ui.iconButton(R.drawable.ic_remove, p.onSurfaceVariant, "Smaller range, 5 seconds less", p.surfaceVariant, 40).apply {
+                    setOnClickListener { shiftRange = maxOf(5, shiftRange - 5); showRange(); updateFab() }
+                })
+                addView(value)
+                addView(ui.iconButton(R.drawable.ic_add, p.onSurfaceVariant, "Larger range, 5 seconds more", p.surfaceVariant, 40).apply {
+                    setOnClickListener { shiftRange = minOf(240, shiftRange + 5); showRange(); updateFab() }
+                })
+            })
+            ui.addRow(this, ui.switchRow("Pure black", "Black background in dark mode, for AMOLED screens.", black) { black = it; updateFab() })
+            // Cores do papel de parede (Android 12+) ou as do ícone do app
+            if (android.os.Build.VERSION.SDK_INT >= 31) ui.addRow(this, ui.switchRow("Dynamic colors", "Use colors from your wallpaper. Turn off to use the app's own colors.", dynamic) { dynamic = it; updateFab() })
+            ui.addRow(this, ui.switchRow("Group by artist", "Group the list by artist > album > song.", byArtist) { byArtist = it; updateFab() })
         })
 
         // Atualização automática pelos releases do GitHub
@@ -198,7 +205,8 @@ class SettingsActivity : Activity() {
         })
 
         // Botão redondo de salvar, fixo no canto de baixo à direita
-        fab = ui.iconButton(R.drawable.ic_save, p.onPrimaryContainer, "Save settings", p.primaryContainer, 56).apply {
+        // FAB no formato do M3 Expressive: quadrado de cantos arredondados
+        fab = ui.iconButton(R.drawable.ic_save, p.onPrimaryContainer, "Save settings", p.primaryContainer, 56, radiusDp = 18).apply {
             elevation = ui.dp(6).toFloat()
             setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); save() }
         }
@@ -208,7 +216,7 @@ class SettingsActivity : Activity() {
         setContentView(root.apply {
             setBackgroundColor(p.bg)
             addView(ui.vertical().apply {
-                addView(ui.topBar(R.drawable.ic_back, "Back", "Settings") { leave() })
+                addView(ui.topBar(R.drawable.ic_back, "Back", "Settings", large = true) { leave() })
                 scroll = ScrollView(context)
                 addView(scroll.apply {
                     isVerticalScrollBarEnabled = false
@@ -247,13 +255,14 @@ class SettingsActivity : Activity() {
             autoUpdate != prefs.getBoolean("autoUpdate", false) ||
             shiftRange != prefs.getInt("shiftRange", 5) ||
             black != prefs.getBoolean("black", false) ||
+            dynamic != prefs.getBoolean("dynamic", true) ||
             byArtist != prefs.getBoolean("byArtist", false)
 
     /** Com mudanças pendentes, o botão de salvar fica na cor principal (mais forte). */
     private fun updateFab() {
         if (!::fab.isInitialized) return
         val tone = if (dirty()) Tone(p.primary, p.onPrimary) else Tone(p.primaryContainer, p.onPrimaryContainer)
-        ui.toneTo(fab, tone, 50) { fg -> fab.drawable?.setTint(fg) }
+        ui.toneTo(fab, tone, 18) { fg -> fab.drawable?.setTint(fg) }
     }
 
     private fun save() {
@@ -277,11 +286,12 @@ class SettingsActivity : Activity() {
             .putBoolean("autoUpdate", autoUpdate)
             .putInt("shiftRange", shiftRange)
             .putBoolean("black", black)
+            .putBoolean("dynamic", dynamic)
             .putBoolean("byArtist", byArtist)
             .apply()
         if (updateTurnedOn) Updater.checkAndOffer(this, ui, quiet = false)
-        if (black != blackShown) {
-            // Preto puro mudou: abre a tela de novo com as cores novas, num fade rápido, no mesmo
+        if (black != blackShown || dynamic != dynamicShown) {
+            // Preto puro ou cores dinâmicas mudaram: abre a tela de novo com as cores novas, num fade rápido, no mesmo
             // ponto da rolagem e com as pastas abertas ou fechadas como estavam
             Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
             startActivity(Intent(this, SettingsActivity::class.java)

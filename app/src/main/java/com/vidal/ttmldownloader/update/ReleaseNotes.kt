@@ -6,6 +6,9 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.1" to listOf(
+            "New Dynamic colors switch in Settings › Tweaks: on, the app follows your wallpaper colors; off, it uses its own colors.",
+        ),
         "2.93" to listOf(
             "Faster song list in big libraries: selecting songs and download updates no longer rebuild the whole list.",
         ),

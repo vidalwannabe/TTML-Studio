@@ -241,7 +241,7 @@ class TrackAdapter(
         val r = rows[position]
         val v = when (r) {
             is Row.Group -> groupView(r, convertView ?: spareGroups.removeLastOrNull())
-            is Row.Song -> songView(r.track, r.depth, convertView ?: spareSongs.removeLastOrNull())
+            is Row.Song -> songView(r.track, r.depth, convertView ?: spareSongs.removeLastOrNull(), segmentOf(position, r))
         }
         // Linhas do grupo que acabou de abrir (inclusive as de um álbum já aberto dentro do artista):
         // entram com fade e um deslize leve, uma vez só cada
@@ -295,7 +295,8 @@ class TrackAdapter(
             val title = ui.text("", 15.5f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
             val sub = ui.text("", 13f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
             val pill = ui.horizontal()
-            val chevron = ui.iconButton(R.drawable.ic_chevron_right, p.onSurfaceVariant, "Open or close", 0x00000000, 40).apply { background = null }
+            // Seta num círculo tonal (M3 Expressive), da cor do fundo da tela
+            val chevron = ui.iconButton(R.drawable.ic_chevron_right, p.onSurfaceVariant, "Open or close", p.bg, 40)
             row.addView(cover); row.addView(ui.hgap(14))
             row.addView(ui.vertical().apply { addView(title); addView(sub) }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(pill); row.addView(ui.hgap(6)); row.addView(chevron)
@@ -478,7 +479,34 @@ class TrackAdapter(
         Sync.NONE -> "Plain lyrics"
     }
 
-    private fun songView(t: Track, depth: Int, convertView: View?): View {
+    /**
+     * Lugar da música no grupo das músicas do mesmo álbum aberto: 0 = sozinha, 1 = primeira,
+     * 2 = do meio, 3 = última. Os cantos do card seguem isso ([fillSegment]).
+     */
+    private fun segmentOf(position: Int, r: Row.Song): Int {
+        val prev = rows.getOrNull(position - 1).let { it is Row.Song && it.parent == r.parent }
+        val next = rows.getOrNull(position + 1).let { it is Row.Song && it.parent == r.parent }
+        return when { !prev && !next -> 0; !prev -> 1; next -> 2; else -> 3 }
+    }
+
+    /**
+     * Fundo do card da música com os cantos do grupo (M3 Expressive): grandes nas pontas do
+     * álbum, pequenos entre as músicas. Só troca quando a cor ou o lugar mudam.
+     */
+    private fun fillSegment(row: View, color: Int, segment: Int) {
+        val key = (color.toLong() shl 4) or segment.toLong()
+        if (row.getTag(R.id.tone_now) == key) return
+        row.setTag(R.id.tone_now, key)
+        val radii = when (segment) {
+            0 -> FloatArray(8) { ui.dp(20).toFloat() }
+            1 -> ui.segmentRadii(0, 3, 20, 6)
+            2 -> ui.segmentRadii(1, 3, 20, 6)
+            else -> ui.segmentRadii(2, 3, 20, 6)
+        }
+        row.background = android.graphics.drawable.GradientDrawable().apply { setColor(color); cornerRadii = radii }
+    }
+
+    private fun songView(t: Track, depth: Int, convertView: View?, segment: Int = 0): View {
         val p = ui.p
         // O bloco da música fica dentro de uma moldura com recuo à esquerda: parece "dentro" do álbum
         val outer = convertView ?: android.widget.FrameLayout(ui.ctx).apply {
@@ -553,7 +581,7 @@ class TrackAdapter(
         h.byApp.visibility = if (t.byApp) View.VISIBLE else View.GONE
         val hasLyrics = t.ttmlId != null || t.lrcId != null
         val isSel = keyOf(t) in selected
-        fill(row, if (isSel) p.primaryContainer else p.surface, 18)
+        fillSegment(row, if (isSel) p.primaryContainer else p.surface, segment)
         if (isSel) {
             // Selecionada: o ícone vira um "visto" na cor principal
             h.badge.setImageDrawable(ui.ctx.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(p.onPrimary) })

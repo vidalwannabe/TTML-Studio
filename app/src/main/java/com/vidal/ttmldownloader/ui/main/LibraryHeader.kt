@@ -40,13 +40,14 @@ internal class LibraryHeader(private val a: MainActivity) {
                     }, ui.lp(h = ui.dp(28)))
                     addView(ui.text("Synced lyrics for your music", 13f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
                 }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                // Rescan (relê tudo do zero) ao lado do botão de Settings, no mesmo estilo
-                rescanButton = ui.iconButton(R.drawable.ic_refresh, p.onSurfaceVariant, "Rescan all folders", p.surface, 40).apply {
+                // Rescan (relê tudo do zero) num círculo tonal e Settings num quadrado arredondado no
+                // terceiro tom: formatos e cores diferentes, como no M3 Expressive
+                rescanButton = ui.iconButton(R.drawable.ic_refresh, p.onSecondaryContainer, "Rescan all folders", p.secondaryContainer, 48).apply {
                     setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); rescan(full = true) }
                 }
                 addView(rescanButton)
                 addView(ui.hgap(8))
-                settingsButton = ui.iconButton(R.drawable.ic_settings, p.onSurfaceVariant, "Settings", p.surface, 40).apply {
+                settingsButton = ui.iconButton(R.drawable.ic_settings, p.onTertiaryContainer, "Settings", p.tertiaryContainer, 48, radiusDp = 16).apply {
                     setOnClickListener { openSettings() }
                 }
                 addView(settingsButton)
@@ -57,7 +58,7 @@ internal class LibraryHeader(private val a: MainActivity) {
             addView(libraryHeader)
             libraryHeader.addView(ui.horizontal().apply {
                 setPadding(ui.dp(4), ui.dp(4), ui.dp(4), 0)
-                addView(ui.text("Songs", 21f, p.onSurface, ui.bold), ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.text("Songs", 26f, p.onSurface, ui.bold).apply { letterSpacing = -0.01f }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 scanSpinner = ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
                     indeterminateTintList = ColorStateList.valueOf(p.primary)
                     visibility = View.GONE
@@ -80,7 +81,7 @@ internal class LibraryHeader(private val a: MainActivity) {
             val searchRow = ui.horizontal()
             libraryHeader.addView(searchRow, ui.lp().apply { topMargin = ui.dp(12) })
             searchRow.addView(ui.horizontal().apply {
-                background = ui.rounded(p.surface, 50)
+                background = ui.rounded(p.surfaceVariant, 50)
                 setPadding(ui.dp(16), 0, ui.dp(6), 0)
                 addView(ui.icon(R.drawable.ic_search, p.onSurfaceVariant, 20))
                 val box = EditText(context).apply {
@@ -110,7 +111,7 @@ internal class LibraryHeader(private val a: MainActivity) {
                 addView(box, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(clear)
             }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            sortButton = ui.iconButton(R.drawable.ic_sort, p.onSurfaceVariant, "", p.surface, 48).apply {
+            sortButton = ui.iconButton(R.drawable.ic_sort, p.onSecondaryContainer, "", p.secondaryContainer, 48, radiusDp = 16).apply {
                 setOnClickListener { showSortMenu(it) }
             }
             searchRow.addView(ui.hgap(8))
@@ -267,7 +268,7 @@ internal class LibraryHeader(private val a: MainActivity) {
         if (!rescanButtonReady) return
         val b = rescanButton
         b.isEnabled = !scanning
-        val tone = if (scanning) Tone(ui.alpha(p.surface, 0.6f), ui.alpha(p.onSurfaceVariant, 0.38f)) else Tone(p.surface, p.onSurfaceVariant)
+        val tone = if (scanning) Tone(ui.alpha(p.secondaryContainer, 0.5f), ui.alpha(p.onSecondaryContainer, 0.38f)) else Tone(p.secondaryContainer, p.onSecondaryContainer)
         ui.toneTo(b, tone, 50) { fg -> b.drawable?.setTint(fg) }
     }
 }

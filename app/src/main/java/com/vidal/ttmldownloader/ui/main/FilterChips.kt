@@ -48,10 +48,11 @@ internal class FilterChips(private val a: MainActivity) {
             val n = counts[i]
             if (f.hideEmpty && n == 0 && !loading && !sel) continue
             // Desligado: fundo branco (como a busca). Ligado: um tom de destaque mais forte.
-            val tone = if (sel) Tone(p.chipSelected, p.onPrimaryContainer) else Tone(p.surface, p.onSurfaceVariant)
+            // Chips do M3: o escolhido no secondary container; os outros só com contorno
+            val tone = if (sel) Tone(p.secondaryContainer, p.onSecondaryContainer) else Tone(0x00000000, p.onSurfaceVariant)
             chips.addView(ui.horizontal().apply {
                 isClickable = true
-                background = ui.touchable(tone.container, 50, tone.content)
+                background = ui.touchable(tone.container, 12, tone.content, stroke = if (sel) null else p.outlineStrong)
                 setPadding(ui.dp(if (sel) 10 else 14), ui.dp(7), ui.dp(14), ui.dp(7))
                 if (sel) { addView(ui.icon(R.drawable.ic_check, tone.content, 16)); addView(ui.hgap(6)) }
                 if (loading) {

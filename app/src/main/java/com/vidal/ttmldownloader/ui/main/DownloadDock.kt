@@ -37,7 +37,7 @@ internal class DownloadDock(private val a: MainActivity) {
         val tone = if (paused) Tone(p.successContainer, p.success) else Tone(p.warningContainer, p.warning)
         val wasPaused = pauseButton.contentDescription == "Resume"
         pauseButton.setImageDrawable(getDrawable(if (paused) R.drawable.ic_play else R.drawable.ic_pause)!!.mutate())
-        ui.toneTo(pauseButton, tone, 50) { fg -> pauseButton.drawable?.setTint(fg) }
+        ui.toneTo(pauseButton, tone, 20) { fg -> pauseButton.drawable?.setTint(fg) }
         pauseButton.contentDescription = if (paused) "Resume" else "Pause"
         if (paused != wasPaused && !swap) ui.pulse(pauseButton)
     }
@@ -81,7 +81,7 @@ internal class DownloadDock(private val a: MainActivity) {
             visibility = View.GONE
         }
         dock = ui.vertical().apply {
-            background = ui.rounded(p.surface, 28)
+            background = ui.rounded(p.surfaceLow, 32)
             // Sombra um pouco maior, para o cartão se destacar da página nos dois temas
             elevation = ui.dp(12).toFloat()
             setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))

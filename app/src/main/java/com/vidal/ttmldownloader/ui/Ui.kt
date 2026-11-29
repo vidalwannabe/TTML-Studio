@@ -33,6 +33,8 @@ class Ui(val ctx: Context, val p: Palette) {
     companion object {
         /** Raio do destaque de toque das linhas nos cartões de toggles: 28 (cartão) − 8 (margem). */
         const val ROW_RADIUS = 20
+        /** Marca dos grupos de [toggleCard]. */
+        const val GROUP = "group"
     }
 
     fun dp(v: Number): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics).toInt()
@@ -46,6 +48,20 @@ class Ui(val ctx: Context, val p: Palette) {
     }
 
     /** Fundo arredondado que mostra o "toque" (ripple) na cor do texto. */
+    /** Cantos de um item num grupo (M3 Expressive): grandes nas pontas do grupo, pequenos entre os itens. */
+    fun segmentRadii(index: Int, count: Int, bigDp: Number = 24, smallDp: Number = 6): FloatArray {
+        val big = dp(bigDp).toFloat(); val small = dp(smallDp).toFloat()
+        val top = if (index == 0) big else small
+        val bottom = if (index == count - 1) big else small
+        return floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
+    }
+
+    /** Fundo com toque e os cantos de [radii] (8 valores, como em GradientDrawable.cornerRadii). */
+    fun touchableShape(color: Int, radii: FloatArray, rippleOn: Int = p.onSurface): Drawable =
+        RippleDrawable(ColorStateList.valueOf(alpha(rippleOn, 0.14f)),
+            GradientDrawable().apply { setColor(color); cornerRadii = radii },
+            GradientDrawable().apply { setColor(0xFFFFFFFF.toInt()); cornerRadii = radii })
+
     fun touchable(color: Int, radiusDp: Number, rippleOn: Int = p.onSurface, stroke: Int? = null): Drawable =
         RippleDrawable(ColorStateList.valueOf(alpha(rippleOn, 0.14f)), rounded(color, radiusDp, stroke), rounded(0xFFFFFFFF.toInt(), radiusDp))
 
@@ -205,7 +221,7 @@ class Ui(val ctx: Context, val p: Palette) {
     fun primaryButton(label: String, res: Int): LinearLayout = button(label, res, Tone(p.primary, p.onPrimary), 56, 17f)
 
     /** Botão de cor suave (ações secundárias). */
-    fun tonalButton(label: String, res: Int): LinearLayout = button(label, res, Tone(p.primaryContainer, p.onPrimaryContainer), 48, 15f)
+    fun tonalButton(label: String, res: Int): LinearLayout = button(label, res, Tone(p.secondaryContainer, p.onSecondaryContainer), 48, 15f)
 
     fun button(label: String, res: Int?, tone: Tone, heightDp: Int, sp: Float): LinearLayout = horizontal().apply {
         gravity = Gravity.CENTER
@@ -303,7 +319,7 @@ class Ui(val ctx: Context, val p: Palette) {
                     setColor(p.primary); cornerRadius = dp(16).toFloat(); setSize(dp(52), dp(32))
                 })
                 addState(intArrayOf(), GradientDrawable().apply {
-                    setColor(p.surfaceVariant); setStroke(dp(2), p.onSurfaceVariant)
+                    setColor(p.surfaceVariant); setStroke(dp(2), p.outlineStrong)
                     cornerRadius = dp(16).toFloat(); setSize(dp(52), dp(32))
                 })
             }
@@ -312,15 +328,19 @@ class Ui(val ctx: Context, val p: Palette) {
             // A bolinha fica numa área de 26 x 32 dp nos dois estados (2 x 26 = 52, a largura do
             // trilho) e sem "padding": com o InsetDrawable de antes, o Android descontava o inset
             // da largura da bolinha, a medida mudava com o estado e a chave saía cortada.
-            fun knob(color: Int, size: Int) = android.graphics.drawable.LayerDrawable(arrayOf(
-                GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL; setColor(color); setSize(dp(size), dp(size))
-                    setStroke(maxOf(1, dp(1.5)), alpha(p.onSurfaceVariant, 0.45f))
-                },
-            )).apply { setLayerInset(0, dp((26 - size) / 2.0), dp((32 - size) / 2.0), dp((26 - size) / 2.0), dp((32 - size) / 2.0)) }
+            // Ligada: bolinha grande com um visto (M3); desligada: bolinha menor no contorno forte
+            fun knob(color: Int, size: Int, check: Boolean) = android.graphics.drawable.LayerDrawable(
+                listOfNotNull(
+                    GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color); setSize(dp(size), dp(size)) },
+                    if (check) ctx.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(p.primary) } else null,
+                ).toTypedArray<Drawable>(),
+            ).apply {
+                setLayerInset(0, dp((26 - size) / 2.0), dp((32 - size) / 2.0), dp((26 - size) / 2.0), dp((32 - size) / 2.0))
+                if (check) setLayerInset(1, dp(5), dp(8), dp(5), dp(8))
+            }
             thumbDrawable = android.graphics.drawable.StateListDrawable().apply {
-                addState(on, knob(p.onPrimary, 24))
-                addState(intArrayOf(), knob(p.onSurfaceVariant, 16))
+                addState(on, knob(p.onPrimary, 24, true))
+                addState(intArrayOf(), knob(p.outlineStrong, 16, false))
             }
             thumbTintList = null
             trackTintList = null
@@ -335,7 +355,7 @@ class Ui(val ctx: Context, val p: Palette) {
             // toggles ([toggleCard]) tem 8 dp de margem e raio 28, então a linha tem raio 20. O
             // espaço interno (16 dp dos lados) deixa o texto e a chave alinhados como antes.
             background = touchable(0x00000000, ROW_RADIUS)
-            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setPadding(dp(20), dp(14), dp(16), dp(14))
             setOnClickListener { sw.toggle() }
             addView(vertical().apply {
                 addView(text(title, 15.5f, p.onSurface, medium))
@@ -359,11 +379,23 @@ class Ui(val ctx: Context, val p: Palette) {
      * Cartão de linhas tocáveis (toggles): a mesma margem de 8 dp nos quatro lados. Use
      * [addRow] para pôr as linhas, com um pequeno espaço entre elas.
      */
-    fun toggleCard(): LinearLayout = card().apply { setPadding(dp(8), dp(8), dp(8), dp(8)) }
+    fun toggleCard(): LinearLayout = vertical().apply {
+        layoutParams = lp().apply { bottomMargin = dp(12) }
+        tag = GROUP
+    }
 
-    /** Põe [row] no cartão de [toggleCard], com 4 dp de espaço depois da linha anterior. */
+    /**
+     * Põe [row] no grupo de [toggleCard]: cada linha é um cartão próprio, com 3 dp entre eles e
+     * cantos grandes só nas pontas do grupo (listas do M3 Expressive). Um grupo de uma linha só
+     * fica com os cantos de um cartão normal.
+     */
     fun addRow(card: LinearLayout, row: View) {
-        card.addView(row, lp().apply { if (card.childCount > 0) topMargin = dp(4) })
+        card.addView(row, lp().apply { if (card.childCount > 0) topMargin = dp(3) })
+        val n = card.childCount
+        for (i in 0 until n) {
+            val r = if (n == 1) FloatArray(8) { dp(28).toFloat() } else segmentRadii(i, n)
+            card.getChildAt(i).background = touchableShape(p.surface, r)
+        }
     }
 
     /** Linha só com o título e a chave liga/desliga (sem explicação). */
@@ -371,32 +403,33 @@ class Ui(val ctx: Context, val p: Palette) {
         switchRow(title, "", checked, onChange).apply {
             // tira a linha de explicação vazia
             ((getChildAt(0) as LinearLayout).getChildAt(1)).visibility = View.GONE
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(20), dp(16), dp(16), dp(16))
         }
 
     /** Título de seção (como "Sources" e "Tweaks" na tela Settings). */
-    fun sectionHeader(s: String): TextView = text(s, 14f, p.primary, medium).apply {
+    fun sectionHeader(s: String): TextView = text(s, 14.5f, p.primary, bold).apply {
         setPadding(dp(6), dp(14), dp(6), dp(8))
         letterSpacing = 0.01f
     }
 
     /** Botão redondo só com ícone (voltar, fechar, engrenagem). */
-    fun iconButton(res: Int, color: Int, description: String, fill: Int = 0x00000000, sizeDp: Int = 48): ImageView = ImageView(ctx).apply {
+    fun iconButton(res: Int, color: Int, description: String, fill: Int = 0x00000000, sizeDp: Int = 48, radiusDp: Number = 50): ImageView = ImageView(ctx).apply {
         setImageDrawable(ctx.getDrawable(res)!!.mutate().apply { setTint(color) })
         val pad = dp((sizeDp - 24) / 2)
         setPadding(pad, pad, pad, pad)
-        background = touchable(fill, 50)
+        background = touchable(fill, radiusDp)
         contentDescription = description
         isClickable = true; isFocusable = true
         layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
     }
 
     /** Barra de cima das telas secundárias: botão (voltar ou fechar) e título. */
-    fun topBar(res: Int, description: String, title: String, onClick: () -> Unit): LinearLayout = horizontal().apply {
-        setPadding(dp(8), dp(14), dp(16), dp(6))
-        addView(iconButton(res, p.onSurface, description).apply { setOnClickListener { onClick() } })
-        addView(hgap(8))
-        addView(text(title, 22f, p.onSurface, medium))
+    fun topBar(res: Int, description: String, title: String, large: Boolean = false, onClick: () -> Unit): LinearLayout = horizontal().apply {
+        setPadding(dp(12), dp(14), dp(16), dp(6))
+        // Voltar num círculo tonal (M3 Expressive)
+        addView(iconButton(res, p.onSecondaryContainer, description, p.secondaryContainer).apply { setOnClickListener { onClick() } })
+        addView(hgap(12))
+        addView(if (large) text(title, 28f, p.onSurface, bold).apply { letterSpacing = -0.01f } else text(title, 22f, p.onSurface, medium))
     }
 
     /** Caixinha de marcar arredondada, desenhada aqui para seguir as cores do app. */

@@ -77,6 +77,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     internal lateinit var covers: CoverLoader
     /** Preto puro (Tweaks) quando a tela foi criada: mudou em Settings, a tela é recriada. */
     internal var blackAtCreate = false
+    internal var dynamicAtCreate = true
     internal lateinit var selBar: LinearLayout
     internal lateinit var selText: TextView
     internal lateinit var root: android.widget.FrameLayout
@@ -118,6 +119,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         reloadFolders()
 
         blackAtCreate = prefs.getBoolean("black", false)
+        dynamicAtCreate = prefs.getBoolean("dynamic", true)
         covers = CoverLoader(this, ui.dp(52))
         adapter = TrackAdapter(ui, tracks, covers) { openPreview(it) }
         adapter.canSelect = { !running }
@@ -151,11 +153,11 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         list.adapter = adapter
         adapter.listView = list
         // Apagar todas as letras: botão pequeno, só o ícone, à direita do Download
-        deleteButton = ui.iconButton(R.drawable.ic_delete, p.error, "Delete all lyrics", p.errorContainer, 56).apply {
+        deleteButton = ui.iconButton(R.drawable.ic_delete, p.error, "Delete all lyrics", p.errorContainer, 56, radiusDp = 20).apply {
             setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmDeleteLyrics() }
         }
         // Durante o download: pausar (laranja) e, pausado, continuar (verde)
-        pauseButton = ui.iconButton(R.drawable.ic_pause, p.warning, "Pause", p.warningContainer, 56).apply {
+        pauseButton = ui.iconButton(R.drawable.ic_pause, p.warning, "Pause", p.warningContainer, 56, radiusDp = 20).apply {
             visibility = View.GONE
             setOnClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
@@ -518,7 +520,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         super.onStart()
         // Preto puro mudou em Settings: recria a tela com as cores novas (a procura e o download
         // continuam fora da tela)
-        if (prefs.getBoolean("black", false) != blackAtCreate) { recreate(); return }
+        if (prefs.getBoolean("black", false) != blackAtCreate || prefs.getBoolean("dynamic", true) != dynamicAtCreate) { recreate(); return }
         reloadFolders() // podem ter mudado em Settings
         Updater.onScreenStart(this, ui) // voltou para o app: procura atualização (com Auto update ligado)
         Job.listener = this
