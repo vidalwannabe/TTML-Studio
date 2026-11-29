@@ -127,6 +127,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         list.addHeaderView(buildHeader(), null, false)
         list.addFooterView(buildFooter(), null, false)
         list.adapter = adapter
+        adapter.listView = list
         // Apagar todas as letras: botão pequeno, só o ícone, à direita do Download
         deleteButton = ui.iconButton(R.drawable.ic_delete, p.error, "Delete all lyrics", p.errorContainer, 56).apply {
             setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmDeleteLyrics() }

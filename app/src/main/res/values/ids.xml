@@ -9,4 +9,6 @@
     <!-- Animação de cor em andamento num botão (Ui.toneTo) e destino do fade (Ui.fade) -->
     <item name="tone_anim" type="id" />
     <item name="fade_target" type="id" />
+    <!-- Até quando uma linha da lista está deslizando para o lugar novo (TrackAdapter.flip) -->
+    <item name="move_until" type="id" />
 </resources>

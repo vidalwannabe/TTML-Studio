@@ -193,6 +193,58 @@ class TrackAdapter(
     private val animated = HashSet<String>()
 
     // ---------------------------------------------------------------- seleção
+    /** Lista da tela (para animar as linhas que mudam de lugar ao abrir ou fechar um grupo, em [flip]). */
+    var listView: android.widget.ListView? = null
+
+    /**
+     * Abre ou fecha um grupo com animação: guarda onde cada linha visível estava, aplica [change] e,
+     * no próximo desenho, faz cada linha que mudou de lugar deslizar da posição antiga para a nova.
+     * Assim as linhas abaixo do grupo descem (ou sobem) junto com as que entram ou saem, em vez de
+     * pular de uma vez. Linhas que vêm de fora da tela acompanham o maior deslocamento.
+     */
+    private fun flip(change: () -> Unit) {
+        val lv = listView
+        if (lv == null || !lv.isLaidOut) { change(); return }
+        val before = HashMap<String, Int>()
+        for (i in 0 until lv.childCount) {
+            val c = lv.getChildAt(i)
+            (c.getTag(R.id.anim_row) as? String)?.let { before[it] = c.top }
+        }
+        change()
+        lv.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                lv.viewTreeObserver.removeOnPreDrawListener(this)
+                val moved = ArrayList<Pair<View, Int>>()
+                var maxDy = 0
+                var firstMovedTop = Int.MAX_VALUE
+                for (i in 0 until lv.childCount) {
+                    val c = lv.getChildAt(i)
+                    val old = before[c.getTag(R.id.anim_row) as? String ?: continue] ?: continue
+                    val dy = old - c.top
+                    if (dy == 0) continue
+                    moved += c to dy
+                    if (kotlin.math.abs(dy) > kotlin.math.abs(maxDy)) maxDy = dy
+                    firstMovedTop = minOf(firstMovedTop, c.top)
+                }
+                // Fechando: linhas que estavam fora da tela, abaixo, sobem junto com as outras
+                if (maxDy > 0) for (i in 0 until lv.childCount) {
+                    val c = lv.getChildAt(i)
+                    val k = c.getTag(R.id.anim_row) as? String ?: continue
+                    if (k !in before && c.top > firstMovedTop) moved += c to maxDy
+                }
+                val until = android.os.SystemClock.uptimeMillis() + MOVE_MS
+                for ((c, dy) in moved) {
+                    c.animate().cancel()
+                    c.alpha = 1f
+                    c.translationY = dy.toFloat()
+                    c.setTag(R.id.move_until, until)
+                    c.animate().translationY(0f).setDuration(MOVE_MS).setInterpolator(android.view.animation.DecelerateInterpolator(1.5f)).start()
+                }
+                return true
+            }
+        })
+    }
+
     /** Músicas selecionadas (chave = pasta mãe + id da música). Vazio = nada selecionado. */
     val selected = linkedSetOf<String>()
     /** Chamado quando um álbum (ou artista) é aberto (a tela passa as músicas para a frente da leitura). */
@@ -320,6 +372,8 @@ class TrackAdapter(
             v.animate().alpha(1f).translationY(0f).setDuration(200).start()
         } else if (inside && rowKey in animated && showing) {
             // A mesma linha, no mesmo lugar, ainda entrando: deixa a animação terminar
+        } else if (showing && (v.getTag(R.id.move_until) as? Long ?: 0L) > now) {
+            // A mesma linha ainda deslizando para o lugar novo ([flip]): deixa terminar
         } else if (v.alpha != 1f || v.translationY != 0f) {
             v.animate().cancel(); v.alpha = 1f; v.translationY = 0f
         }
@@ -409,11 +463,11 @@ class TrackAdapter(
                     openedKey = r.key; openedAt = android.os.SystemClock.uptimeMillis()
                     animated.clear()
                     onAlbumOpened(shown)
-                    refresh()
+                    flip { refresh() }
                 } else {
                     openedKey = null
                     animated.clear()
-                    refresh()
+                    flip { refresh() }
                 }
             }
         }
@@ -634,6 +688,9 @@ class TrackAdapter(
     }
 
     companion object {
+        /** Duração do deslize das linhas que mudam de lugar ao abrir ou fechar um grupo (ms). */
+        private const val MOVE_MS = 220L
+
         /** Recuo à esquerda de cada nível aninhado (dp). */
         private const val INDENT = 28
     }
