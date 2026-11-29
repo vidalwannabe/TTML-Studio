@@ -105,11 +105,13 @@ class Filter(val key: String, val label: String, val slow: Boolean = false, val 
         val TTML = Filter("ttml", "TTML") { it.ttmlId != null }
         val LRC = Filter("lrc", "LRC") { it.lrcId != null }
         val BOTH = Filter("both", "Both", hideEmpty = true) { it.ttmlId != null && it.lrcId != null }
+        val WORD = Filter("word", "Word-synced", slow = true, hideEmpty = true) { it.lyricsRead && it.lyricSync == Sync.WORD }
         val LINE = Filter("line", "Line-synced", slow = true, hideEmpty = true) { it.lyricsRead && it.lyricSync == Sync.LINE }
+        val PLAIN = Filter("plain", "Plain lyrics", slow = true, hideEmpty = true) { it.lyricsRead && it.lyricSync == Sync.NONE }
         val CENSORED = Filter("censored", "Censored", slow = true, hideEmpty = true) { it.lyricsRead && it.censored }
 
         /** Filtros fixos, na ordem dos chips. Os filtros por pasta vêm depois ([folder]). */
-        val FIXED = listOf(ALL, WITH, WITHOUT, ERRORS, TTML, LRC, BOTH, LINE, CENSORED)
+        val FIXED = listOf(ALL, WITH, WITHOUT, ERRORS, TTML, LRC, BOTH, WORD, LINE, PLAIN, CENSORED)
 
         /** Só as músicas de uma das pastas escolhidas. */
         fun folder(f: MusicFolder) = Filter("folder:" + f.docId, f.name) { it.root == f.docId }
