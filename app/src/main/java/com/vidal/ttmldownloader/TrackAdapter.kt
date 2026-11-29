@@ -678,15 +678,10 @@ class TrackAdapter(
                 addView(tags, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
             }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             // Lápis à direita: abre a letra em tela cheia (prévia e ajuste de tempo). Botão com fundo
-            // próprio e uma sombra leve, para ter relevo; fica inteiro dentro do card (antes, uma
-            // margem negativa o levava para o espaço interno do card, que cortava o círculo)
-            val edit = ui.iconButton(R.drawable.ic_edit, p.onSurfaceVariant, "Open the lyrics", p.surfaceVariant, 40).apply {
-                elevation = ui.dp(3).toFloat()
-            }
+            // próprio, sem sombra; fica inteiro dentro do card (antes, uma margem negativa o levava
+            // para o espaço interno do card, que cortava o círculo)
+            val edit = ui.iconButton(R.drawable.ic_edit, p.onSurfaceVariant, "Open the lyrics", p.surfaceVariant, 40)
             addView(edit, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { gravity = android.view.Gravity.CENTER_VERTICAL; leftMargin = ui.dp(8) })
-            // A sombra do botão passa um pouco da borda dele: o card não corta
-            clipToPadding = false
-            clipChildren = false
             tag = SongHolder(badge, byApp, title, status, tags, ttmlTag, lrcTag, instr, edit)
             }
             addView(inner, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
