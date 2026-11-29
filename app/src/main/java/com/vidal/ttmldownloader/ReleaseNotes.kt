@@ -6,6 +6,10 @@ package com.vidal.ttmldownloader
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "2.69" to listOf(
+            "Lyrics sync is read in the background and keeps its progress, so filters load once and stay fast.",
+            "Smoother song list and lyrics editor.",
+        ),
         "2.62" to listOf(
             "Filters load faster.",
         ),

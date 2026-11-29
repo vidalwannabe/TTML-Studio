@@ -12,7 +12,6 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -377,7 +376,12 @@ class LyricsPreviewActivity : Activity() {
     private fun update() {
         val mp = player ?: return
         val real = mp.currentPosition.toLong()
-        if (!dragging) { seek.progress = real.toInt(); time.text = fmt(real) + " / " + fmt(mp.duration.toLong()) }
+        if (!dragging) {
+            seek.progress = real.toInt()
+            // O texto do tempo só muda uma vez por segundo (o tick roda a cada 50 ms)
+            val sec = real / 1000
+            if (sec != lastSec) { lastSec = sec; time.text = fmt(real) + " / " + fmt(mp.duration.toLong()) }
+        }
         // Com o ajuste, a letra anda junto: compara os tempos dela com a posição menos o ajuste
         val pos = real - offsetMs
         val idx = LyricsTimeline.currentLine(lines, pos)
@@ -390,8 +394,17 @@ class LyricsPreviewActivity : Activity() {
         // Por palavra: as palavras já cantadas ficam na cor de destaque; as outras, no cinza das próximas linhas
         val line = lines.getOrNull(idx) ?: return
         if (line.words.isEmpty()) return
+        // Só refaz o texto quando mais uma palavra começa (antes, a cada 50 ms)
+        val sung = line.words.count { it.startMs <= pos }
+        if (idx == lastWordsLine && sung == lastSung) return
+        lastWordsLine = idx; lastSung = sung
         lineViews[idx].text = wordSpans(line) { w -> if (w.startMs <= pos) p.primary else upcoming }
     }
+
+    /** Segundo mostrado no tempo, e a linha e o número de palavras já pintados (para não refazer à toa). */
+    private var lastSec = -1L
+    private var lastWordsLine = -1
+    private var lastSung = -1
 
     /** Cinza das linhas que ainda vão ser cantadas (e das palavras ainda não cantadas da linha do momento). */
     private val upcoming get() = ui.alpha(p.onSurfaceVariant, 0.55f)
@@ -402,6 +415,7 @@ class LyricsPreviewActivity : Activity() {
      * próximas em cinza.
      */
     private fun restyle() {
+        lastWordsLine = -1 // a linha do momento precisa ser pintada de novo
         for ((i, tv) in lineViews.withIndex()) {
             val l = lines.getOrNull(i) ?: continue
             tv.alpha = 1f

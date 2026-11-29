@@ -7,17 +7,12 @@ import android.os.Build
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.drawable.ColorDrawable
-import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.os.Bundle
-import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
-import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -26,9 +21,6 @@ import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.NumberFormat
 
 class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listener {
@@ -483,15 +475,24 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
 
     /** Filtros da lista, com a contagem de cada um. Os lentos mostram um indicador até a leitura terminar. */
     private fun renderChips() {
-        chips.removeAllViews()
         val all = filters()
         // O filtro escolhido sumiu (pasta removida): volta para All
         if (all.none { it.key == adapter.filter.key }) adapter.filter = Filter.ALL
         val lyricsDone = tracks.all { it.lyricsRead }
-        for (f in all) {
+        val counts = adapter.counts(all)
+        val pct = infoPercent()
+        // Os chips são refeitos só quando algo neles muda (a leitura em segundo plano pede isto
+        // várias vezes por segundo, e refazer as views a cada vez pesava na rolagem)
+        val sig = all.indices.joinToString("|") { i ->
+            val f = all[i]; "${f.key},${adapter.filter.key == f.key},${!scanning && f.slow && !lyricsDone},${counts[i]}"
+        } + "|$pct|${chipPulse}"
+        if (sig == chipsSig && chips.childCount > 0) return
+        chipsSig = sig
+        chips.removeAllViews()
+        for ((i, f) in all.withIndex()) {
             val sel = adapter.filter.key == f.key
             val loading = !scanning && f.slow && !lyricsDone
-            val n = adapter.count(f)
+            val n = counts[i]
             if (f.hideEmpty && n == 0 && !loading && !sel) continue
             // Desligado: fundo branco (como a busca). Ligado: um tom de destaque mais forte.
             val tone = if (sel) Tone(p.chipSelected, p.onPrimaryContainer) else Tone(p.surface, p.onSurfaceVariant)
@@ -503,7 +504,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
                 if (sel && chipPulse == f.key) { chipPulse = null; post { ui.pulse(this) } }
                 if (loading) {
                     // Ainda lendo os arquivos: o que achou até agora, quanto da leitura já foi e um indicador
-                    val pct = infoPercent()
                     addView(ui.text("${f.label}  ${nf.format(n)}", 13.5f, tone.content, ui.medium))
                     addView(ui.hgap(8))
                     addView(ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
@@ -523,6 +523,9 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             }, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = ui.dp(8) })
         }
     }
+
+    /** O que os chips mostram agora ([renderChips] só refaz as views quando isto muda). */
+    private var chipsSig = ""
 
     /** Quanto da leitura em segundo plano já foi (0 a 99), ou nulo sem leitura. */
     private fun infoPercent(): Int? = InfoJob.percent()

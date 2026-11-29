@@ -1,92 +1,12 @@
 package com.vidal.ttmldownloader
 
-import android.content.ContentResolver
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.provider.DocumentsContract
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-
-/** Contagem do que aconteceu na rodada, para o resumo no fim. */
-class Counts {
-    var ttml = 0; var lrcSynced = 0; var lrcPlain = 0; var none = 0; var hasLrc = 0
-    var errors = 0; var keptLrc = 0; var uncensored = 0
-    /** Fix censored words: letras corrigidas e as que ficaram como estavam ("couldn't fix"). */
-    var fixed = 0; var notFixed = 0
-}
-
-/**
- * Estado do download, guardado fora da tela. O download roda no [DownloadService] e continua
- * mesmo com o app em segundo plano; a tela só mostra este estado quando está aberta.
- */
-object Job {
-    /** As músicas encontradas nas pastas (a tela e o download usam a mesma lista). */
-    val tracks = mutableListOf<Track>()
-
-    @Volatile var running = false
-    @Volatile var stop = false
-    @Volatile var finished = false
-    /**
-     * Download pausado. [pause] fecha as conexões abertas ([Net]) e acorda a thread do download,
-     * que desiste da música atual na hora (sem esperar ela terminar), apaga os temporários dela
-     * e espera [resume]; ao continuar, baixa de novo a música interrompida.
-     */
-    @Volatile var paused = false
-    /** Gravando um arquivo agora ([SafeWrite]): a pausa não interrompe a thread no meio da gravação. */
-    @Volatile var writing = false
-    /** Thread do download (para a pausa acordá-la de uma espera). */
-    @Volatile var worker: Thread? = null
-
-    fun pause() {
-        if (!running || paused) return
-        paused = true
-        Net.blocked = true
-        Net.abortAll()
-        if (!writing) worker?.interrupt()
-    }
-
-    fun resume() { paused = false; Net.blocked = false }
-    /** Só estas músicas (chave = pasta mãe + id); null = todas. */
-    @Volatile var only: Set<String>? = null
-    /** A rodada é o "Fix censored words" (troca os asteriscos), não um download. */
-    @Volatile var fixing = false
-    /** Músicas puladas no download por já terem letra (para o relatório). */
-    @Volatile var skippedHasLyrics = 0
-    /**
-     * Músicas da rodada, as puladas por já terem letra e as que tiveram asteriscos trocados: o
-     * relatório mostra a lista de cada categoria (as outras saem do estado de cada música).
-     */
-    @Volatile var roundTracks: List<Track> = emptyList()
-    @Volatile var skippedTracks: List<Track> = emptyList()
-    val uncensoredTracks: MutableSet<Track> = java.util.Collections.synchronizedSet(LinkedHashSet())
-    /**
-     * Pastas escolhidas ou letras mudaram em outra tela (Settings ou a prévia): a tela principal
-     * precisa reler as pastas quando voltar.
-     */
-    @Volatile var needsRescan = false
-    /** Número de músicas em cada pasta escolhida (docId), contado na última procura. Settings mostra. */
-    val folderCounts: MutableMap<String, Int> = java.util.concurrent.ConcurrentHashMap()
-    @Volatile var done = 0
-    @Volatile var total = 0
-    @Volatile var current: Track? = null
-    var counts = Counts()
-
-    /** O que a tela faz quando algo muda. Fica null quando a tela está fechada. */
-    interface Listener {
-        fun onTrackChanged()
-        fun onProgress()
-    }
-    var listener: Listener? = null
-    var onNotify: (() -> Unit)? = null
-
-    val main = Handler(Looper.getMainLooper())
-}
 
 /** O trabalho de baixar as letras, uma música por vez. Roda numa thread do [DownloadService]. */
 class Downloader(private val ctx: Context) {
@@ -585,75 +505,5 @@ class Downloader(private val ctx: Context) {
     private fun progress() = Job.main.post {
         Job.listener?.onProgress()
         Job.onNotify?.invoke()
-    }
-}
-
-/** Gravação segura de arquivos numa pasta (usada pelo download e pelo ajuste de tempo da prévia). */
-object SafeWrite {
-
-    private fun doc(tree: Uri, id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-
-    /** Nomes e ids dos arquivos da pasta. */
-    private fun children(resolver: ContentResolver, tree: Uri, dirId: String): Map<String, String> {
-        val out = mutableMapOf<String, String>()
-        val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-        resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirId), cols, null, null, null)?.use { c ->
-            while (c.moveToNext()) out[c.getString(1) ?: continue] = c.getString(0)
-        }
-        return out
-    }
-
-    /** Apaga da pasta os arquivos com estes nomes, se existirem (temporários de uma gravação interrompida). */
-    fun cleanup(resolver: ContentResolver, tree: Uri, dirId: String, names: List<String>) {
-        val all = children(resolver, tree, dirId)
-        for (n in names) all[n]?.let { DocumentsContract.deleteDocument(resolver, doc(tree, it)) }
-    }
-
-    private fun sizeOf(resolver: ContentResolver, uri: Uri): Long = resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_SIZE), null, null, null)?.use {
-        if (it.moveToFirst()) it.getLong(0) else -1
-    } ?: -1
-
-    /**
-     * Grava um arquivo sem nunca deixar um pela metade:
-     * 1. escreve tudo em "<nome>.part" na mesma pasta e confere o tamanho;
-     * 2. se já existe "<nome>", renomeia o antigo para "<nome>.old";
-     * 3. renomeia o ".part" para "<nome>" e apaga o ".old".
-     * Se algo falhar no meio, o arquivo antigo continua lá (ou volta ao nome original).
-     * Devolve o id do arquivo novo.
-     */
-    fun write(resolver: ContentResolver, tree: Uri, dirId: String, name: String, data: ByteArray, existingId: String?): String {
-        val dir = doc(tree, dirId)
-        val names = children(resolver, tree, dirId)
-        // Sobras de uma gravação interrompida
-        for (stale in listOf("$name.part", "$name.old")) names[stale]?.let { DocumentsContract.deleteDocument(resolver, doc(tree, it)) }
-
-        val part = DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
-            ?: error("could not create $name.part")
-        try {
-            resolver.openOutputStream(part, "wt")!!.use { it.write(data) }
-            val size = sizeOf(resolver, part)
-            if (size != data.size.toLong()) error("$name.part has $size bytes, expected ${data.size}")
-        } catch (e: Exception) {
-            try { DocumentsContract.deleteDocument(resolver, part) } catch (_: Exception) { }
-            throw e
-        }
-
-        val oldId = existingId ?: names[name]
-        var oldUri: Uri? = null
-        if (oldId != null) {
-            oldUri = DocumentsContract.renameDocument(resolver, doc(tree, oldId), "$name.old") ?: error("could not rename the old $name")
-        }
-        val final = try {
-            DocumentsContract.renameDocument(resolver, part, name) ?: error("could not rename $name.part")
-        } catch (e: Exception) {
-            oldUri?.let { try { DocumentsContract.renameDocument(resolver, it, name) } catch (_: Exception) { } }
-            throw e
-        }
-        val finalName = resolver.query(final, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }
-        if (finalName != name) error("saved as \"$finalName\" instead of \"$name\"")
-        oldUri?.let { try { DocumentsContract.deleteDocument(resolver, it) } catch (_: Exception) { } }
-        return DocumentsContract.getDocumentId(final)
     }
 }

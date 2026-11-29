@@ -240,8 +240,15 @@ class TrackAdapter(
 
     private fun matches(t: Track) = matchesQuery(t) && filter.test(t)
 
-    /** Músicas que passam pelo filtro [f] (e pela busca), para o número do chip. */
-    fun count(f: Filter) = all.count { matchesQuery(it) && f.test(it) }
+    /** O número de cada filtro de [filters], numa passada só pela lista (a busca é conferida uma vez por música). */
+    fun counts(filters: List<Filter>): IntArray {
+        val out = IntArray(filters.size)
+        for (t in all) {
+            if (!matchesQuery(t)) continue
+            for (i in filters.indices) if (filters[i].test(t)) out[i]++
+        }
+        return out
+    }
 
     private fun artistOf(t: Track) = t.artistName.ifEmpty { "Unknown artist" }
 
