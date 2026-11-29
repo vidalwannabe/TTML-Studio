@@ -47,7 +47,7 @@ class DownloadService : Service() {
         if (active) return START_NOT_STICKY
         active = true
 
-        Job.running = true; Job.stop = false; Job.finished = false
+        Job.running = true; Job.stop = false; Job.finished = false; Job.paused = false
         // Só as músicas selecionadas, se houver seleção
         val only = Job.only
         val list = Job.tracks.filter { only == null || "${it.tree}|${it.docId}" in only }
@@ -63,6 +63,7 @@ class DownloadService : Service() {
         }
 
         Thread {
+            Job.worker = Thread.currentThread()
             try {
                 if (Job.fixing) Downloader(this).runFix() else Downloader(this).run()
             } finally {
@@ -75,6 +76,8 @@ class DownloadService : Service() {
     private fun finish() {
         active = false
         Job.running = false
+        Job.paused = false
+        Job.worker = null
         Job.finished = true
         Job.onNotify = null
         Job.listener?.onProgress()
@@ -95,7 +98,7 @@ class DownloadService : Service() {
             this, 1, Intent(this, DownloadService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val title = if (Job.stop) "Stopping after this song…" else if (Job.fixing) "Fixing censored words" else "Downloading lyrics"
+        val title = if (Job.stop) "Stopping after this song…" else if (Job.paused) "Paused" else if (Job.fixing) "Fixing censored words" else "Downloading lyrics"
         val text = "${nf.format(Job.done)} of ${nf.format(Job.total)}" + (Job.current?.let { "  ·  ${it.title}" } ?: "")
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_download)

@@ -49,6 +49,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private var panelMode = Panel.NONE
     private enum class Panel { NONE, PROGRESS, REPORT, FIX, CONVERT, CONVERT_REPORT }
     private lateinit var deleteButton: ImageView
+    /** Pausar / continuar, no lugar da lixeira durante o download. */
+    private lateinit var pauseButton: ImageView
     /** Botões Download e lixeira do cartão flutuante (somem com a lista de uma categoria aberta). */
     private lateinit var buttonsRow: LinearLayout
     /** Categoria do relatório com a lista aberta (o texto da pill tocada); null = lista fechada. */
@@ -66,12 +68,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private lateinit var libraryHeader: LinearLayout
     private lateinit var rescanButton: ImageView
     private lateinit var settingsButton: ImageView
-    /** Linha do logo (com Rescan e Settings), no topo da lista. */
-    private lateinit var logoRow: LinearLayout
-    /** Cópias flutuantes de Rescan e Settings, no canto de cima, quando a linha do logo sai da tela. */
-    private lateinit var floatBar: LinearLayout
-    private lateinit var floatRescan: ImageView
-    private var floatShown = false
     private lateinit var sortButton: ImageView
     private lateinit var download: LinearLayout
     // Progresso (dentro do cartão flutuante)
@@ -143,6 +139,15 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         deleteButton = ui.iconButton(R.drawable.ic_delete, p.error, "Delete all lyrics", p.errorContainer, 56).apply {
             setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmDeleteLyrics() }
         }
+        // Durante o download: pausar (laranja) e, pausado, continuar (verde)
+        pauseButton = ui.iconButton(R.drawable.ic_pause, p.warning, "Pause", p.warningContainer, 56).apply {
+            visibility = View.GONE
+            setOnClickListener {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                if (Job.paused) Job.resume() else Job.pause()
+                updateDockButtons(); renderDock(); Job.onNotify?.invoke()
+            }
+        }
         buildDock()
         // Barra de seleção, fixa no topo: quantas músicas, "Select all" e um X para limpar
         selText = ui.text("", 16f, p.onPrimaryContainer, ui.medium)
@@ -158,43 +163,20 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
             addView(selText, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(ui.textButton("Select all").apply { setTextColor(p.onPrimaryContainer); setOnClickListener { adapter.selectAllVisible() } })
         }
-        // Rescan e Settings flutuantes: aparecem quando a linha do logo sai da tela rolando a lista
-        floatRescan = ui.iconButton(R.drawable.ic_refresh, p.onSurfaceVariant, "Rescan all folders", p.surface, 40).apply {
-            elevation = ui.dp(4).toFloat()
-            setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); rescan(full = true) }
-        }
-        floatBar = ui.horizontal().apply {
-            visibility = View.GONE
-            alpha = 0f
-            // Espaço em volta para a sombra não ser cortada
-            setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(8))
-            clipToPadding = false
-            addView(floatRescan)
-            addView(ui.hgap(8))
-            addView(ui.iconButton(R.drawable.ic_settings, p.onSurfaceVariant, "Settings", p.surface, 40).apply {
-                elevation = ui.dp(4).toFloat()
-                setOnClickListener { openSettings() }
-            })
-        }
-        list.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
-            override fun onScrollStateChanged(v: android.widget.AbsListView?, state: Int) {}
-            override fun onScroll(v: android.widget.AbsListView?, first: Int, visible: Int, total: Int) = updateFloat()
-        })
         root = android.widget.FrameLayout(this).apply {
             setBackgroundColor(p.bg)
             addView(list, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(fabBox, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
-            addView(floatBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
-                topMargin = ui.dp(8); rightMargin = ui.dp(12)
-            })
             addView(selBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
         }
         setContentView(root)
-        // Barras do sistema transparentes: o topo fica abaixo da barra de status e o cartão
-        // flutuante acima da barra de navegação (a lista passa por trás dela)
+        // Barras do sistema transparentes: a lista passa por trás da barra de status (o espaço dela
+        // fica no começo da lista) e da barra de navegação; o cartão flutuante fica acima desta
         ui.edgeToEdge(this)
         ui.onInsets(root) { b ->
-            root.setPadding(b.left, b.top, b.right, 0)
+            root.setPadding(b.left, 0, b.right, 0)
+            list.setPadding(list.paddingLeft, b.top, list.paddingRight, list.paddingBottom)
+            selBar.setPadding(ui.dp(8), ui.dp(6) + b.top, ui.dp(12), ui.dp(6))
             fabBox.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12) + b.bottom)
         }
         renderLayout()
@@ -302,7 +284,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private fun renderSelection() {
         val n = adapter.selected.size
         selBar.visibility = if (n > 0) View.VISIBLE else View.GONE
-        updateFloat()
         selText.text = plural(n, "lyric selected", "lyrics selected")
         deleteButton.contentDescription = if (n > 0) "Delete the selected lyrics" else "Delete all lyrics"
         setDownloadButton()
@@ -354,7 +335,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private fun buildHeader(): View = ui.vertical().apply {
         clipChildren = false // a faixa de chips passa da margem da lista até as bordas da tela
         // Topo: logo, nome, uma frase e a engrenagem (Settings)
-        logoRow = ui.horizontal().apply {
+        addView(ui.horizontal().apply {
             setPadding(ui.dp(4), ui.dp(22), 0, ui.dp(20))
             addView(ImageView(context).apply {
                 setImageDrawable(getDrawable(R.drawable.ic_logo))
@@ -381,8 +362,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
                 setOnClickListener { openSettings() }
             }
             addView(settingsButton)
-        }
-        addView(logoRow)
+        })
 
         // Biblioteca: título, resumo e filtros (somem quando não há pasta escolhida)
         libraryHeader = ui.vertical()
@@ -487,10 +467,9 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private fun renderLayout() {
         val none = MusicFolder.load(prefs).isEmpty()
         fabBox.visibility = if (none) View.GONE else View.VISIBLE
-        deleteButton.visibility = if (running) View.GONE else View.VISIBLE
+        updateDockButtons()
         libraryHeader.visibility = if (none) View.GONE else View.VISIBLE
         rescanButton.visibility = if (none) View.GONE else View.VISIBLE
-        updateFloat()
         renderDock()
         updateRescanButton()
         if (::empty.isInitialized) renderLibrary()
@@ -706,6 +685,17 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         renderDock() // o filtro Censored mostra o botão "Fix censored words"
     }
 
+    /** Lixeira fora do download; pausar/continuar durante ele, nas cores das pills (laranja e verde). */
+    private fun updateDockButtons() {
+        deleteButton.visibility = if (running) View.GONE else View.VISIBLE
+        pauseButton.visibility = if (running) View.VISIBLE else View.GONE
+        val paused = Job.paused
+        val tone = if (paused) Tone(p.successContainer, p.success) else Tone(p.warningContainer, p.warning)
+        pauseButton.setImageDrawable(getDrawable(if (paused) R.drawable.ic_play else R.drawable.ic_pause)!!.mutate().apply { setTint(tone.content) })
+        pauseButton.background = ui.touchable(tone.container, 50, tone.content)
+        pauseButton.contentDescription = if (paused) "Resume" else "Pause"
+    }
+
     private fun setDownloadButton() {
         when {
             running && stop -> ui.setTone(download, Tone(p.surfaceVariant, p.onSurfaceVariant), "Stopping after this song…", R.drawable.ic_hourglass)
@@ -719,8 +709,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
 
     /**
      * Cartão flutuante preso embaixo da tela: em cima, um espaço que muda conforme a situação
-     * ([renderDock]); embaixo, os botões Download e apagar. A [android.animation.LayoutTransition]
-     * anima o cartão abrindo e fechando.
+     * ([renderDock]); embaixo, os botões Download e apagar. [animateDock] anima o cartão mudando de
+     * tamanho e o conteúdo entrando e saindo.
      */
     private fun buildDock() {
         progressTitle = ui.text("", 16f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
@@ -751,16 +741,15 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
             // Sombra um pouco maior, para o cartão se destacar da página nos dois temas
             elevation = ui.dp(12).toFloat()
             setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
-            layoutTransition = android.animation.LayoutTransition().apply {
-                enableTransitionType(android.animation.LayoutTransition.CHANGING)
-                setDuration(180)
-            }
+            // A lista de uma categoria do relatório vai até a borda de baixo, cortada pelos cantos
+            clipToOutline = true
             addView(panel)
             buttonsRow = ui.horizontal()
             addView(buttonsRow.apply {
                 addView(download, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(ui.hgap(10))
                 addView(deleteButton)
+                addView(pauseButton)
             })
         }
         fabBox = ui.vertical().apply {
@@ -794,8 +783,10 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private fun renderDock(force: Boolean = false) {
         if (!::panel.isInitialized) return
         val mode = dockMode()
+        if (mode != panelMode || force) animateDock()
         if (mode != Panel.REPORT) reportCat = null
         buttonsRow.visibility = if (reportCat != null) View.GONE else View.VISIBLE
+        applyReportOpen()
         if (mode != panelMode || force) {
             panelMode = mode
             panel.removeAllViews()
@@ -810,6 +801,48 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
             panel.visibility = if (mode == Panel.NONE) View.GONE else View.VISIBLE
         }
         if (mode == Panel.PROGRESS) updateProgress()
+    }
+
+    /**
+     * Começa uma animação suave (250 ms) para a próxima mudança do cartão flutuante: ele cresce ou
+     * encolhe e o que entra ou sai aparece ou some em fade. A lista de músicas da tela fica de fora.
+     */
+    private fun animateDock() {
+        if (!::root.isInitialized || !root.isLaidOut) return
+        val t = android.transition.TransitionSet().apply {
+            ordering = android.transition.TransitionSet.ORDERING_TOGETHER
+            addTransition(android.transition.ChangeBounds())
+            addTransition(android.transition.Fade())
+            duration = 250
+            interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+            excludeTarget(list, true)
+            excludeChildren(list, true)
+        }
+        android.transition.TransitionManager.beginDelayedTransition(root, t)
+    }
+
+    /**
+     * Com a lista de uma categoria aberta, o cartão perde o espaço de baixo: a lista vai até a
+     * borda (o fim dela tem o mesmo espaço das laterais, por dentro da rolagem).
+     */
+    private fun applyReportOpen() {
+        val open = reportCat != null
+        dock.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), if (open) 0 else ui.dp(12))
+        panel.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), if (open) 0 else ui.dp(12))
+    }
+
+    /** Abre a lista da categoria [cat] do relatório (ou fecha, com null), com animação. */
+    private fun showReportCat(cat: String?) {
+        animateDock()
+        reportCat = cat
+        buttonsRow.visibility = if (cat != null) View.GONE else View.VISIBLE
+        applyReportOpen()
+        fillReportPills()
+        reportListBox?.let { box ->
+            box.removeAllViews()
+            if (cat != null) box.addView(categoryList(categoryTracks(cat)))
+            box.visibility = if (cat != null) View.VISIBLE else View.GONE
+        }
     }
 
     /** Progresso do download (ou do Fix) em andamento ([Job]). */
@@ -828,11 +861,16 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         progressPercent.text = if (total == 0) "" else "${done * 100 / total}%"
         progressTitle.text = when {
             stop -> "Stopping after this song…"
+            Job.paused -> "Paused"
             Job.fixing -> "Fixing censored words…"
             else -> "Downloading lyrics…"
         }
         progressDetail.text = "${nf.format(done)} of ${nf.format(total)}" + (current?.let { "  ·  ${it.title}" } ?: "")
     }
+
+    /** Pills e espaço da lista do relatório aberto (mudam sem refazer o cartão, em [showReportCat]). */
+    private var reportPills: LinearLayout? = null
+    private var reportListBox: android.widget.FrameLayout? = null
 
     /** Relatório da rodada que terminou, com um X para fechar. */
     private fun reportView(): View = ui.vertical().apply {
@@ -856,13 +894,30 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
             // X: fecha a lista aberta; sem lista, fecha o relatório
             addView(ui.iconButton(R.drawable.ic_close, p.onSurfaceVariant, "Close the summary", 0x00000000, 40).apply {
                 setOnClickListener {
-                    if (reportCat != null) reportCat = null else Job.finished = false
-                    renderDock(force = true)
+                    if (reportCat != null) showReportCat(null)
+                    else { Job.finished = false; renderDock(force = true) }
                 }
             })
         })
         val pills = ui.horizontal()
-        // Cada pill abre (e fecha) a lista das músicas da categoria, ainda dentro do cartão
+        reportPills = pills
+        fillReportPills()
+        addView(HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(pills)
+        }, ui.lp().apply { topMargin = ui.dp(10) })
+        val box = android.widget.FrameLayout(context)
+        reportListBox = box
+        reportCat?.let { cat -> box.addView(categoryList(categoryTracks(cat))) }
+        box.visibility = if (reportCat != null) View.VISIBLE else View.GONE
+        addView(box, ui.lp().apply { topMargin = ui.dp(10) })
+    }
+
+    /** Pills do relatório (a da lista aberta fica com as cores invertidas). Cada pill abre ou fecha a lista. */
+    private fun fillReportPills() {
+        val pills = reportPills ?: return
+        pills.removeAllViews()
+        val c = Job.counts
         fun add(n: Int, label: String, t: Tone, always: Boolean = false) {
             if (n == 0 && !always) return
             if (pills.childCount > 0) pills.addView(ui.hgap(6))
@@ -872,8 +927,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
                 contentDescription = "$label, ${nf.format(n)}" + if (on) ", list open" else ""
                 setOnClickListener {
                     it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                    reportCat = if (reportCat == label) null else label
-                    renderDock(force = true)
+                    showReportCat(if (reportCat == label) null else label)
                 }
             })
         }
@@ -892,11 +946,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
             add(Job.skippedHasLyrics, "skipped, had lyrics", neutral)
         }
         add(c.errors, "errors", Tone(p.errorContainer, p.error))
-        addView(HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(pills)
-        }, ui.lp().apply { topMargin = ui.dp(10) })
-        reportCat?.let { cat -> addView(categoryList(categoryTracks(cat)), ui.lp().apply { topMargin = ui.dp(10) }) }
     }
 
     /** Músicas de uma categoria do relatório (pelo texto da pill). */
@@ -949,11 +998,16 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
             }, ui.lp().apply { bottomMargin = ui.dp(4) })
         }
         val rowH = ui.dp(52)
-        val h = minOf(maxOf(1, items.size) * rowH, resources.displayMetrics.heightPixels / 2)
+        // O fim da lista para com o mesmo espaço das laterais do cartão (12 + 6 dp); ao rolar, as
+        // músicas passam por esse espaço até a borda de baixo do cartão
+        val endGap = ui.dp(18)
+        val h = minOf(maxOf(1, items.size) * rowH, resources.displayMetrics.heightPixels / 2) + endGap
         return android.widget.ScrollView(this).apply {
             isVerticalScrollBarEnabled = true
+            clipToPadding = false
+            setPadding(0, 0, 0, endGap)
             addView(box)
-        }.also { it.layoutParams = ui.lp(h = h) }
+        }.also { it.layoutParams = android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h) }
     }
 
     /** Botão "Fix censored words" (com o filtro Censored ligado). */
@@ -981,10 +1035,10 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         addView(ui.hgap(12))
         addView(ui.vertical().apply {
             addView(ui.text("Convert TTML format", 15f, p.onPrimaryContainer, ui.medium))
-            addView(ui.text("To Apple Music format or standard TTML", 12.5f, ui.alpha(p.onPrimaryContainer, 0.75f)))
+            addView(ui.text("To Apple Music or standard TTML", 12.5f, ui.alpha(p.onPrimaryContainer, 0.75f)))
         }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         addView(ui.icon(R.drawable.ic_chevron_right, p.onPrimaryContainer, 20))
-        contentDescription = "Convert TTML format, to Apple Music format or standard TTML"
+        contentDescription = "Convert TTML format, to Apple Music or standard TTML"
         setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmConvert() }
     }
 
@@ -1126,34 +1180,13 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         if (Job.needsRescan) { Job.needsRescan = false; rescan() }
     }
 
-    /** Rescan cinza e sem efeito durante a procura de músicas (o do topo e o flutuante). */
+    /** Rescan cinza e sem efeito durante a procura de músicas. */
     private fun updateRescanButton() {
-        if (!::rescanButton.isInitialized || !::floatRescan.isInitialized) return
-        for (b in listOf(rescanButton, floatRescan)) {
-            b.isEnabled = !scanning
-            b.drawable?.setTint(if (scanning) ui.alpha(p.onSurfaceVariant, 0.38f) else p.onSurfaceVariant)
-            b.background = ui.touchable(if (scanning) ui.alpha(p.surface, 0.6f) else p.surface, 50)
-        }
-    }
-
-    /**
-     * Mostra (com fade) os botões flutuantes quando a linha do logo saiu da tela. Somem com a
-     * linha do logo de volta, com a barra de seleção aberta e sem pastas.
-     */
-    private fun updateFloat() {
-        if (!::floatBar.isInitialized || !::logoRow.isInitialized) return
-        val first = list.getChildAt(0)
-        val past = list.firstVisiblePosition > 0 || (first != null && first.top + logoRow.bottom <= 0)
-        val show = past && selBar.visibility != View.VISIBLE && libraryHeader.visibility == View.VISIBLE // sem pastas, a biblioteca some
-        if (show == floatShown) return
-        floatShown = show
-        floatBar.animate().cancel()
-        if (show) {
-            floatBar.visibility = View.VISIBLE
-            floatBar.animate().alpha(1f).setDuration(150).withEndAction(null).start()
-        } else {
-            floatBar.animate().alpha(0f).setDuration(150).withEndAction { if (!floatShown) floatBar.visibility = View.GONE }.start()
-        }
+        if (!::rescanButton.isInitialized) return
+        val b = rescanButton
+        b.isEnabled = !scanning
+        b.drawable?.setTint(if (scanning) ui.alpha(p.onSurfaceVariant, 0.38f) else p.onSurfaceVariant)
+        b.background = ui.touchable(if (scanning) ui.alpha(p.surface, 0.6f) else p.surface, 50)
     }
 
     /**
@@ -1245,8 +1278,10 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         infoGen++ // para a leitura em segundo plano; ela recomeça quando o download terminar
         startForegroundService(Intent(this, DownloadService::class.java))
         Job.running = true // a tela já mostra "Stop" antes de o serviço começar
+        Job.paused = false
         Job.finished = false; Job.done = 0; Job.total = todo.size; Job.counts = Counts()
         setDownloadButton()
+        updateDockButtons()
         renderDock()
     }
 
@@ -1270,7 +1305,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         // Terminou agora: monta o relatório com os números finais
         renderDock(force = !running && !Job.converting)
         setDownloadButton()
-        deleteButton.visibility = if (running) View.GONE else View.VISIBLE
+        updateDockButtons()
     }
 
     override fun onStart() {

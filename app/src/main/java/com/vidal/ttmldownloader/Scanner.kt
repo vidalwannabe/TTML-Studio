@@ -34,11 +34,17 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         val COVER_NAMES = listOf("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png", "album.jpg", "albumart.jpg")
     }
     private val old = if (ignoreCache) emptyMap() else load()
-    private val fresh = mutableMapOf<String, Dir>()
-    private var read = 0
-    private var reused = 0
+    private val fresh: MutableMap<String, Dir> = java.util.concurrent.ConcurrentHashMap()
+    private val read = java.util.concurrent.atomic.AtomicInteger(0)
+    private val reused = java.util.concurrent.atomic.AtomicInteger(0)
     /** Avisado a cada música achada, com o total até agora (para mostrar a contagem subindo). */
     private var onFound: ((Int) -> Unit)? = null
+    /**
+     * Pastas já lidas em paralelo por [prefetch] (chave = pasta mãe + id). A montagem da lista
+     * ([walk]) usa estas e não lê nada do celular. Pastas que deram erro ficam em [failed].
+     */
+    private val prefetched: MutableMap<String, Dir> = java.util.concurrent.ConcurrentHashMap()
+    private val failed: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()
 
     /**
      * [useCacheOnly]: monta a lista só com o que está guardado, sem ler o celular (abre o app na hora).
@@ -49,6 +55,8 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         val tracks = mutableListOf<Track>()
         val counts = mutableMapOf<String, Int>()
         val errors = mutableListOf<String>()
+        // Lê todas as pastas antes, várias ao mesmo tempo; depois monta a lista na ordem de sempre
+        if (!useCacheOnly) prefetch(folders)
         for (f in folders) {
             val before = tracks.size
             try {
@@ -61,7 +69,51 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
             counts[f.docId] = tracks.size - before
         }
         if (!useCacheOnly) save()
-        return Result(tracks, counts, read, reused, errors)
+        return Result(tracks, counts, read.get(), reused.get(), errors)
+    }
+
+    /** Leituras de pasta ao mesmo tempo. Cada leitura é um pedido ao Android que passa a maior parte do tempo esperando. */
+    private val threads = 6
+
+    /**
+     * Lê as pastas escolhidas e todas as de dentro, [threads] por vez, e guarda em [prefetched].
+     * Usa a mesma regra de [walk] para reaproveitar o que foi guardado: uma pasta sem subpastas
+     * e com a mesma data de modificação não é lida de novo. Avisa [onFound] com o número de
+     * músicas achadas até agora (a ordem da lista é montada depois, por [walk]).
+     */
+    private fun prefetch(folders: List<MusicFolder>) {
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(threads)
+        val pending = java.util.concurrent.atomic.AtomicInteger(0)
+        val lock = Object()
+        val found = java.util.concurrent.atomic.AtomicInteger(0)
+        fun submit(tree: Uri, dirId: String, mtime: Long?) {
+            pending.incrementAndGet()
+            pool.execute {
+                try {
+                    val k = key(tree, dirId)
+                    val cached = old[k]
+                    val dir = if (cached != null && mtime != null && mtime > 0 && cached.mtime == mtime && !cached.hasSubdirs) {
+                        reused.incrementAndGet(); cached
+                    } else {
+                        read.incrementAndGet(); list(tree, dirId, mtime ?: 0)
+                    }
+                    prefetched[k] = dir
+                    val songs = dir.entries.count { !it.isDir && Tags.isAudio(it.name) }
+                    if (songs > 0) {
+                        val n = found.addAndGet(songs)
+                        onFound?.let { cb -> synchronized(lock) { cb(n) } }
+                    }
+                    for (e in dir.entries) if (e.isDir && !e.name.startsWith(".")) submit(tree, e.id, e.mtime)
+                } catch (e: Exception) {
+                    failed[key(tree, dirId)] = e.message ?: e.javaClass.simpleName
+                } finally {
+                    if (pending.decrementAndGet() == 0) synchronized(lock) { lock.notifyAll() }
+                }
+            }
+        }
+        for (f in folders) submit(f.tree, f.docId, null)
+        synchronized(lock) { while (pending.get() > 0) lock.wait(200) }
+        pool.shutdown()
     }
 
     /**
@@ -98,9 +150,8 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         val cached = old[k]
         val dir = when {
             cacheOnly -> cached ?: return false
-            // Pasta sem subpastas e com a mesma data: nada mudou dentro dela
-            cached != null && mtime != null && mtime > 0 && cached.mtime == mtime && !cached.hasSubdirs -> { reused++; cached }
-            else -> { read++; list(tree, dirId, mtime ?: 0) }
+            // Já lida em paralelo por prefetch (que segue a mesma regra de reaproveitar o guardado)
+            else -> prefetched[k] ?: error(failed[k] ?: "can't read the folder")
         }
         fresh[k] = dir
         val files = dir.entries.filter { !it.isDir }
@@ -119,7 +170,6 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
                 val base = e.name.substringBeforeLast('.')
                 val t = ttml[base]; val l = lrc[base]
                 out.add(Track(tree, dirId, e.id, e.name, folder, t?.id, l?.id, cover, e.mtime, t?.mtime ?: 0, l?.mtime ?: 0))
-                onFound?.invoke(out.size)
             }
         }
         return true

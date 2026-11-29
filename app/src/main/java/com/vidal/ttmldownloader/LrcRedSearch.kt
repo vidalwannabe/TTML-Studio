@@ -33,7 +33,7 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
 
     private fun request(q: String): List<Hit> {
         pace()
-        val con = URL("https://lrc.red/search.json?q=" + URLEncoder.encode(q, "UTF-8")).openConnection() as HttpURLConnection
+        val con = Net.open("https://lrc.red/search.json?q=" + URLEncoder.encode(q, "UTF-8"))
         con.setRequestProperty("User-Agent", userAgent)
         con.connectTimeout = 30000; con.readTimeout = 60000
         try {
@@ -43,7 +43,7 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
                 else -> throw IOException("lrc.red search returned HTTP $code")
             }
         } finally {
-            con.disconnect()
+            Net.release(con)
         }
     }
 

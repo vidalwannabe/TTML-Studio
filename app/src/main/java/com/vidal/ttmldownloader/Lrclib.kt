@@ -112,7 +112,7 @@ class Lrclib(private val userAgent: String) {
             val wait = 600 - (System.currentTimeMillis() - last)
             if (wait > 0) Thread.sleep(wait)
             last = System.currentTimeMillis()
-            val con = URL("https://lrclib.net$path?$qs").openConnection() as HttpURLConnection
+            val con = Net.open("https://lrclib.net$path?$qs")
             con.setRequestProperty("User-Agent", userAgent)
             con.connectTimeout = 30000; con.readTimeout = 60000
             try {
@@ -127,7 +127,7 @@ class Lrclib(private val userAgent: String) {
                     else -> throw IOException("LRCLIB returned HTTP $code")
                 }
             } finally {
-                con.disconnect()
+                Net.release(con)
             }
         }
     }

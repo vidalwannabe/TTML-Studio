@@ -6,6 +6,10 @@ package com.vidal.ttmldownloader
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "2.44" to listOf(
+            "Faster song scan: folders are read several at a time.",
+            "Pause and resume downloads.",
+        ),
         "2.36" to listOf(
             "Contact removed.",
         ),

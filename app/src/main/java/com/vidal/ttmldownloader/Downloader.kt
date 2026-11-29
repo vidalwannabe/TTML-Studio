@@ -32,6 +32,25 @@ object Job {
     @Volatile var running = false
     @Volatile var stop = false
     @Volatile var finished = false
+    /**
+     * Download pausado. [pause] fecha as conexões abertas ([Net]) e acorda a thread do download,
+     * que desiste da música atual na hora (sem esperar ela terminar), apaga os temporários dela
+     * e espera [resume]; ao continuar, baixa de novo a música interrompida.
+     */
+    @Volatile var paused = false
+    /** Gravando um arquivo agora ([SafeWrite]): a pausa não interrompe a thread no meio da gravação. */
+    @Volatile var writing = false
+    /** Thread do download (para a pausa acordá-la de uma espera). */
+    @Volatile var worker: Thread? = null
+
+    fun pause() {
+        if (!running || paused) return
+        paused = true
+        Net.abortAll()
+        if (!writing) worker?.interrupt()
+    }
+
+    fun resume() { paused = false }
     /** Só estas músicas (chave = pasta mãe + id); null = todas. */
     @Volatile var only: Set<String>? = null
     /** A rodada é o "Fix censored words" (troca os asteriscos), não um download. */
@@ -107,16 +126,50 @@ class Downloader(private val ctx: Context) {
     fun run() {
         val only = Job.only
         val list = Job.tracks.filter { only == null || "${it.tree}|${it.docId}" in only }
+        eachPausable(list) { processWithRetry(it) }
+        Job.current = null
+        refreshCache()
+    }
+
+    /** A música foi interrompida pela pausa (não é um erro: ela é baixada de novo ao continuar). */
+    private class Paused : RuntimeException("paused")
+
+    /**
+     * Passa por [list] uma música por vez, com pausa: se a pausa interromper uma música, os
+     * temporários dela são apagados e, ao continuar ([Job.resume]), ela é feita de novo.
+     */
+    private fun eachPausable(list: List<Track>, work: (Track) -> Unit) {
         for (t in list) {
-            if (Job.stop) break
-            Job.current = t
-            progress()
-            processWithRetry(t)
+            while (true) {
+                if (Job.stop) return
+                waitWhilePaused()
+                if (Job.stop) return
+                Job.current = t
+                progress()
+                val finished = try { work(t); true } catch (e: Exception) { if (Job.paused) false else throw e }
+                Thread.interrupted() // limpa o aviso da pausa, se ele chegou depois da música terminar
+                if (finished) break
+                cleanupTemp(t)
+                update(t, State.PENDING, "Paused")
+            }
             Job.done++
             progress()
         }
-        Job.current = null
-        refreshCache()
+    }
+
+    /** Espera enquanto o download estiver pausado (ou até o Stop). */
+    private fun waitWhilePaused() {
+        if (!Job.paused) return
+        progress()
+        while (Job.paused && !Job.stop) {
+            try { Thread.sleep(300) } catch (_: InterruptedException) { }
+        }
+        Thread.interrupted()
+    }
+
+    /** Apaga os temporários (.part) que uma música interrompida pode ter deixado na pasta. */
+    private fun cleanupTemp(t: Track) {
+        try { SafeWrite.cleanup(resolver, t.tree, t.dirId, listOf(t.base + ".ttml.part", t.base + ".lrc.part")) } catch (_: Exception) { }
     }
 
     /**
@@ -130,21 +183,20 @@ class Downloader(private val ctx: Context) {
         val list = Job.tracks.filter { only == null || "${it.tree}|${it.docId}" in only }
         // O Fix é pedido de propósito: usa o LRCLIB mesmo com o toggle dele desligado
         val lib = lrclib ?: Lrclib(LRCLIB_UA)
-        for (t in list) {
-            if (Job.stop) break
-            Job.current = t
-            progress()
+        eachPausable(list) { t ->
             var attempt = 0
             while (true) {
                 try { fix(t, lib); break } catch (e: IOException) {
+                    if (Job.paused) throw Paused()
                     if (Job.stop || ++attempt > 3) { c.errors++; update(t, State.ERROR, "Network error: ${e.message}"); break }
                     update(t, State.WORKING, "No connection, waiting for the network…")
                     waitForNetwork()
                     Thread.sleep(2000L * attempt)
-                } catch (e: Exception) { c.errors++; update(t, State.ERROR, "Error: ${e.message}"); break }
+                } catch (e: Exception) {
+                    if (Job.paused) throw Paused()
+                    c.errors++; update(t, State.ERROR, "Error: ${e.message}"); break
+                }
             }
-            Job.done++
-            progress()
         }
         Job.current = null
         refreshCache()
@@ -198,6 +250,7 @@ class Downloader(private val ctx: Context) {
                 process(t)
                 return
             } catch (e: IOException) {
+                if (Job.paused) throw Paused()
                 if (Job.stop || ++attempt > 3) {
                     c.errors++; update(t, State.ERROR, "Network error: ${e.message}")
                     return
@@ -206,6 +259,7 @@ class Downloader(private val ctx: Context) {
                 waitForNetwork()
                 Thread.sleep(2000L * attempt)
             } catch (e: Exception) {
+                if (Job.paused) throw Paused()
                 c.errors++; update(t, State.ERROR, "Error: ${e.message}")
                 return
             }
@@ -284,7 +338,7 @@ class Downloader(private val ctx: Context) {
     private fun fromLrcRed(t: Track, isrc: String): ByteArray? {
         var tries = 0
         while (true) {
-            val con = URL("https://lrc.red/s/$isrc.ttml").openConnection() as HttpURLConnection
+            val con = Net.open("https://lrc.red/s/$isrc.ttml")
             con.setRequestProperty("User-Agent", ua)
             con.connectTimeout = 30000; con.readTimeout = 60000
             try {
@@ -304,7 +358,7 @@ class Downloader(private val ctx: Context) {
                     else -> { c.errors++; update(t, State.ERROR, "HTTP error $code from lrc.red"); return null }
                 }
             } finally {
-                con.disconnect()
+                Net.release(con)
             }
         }
     }
@@ -466,8 +520,11 @@ class Downloader(private val ctx: Context) {
     } catch (_: Exception) { null }
 
     /** Grava pelo [SafeWrite], na pasta da música. Devolve o id do arquivo novo. */
-    private fun writeSafely(t: Track, name: String, data: ByteArray, existingId: String?): String =
-        SafeWrite.write(resolver, t.tree, t.dirId, name, data, existingId)
+    private fun writeSafely(t: Track, name: String, data: ByteArray, existingId: String?): String {
+        // A pausa não interrompe a thread no meio da gravação (o arquivo nunca fica pela metade)
+        Job.writing = true
+        try { return SafeWrite.write(resolver, t.tree, t.dirId, name, data, existingId) } finally { Job.writing = false }
+    }
 
     private fun update(t: Track, state: State, s: String) = Job.main.post {
         t.state = state; t.status = s
@@ -493,6 +550,12 @@ object SafeWrite {
             while (c.moveToNext()) out[c.getString(1) ?: continue] = c.getString(0)
         }
         return out
+    }
+
+    /** Apaga da pasta os arquivos com estes nomes, se existirem (temporários de uma gravação interrompida). */
+    fun cleanup(resolver: ContentResolver, tree: Uri, dirId: String, names: List<String>) {
+        val all = children(resolver, tree, dirId)
+        for (n in names) all[n]?.let { DocumentsContract.deleteDocument(resolver, doc(tree, it)) }
     }
 
     private fun sizeOf(resolver: ContentResolver, uri: Uri): Long = resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_SIZE), null, null, null)?.use {
