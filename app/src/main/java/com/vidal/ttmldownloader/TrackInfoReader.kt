@@ -25,7 +25,8 @@ import java.util.concurrent.atomic.AtomicLong
 class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean = false) {
 
     private val file = cacheFile(ctx)
-    private val old: Map<String, Pair<Long, String>> = if (ignoreCache) emptyMap() else load(file)
+    /** Cache guardado, lido só quando a leitura começa (na thread dela, nunca na principal). */
+    private val old: Map<String, Pair<Long, String>> by lazy { if (ignoreCache) emptyMap() else load(file) }
     private val fresh: MutableMap<String, Pair<Long, String>> = ConcurrentHashMap()
     /** Músicas que ainda faltam ler, na ordem de leitura. Sempre usada dentro de synchronized(queue). */
     private val queue = LinkedList<Track>()
@@ -67,9 +68,11 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
                     done.incrementAndGet()
                     val now = System.currentTimeMillis(); val last = lastReport.get()
                     if (now - last >= 400 && lastReport.compareAndSet(last, now)) onProgress()
-                    // Guarda o progresso a cada segundo: se o app for encerrado, a próxima leitura continua daqui
+                    // Guarda o progresso de tempos em tempos: se o app for encerrado, a próxima leitura
+                    // continua daqui. Era a cada segundo, mas cada gravação refaz o arquivo inteiro
+                    // (megabytes com bibliotecas grandes) e pesava na memória durante a leitura
                     val saved = lastSave.get()
-                    if (now - saved >= 1000 && lastSave.compareAndSet(saved, now)) save(complete = false)
+                    if (now - saved >= SAVE_MS && lastSave.compareAndSet(saved, now)) save(complete = false)
                 }
             }
         }
@@ -96,6 +99,10 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         private const val TAG = "TrackInfoReader"
         /** Letras lidas ao mesmo tempo (a maior parte do tempo é a espera para abrir cada arquivo). */
         private const val THREADS = 10
+        /** Intervalo entre as gravações do progresso (ms). */
+        private const val SAVE_MS = 10_000L
+        /** Uma gravação por vez, de qualquer leitura (uma cancelada e uma nova podiam gravar juntas). */
+        private val SAVE_LOCK = Any()
         private val LRC_MARKS = Regex("""\[[^\]]*]|<[^>]*>""")
 
         fun cacheFile(ctx: Context) = File(ctx.filesDir, "info_cache.json")
@@ -182,16 +189,14 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
     private fun readLyrics(t: Track) {
         val ttml = t.ttmlId
         if (ttml != null && t.ttmlFacts == null) {
-            val v = cached(key(t, ttml), t.ttmlMtime) {
-                try { code(ttmlFacts(readText(t, ttml))) } catch (_: Exception) { "N001" }
-            }
+            // Erro ao abrir o arquivo: "Unknown format" agora, mas sem guardar no cache (antes, uma
+            // falha passageira deixava a letra como desconhecida até o arquivo mudar)
+            val v = try { cached(key(t, ttml), t.ttmlMtime) { code(ttmlFacts(readText(t, ttml))) } } catch (_: Exception) { "N001" }
             t.ttmlFacts = facts(v)
         }
         val lrc = t.lrcId
         if (lrc != null && t.lrcFacts == null) {
-            val v = cached(key(t, lrc), t.lrcMtime) {
-                try { code(lrcFacts(readText(t, lrc))) } catch (_: Exception) { "N001" }
-            }
+            val v = try { cached(key(t, lrc), t.lrcMtime) { code(lrcFacts(readText(t, lrc))) } } catch (_: Exception) { "N001" }
             t.lrcFacts = facts(v)
         }
     }
@@ -200,15 +205,16 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
      * Grava o cache. Com a leitura completa, fica só o que foi usado agora (some o que é de arquivos
      * que não existem mais). Incompleta, mantém também o que já estava guardado.
      */
-    @Synchronized private fun save(complete: Boolean) {
+    private fun save(complete: Boolean): Unit = synchronized(SAVE_LOCK) {
         if (fresh.isEmpty() && !complete) return
-        val all = if (complete) fresh else old + fresh
-        val o = JSONObject()
-        for ((k, v) in all) o.put(k, JSONArray().put(v.first).put(v.second))
         try {
+            val all = if (complete) fresh else old + fresh
+            val o = JSONObject()
+            for ((k, v) in all) o.put(k, JSONArray().put(v.first).put(v.second))
             val tmp = File(file.path + ".part")
             tmp.writeText(o.toString())
-            tmp.renameTo(file)
-        } catch (_: Exception) {}
+            if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
+            Unit
+        } catch (e: Throwable) { Log.w(TAG, "can't save the cache", e) }
     }
 }

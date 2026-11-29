@@ -34,6 +34,8 @@ object InfoJob {
 
     /** Mudar o número cancela a leitura em andamento (scan, download ou Rescan vão mudar os arquivos). */
     private val gen = java.util.concurrent.atomic.AtomicInteger(0)
+    /** Há um aviso de progresso esperando a thread principal. */
+    private val posted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** Com mais letras que isto para ler, a leitura roda no serviço com notificação. */
     private const val BIG = 300
@@ -66,13 +68,23 @@ object InfoJob {
         if (big) InfoService.start(app)
         listener?.onInfoProgress()
         Thread {
-            r.run(list, cancelled = { my != gen.get() }) {
-                Job.main.post { if (my == gen.get()) { listener?.onInfoProgress(); InfoService.update(app) } }
-            }
-            Job.main.post {
-                if (reader === r) reader = null
-                if (my == gen.get()) listener?.onInfoProgress()
-                if (reader == null) InfoService.stop(app)
+            try {
+                r.run(list, cancelled = { my != gen.get() }) {
+                    // Um aviso por vez: se a tela ainda não tratou o anterior, este é pulado (antes,
+                    // os avisos se acumulavam e a tela ficava travada tratando todos)
+                    if (posted.compareAndSet(false, true)) Job.main.post {
+                        posted.set(false)
+                        if (my == gen.get()) { listener?.onInfoProgress(); InfoService.update(app) }
+                    }
+                }
+            } catch (e: Throwable) {
+                android.util.Log.w("InfoJob", "reading stopped", e)
+            } finally {
+                Job.main.post {
+                    if (reader === r) reader = null
+                    if (my == gen.get()) listener?.onInfoProgress()
+                    if (reader == null) InfoService.stop(app)
+                }
             }
         }.start()
     }
@@ -87,12 +99,19 @@ class InfoService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val n = notification(this)
-        try {
+        // Sempre entra em primeiro plano antes de qualquer outra coisa: um serviço começado com
+        // startForegroundService e parado antes disso faz o Android encerrar o app
+        val ok = try {
+            val n = notification(this)
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else startForeground(ID, n)
-        } catch (_: Exception) { stopSelf() }
-        if (InfoJob.reader == null) stopSelf()
+            true
+        } catch (e: Throwable) { android.util.Log.w("InfoService", "can't start in the foreground", e); false }
+        // Sem primeiro plano, para na hora (a leitura continua sem a notificação)
+        if (!ok) { foreground = false; started = false; stopSelf(); return START_NOT_STICKY }
+        foreground = true
+        // A leitura já terminou (ou nunca precisou dele): para agora, já em primeiro plano
+        if (InfoJob.reader == null || !started) { foreground = false; stopSelf() }
         return START_NOT_STICKY
     }
 
@@ -133,6 +152,8 @@ class InfoService : Service() {
         }
 
         @Volatile private var started = false
+        /** O serviço já chamou startForeground (só então pode ser parado de fora). */
+        @Volatile private var foreground = false
         private var lastUpdate = 0L
 
         /** Começa o serviço (sem efeito se o Android não deixar, por exemplo com o app em segundo plano). */
@@ -150,10 +171,16 @@ class InfoService : Service() {
             try { ctx.getSystemService(NotificationManager::class.java).notify(ID, notification(ctx)) } catch (_: Exception) { }
         }
 
+        /**
+         * Para o serviço. Antes, isto chamava stopService na hora; quando a leitura acabava antes
+         * de o serviço começar (poucas letras, leitura rápida), ele era parado antes de entrar em
+         * primeiro plano e o Android encerrava o app segundos depois. Agora, se ele ainda não
+         * começou, ele mesmo se para assim que começar ([onStartCommand]).
+         */
         fun stop(ctx: Context) {
             if (!started) return
             started = false
-            ctx.stopService(Intent(ctx, InfoService::class.java))
+            if (foreground) { foreground = false; ctx.stopService(Intent(ctx, InfoService::class.java)) }
         }
     }
 }

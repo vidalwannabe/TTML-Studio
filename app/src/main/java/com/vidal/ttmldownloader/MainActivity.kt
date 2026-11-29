@@ -92,6 +92,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
         ui = Ui(this, Palette(this))
         reloadFolders()
 
@@ -473,17 +474,19 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         val pct = infoPercent()
         // Os chips são refeitos só quando algo neles muda (a leitura em segundo plano pede isto
         // várias vezes por segundo, e refazer as views a cada vez pesava na rolagem)
+        // (as contagens ficam fora: durante a leitura elas mudam a cada vez e são trocadas no lugar;
+        // antes, entravam aqui e os chips eram refeitos várias vezes por segundo)
         val sig = all.indices.joinToString("|") { i ->
-            val f = all[i]; "${f.key},${adapter.filter.key == f.key},${!scanning && f.slow && !lyricsDone},${counts[i]}"
+            val f = all[i]; "${f.key},${adapter.filter.key == f.key},${!scanning && f.slow && !lyricsDone},${counts[i] > 0}"
         }
         if (sig == chipsSig && chips.childCount > 0) {
-            // Só a porcentagem da leitura mudou: troca o número, sem refazer os chips (refazer a
-            // faixa a cada 400 ms fazia ela piscar)
             for (tv in chipPct) tv.text = pct?.let { "$it%" } ?: ""
+            for ((i, tv) in chipCount) tv.text = "${all[i].label}  ${nf.format(counts[i])}"
             return
         }
         chipsSig = sig
         chipPct.clear()
+        chipCount.clear()
         chips.removeAllViews()
         for ((i, f) in all.withIndex()) {
             val sel = adapter.filter.key == f.key
@@ -499,7 +502,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
                 if (sel) { addView(ui.icon(R.drawable.ic_check, tone.content, 16)); addView(ui.hgap(6)) }
                 if (loading) {
                     // Ainda lendo os arquivos: o que achou até agora, quanto da leitura já foi e um indicador
-                    addView(ui.text("${f.label}  ${nf.format(n)}", 13.5f, tone.content, ui.medium))
+                    addView(ui.text("${f.label}  ${nf.format(n)}", 13.5f, tone.content, ui.medium).also { chipCount += i to it })
                     addView(ui.hgap(8))
                     addView(ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
                         indeterminateTintList = ColorStateList.valueOf(tone.content)
@@ -508,7 +511,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
                     addView(ui.text(pct?.let { "$it%" } ?: "", 12.5f, ui.alpha(tone.content, 0.75f), ui.medium).also { chipPct += it })
                     contentDescription = "${f.label}, ${nf.format(n)} so far, checking files" + (pct?.let { ", $it percent" } ?: "")
                 } else {
-                    addView(ui.text("${f.label}  ${nf.format(n)}", 13.5f, tone.content, ui.medium))
+                    addView(ui.text("${f.label}  ${nf.format(n)}", 13.5f, tone.content, ui.medium).also { chipCount += i to it })
                 }
                 contentDescription = (contentDescription ?: f.label).toString() + if (sel) ", selected" else ""
                 setOnClickListener {
@@ -523,6 +526,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     private var chipsSig = ""
     /** Textos da porcentagem da leitura nos chips lentos (atualizados no lugar). */
     private val chipPct = mutableListOf<TextView>()
+    /** Texto de cada chip com o número (índice do filtro), trocado no lugar quando só ele muda. */
+    private val chipCount = mutableListOf<Pair<Int, TextView>>()
 
     /** Quanto da leitura em segundo plano já foi (0 a 99), ou nulo sem leitura. */
     private fun infoPercent(): Int? = InfoJob.percent()
@@ -607,11 +612,9 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     /** Contagem à direita do resumo: aparece só durante o scan, depois da primeira leitura. */
     private fun showScanCount() {
         val found = ScanJob.found
-        val pct = ScanJob.preparePercent()
-        val show = ScanJob.running && (found >= 0 || pct != null)
+        val show = ScanJob.running && found >= 0
         ui.fade(scanCount, show)
-        if (show) scanCount.text = if (ScanJob.preparing) "${pct ?: 0}%" else plural(found, "song", "songs")
-        if (::librarySummary.isInitialized && ScanJob.preparing && !deleting) librarySummary.text = "Reading lyrics and covers…"
+        if (show) scanCount.text = plural(found, "song", "songs")
     }
 
     /** Resumo da biblioteca, filtros e mensagem de lista vazia. */
@@ -620,7 +623,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         ui.fade(scanSpinner, scanning)
         showScanCount()
         librarySummary.text = when {
-            ScanJob.preparing && !deleting -> "Reading lyrics and covers…"
             scanning -> "Looking for songs in your folders…"
             n == 0 -> "No songs yet."
             else -> plural(n, "song", "songs") + "  ·  " +
@@ -647,11 +649,19 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         renderDock() // o filtro Censored mostra o botão "Fix censored words"
     }
 
-    /** Lixeira fora do download; pausar/continuar durante ele, nas cores das pills (laranja e verde). */
+    /**
+     * Lixeira fora do download; pausar/continuar durante ele, nas cores das pills (laranja e verde).
+     *
+     * A troca da lixeira com a pausa tinha a própria animação na fileira dos botões. No começo e no
+     * fim do download (ou do Fix), o cartão inteiro também anima ([animateDock]) no mesmo quadro:
+     * as duas animações mexiam nos mesmos botões e uma deixava a outra pela metade (botão
+     * Download cortado em "Dow", a pausa no lugar da lixeira, as pills por cima dos botões).
+     * Agora, com o cartão animando, a troca entra na animação dele.
+     */
     private fun updateDockButtons() {
         // Lixeira e pausa trocam de lugar com fade
         val swap = (deleteButton.visibility == View.VISIBLE) == running
-        if (swap && buttonsRow.isLaidOut) android.transition.TransitionManager.beginDelayedTransition(buttonsRow,
+        if (swap && buttonsRow.isLaidOut && !dockAnimating) android.transition.TransitionManager.beginDelayedTransition(buttonsRow,
             android.transition.AutoTransition().setDuration(ui.quick).setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER))
         deleteButton.visibility = if (running) View.GONE else View.VISIBLE
         pauseButton.visibility = if (running) View.VISIBLE else View.GONE
@@ -771,8 +781,16 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
      * Começa uma animação suave (250 ms) para a próxima mudança do cartão flutuante: ele cresce ou
      * encolhe e o que entra ou sai aparece ou some em fade. A lista de músicas da tela fica de fora.
      */
+    /** O cartão começou uma animação neste quadro ([animateDock]); a troca dos botões entra nela. */
+    private var dockAnimating = false
+
     private fun animateDock() {
         if (!::root.isInitialized || !root.isLaidOut) return
+        // Uma animação do cartão ou dos botões ainda rodando termina antes (senão as duas brigam)
+        android.transition.TransitionManager.endTransitions(buttonsRow)
+        android.transition.TransitionManager.endTransitions(root)
+        dockAnimating = true
+        root.post { dockAnimating = false }
         val t = android.transition.TransitionSet().apply {
             ordering = android.transition.TransitionSet.ORDERING_TOGETHER
             addTransition(android.transition.ChangeBounds())
@@ -781,6 +799,15 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
             excludeTarget(list, true)
             excludeChildren(list, true)
+            // No fim (ou interrompida), refaz o layout do cartão: o ChangeBounds deixa os tamanhos
+            // do meio da animação nos botões até o próximo layout (o "Dow" do botão cortado)
+            addListener(object : android.transition.Transition.TransitionListener {
+                override fun onTransitionEnd(tr: android.transition.Transition) { dock.requestLayout() }
+                override fun onTransitionCancel(tr: android.transition.Transition) { dock.requestLayout() }
+                override fun onTransitionStart(tr: android.transition.Transition) {}
+                override fun onTransitionPause(tr: android.transition.Transition) {}
+                override fun onTransitionResume(tr: android.transition.Transition) {}
+            })
         }
         android.transition.TransitionManager.beginDelayedTransition(root, t)
     }
@@ -890,13 +917,14 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         val okTone = Tone(p.successContainer, p.success)
         val neutral = Tone(p.surfaceVariant, p.onSurfaceVariant)
         if (Job.fixing) {
-            add(c.fixed, "fixed", okTone, always = true)
+            add(c.fixed, "fully fixed", okTone, always = true)
             add(c.uncensored, "words fixed", okTone)
             add(c.notFixed, "couldn't fix", Tone(p.warningContainer, p.warning))
         } else {
             add(c.ttml, "TTML", okTone, always = true)
             add(c.lrcSynced + c.lrcPlain, "LRC", Tone(p.infoContainer, p.info), always = true)
             add(c.none, "missing", Tone(p.warningContainer, p.warning))
+            add(c.instrumental, "instrumental", Tone(p.pinkContainer, p.pink))
             add(c.hasLrc + c.keptLrc, "kept LRC", neutral)
             add(c.uncensored, "words fixed", okTone)
             add(Job.skippedHasLyrics, "skipped, had lyrics", neutral)
@@ -908,9 +936,10 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     private fun categoryTracks(cat: String): List<Track> {
         val round = Job.roundTracks
         return when (cat) {
-            "TTML", "fixed" -> round.filter { it.state == State.TTML }
+            "TTML", "fully fixed" -> round.filter { it.state == State.TTML }
             "LRC" -> round.filter { it.state == State.LRC }
-            "missing" -> round.filter { it.state == State.NONE || it.state == State.INSTRUMENTAL }
+            "missing" -> round.filter { it.state == State.NONE }
+            "instrumental" -> round.filter { it.state == State.INSTRUMENTAL }
             "kept LRC" -> round.filter { it.state == State.HAS_LRC }
             "words fixed" -> round.filter { it in Job.uncensoredTracks }
             "couldn't fix" -> round.filter { it.state == State.NOT_FIXED }
@@ -1058,11 +1087,19 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
 
     /** A leitura da sincronia ([InfoJob]) avançou ou terminou: atualiza os chips e, com um filtro lento escolhido, a lista. */
     override fun onInfoProgress() {
+        // Durante a leitura, a lista e os chips são refeitos no máximo uma vez por segundo (com
+        // bibliotecas grandes, cada vez percorre todas as músicas); no fim, sempre
+        val now = android.os.SystemClock.uptimeMillis()
+        val reading = InfoJob.reader != null
+        if (reading && now - lastInfoRender < 1000) { for (tv in chipPct) tv.text = infoPercent()?.let { "$it%" } ?: ""; return }
+        lastInfoRender = now
         // Filtro lento: a lista muda; senão, só as etiquetas de sincronia das músicas visíveis
         if (adapter.filter.slow) adapter.refresh() else adapter.notifyDataSetChanged()
         renderChips()
         if (adapter.count == 0) renderLibrary()
     }
+
+    private var lastInfoRender = 0L
 
     // ---------------------------------------------------------------- download
 
@@ -1128,9 +1165,10 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         Job.running = true // a tela já mostra "Stop" antes de o serviço começar
         Job.paused = false; Net.blocked = false
         Job.finished = false; Job.done = 0; Job.total = todo.size; Job.counts = Counts()
+        // O cartão começa a animar primeiro; os botões trocam dentro da mesma animação
+        renderDock()
         setDownloadButton()
         updateDockButtons()
-        renderDock()
     }
 
     private fun stopDownload() {

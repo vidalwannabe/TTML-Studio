@@ -37,7 +37,17 @@ class Lrclib(private val userAgent: String) {
 
     private var last = 0L
 
+    /**
+     * Procura a letra. Uma letra falsa de música instrumental ([placeholder]) conta como
+     * instrumental e não é gravada.
+     */
     fun find(title: String, artist: String, album: String?, durationSec: Double?): Outcome {
+        val r = findAny(title, artist, album, durationSec)
+        if (r is Outcome.Found && placeholder(r.lyrics.text, durationSec)) return Outcome.Instrumental
+        return r
+    }
+
+    private fun findAny(title: String, artist: String, album: String?, durationSec: Double?): Outcome {
         // 1. Busca exata: título, artista, álbum e duração.
         val exact = get(title, artist, album, durationSec)
         if (exact != null) {
@@ -133,6 +143,30 @@ class Lrclib(private val userAgent: String) {
     companion object {
         private val FEAT = Regex("""\s*[(\[]\s*(feat|ft|with)\.?\s.*?[)\]]|\s+-\s+(feat|ft)\.?\s.*$""", RegexOption.IGNORE_CASE)
         private val ARTIST_SEP = Regex("""\s*(,|;|&|\bfeat\.?|\bft\.?|\bwith\b)\s*""", RegexOption.IGNORE_CASE)
+
+        /** Linha só com informação da música ("Artist: ...", "Album: ...", "Title: ..."). */
+        private val INFO = Regex("""^(artist|album|title|composer|lyricist|writer|songwriter)s?\s*:.*""", RegexOption.IGNORE_CASE)
+        /** Etiquetas de tempo ou de cabeçalho no começo da linha ([00:12.34], [ar:...]). */
+        private val TAGS = Regex("""^(\s*\[[^\]]*])+""")
+        /** Tempo de uma linha LRC, aceitando minutos com 3 dígitos ([100:40.00]). */
+        private val TIME = Regex("""^\s*\[(\d{1,3}):(\d{2})""")
+
+        /**
+         * Letra falsa, que o LRCLIB guarda para algumas músicas instrumentais: só linhas com o
+         * artista, o álbum e o título, ou com todos os tempos depois do fim da música (como
+         * "[100:40:39.00]Artist: Black Sabbath").
+         */
+        fun placeholder(text: String, durationSec: Double?): Boolean {
+            val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val bodies = lines.map { TAGS.replace(it, "").trim() }.filter { it.isNotEmpty() }
+            if (bodies.isEmpty()) return false
+            if (bodies.all { INFO.matches(it) }) return true
+            if (durationSec != null && durationSec > 0) {
+                val times = lines.mapNotNull { l -> TIME.find(l)?.let { it.groupValues[1].toInt() * 60 + it.groupValues[2].toInt() } }
+                if (times.isNotEmpty() && times.all { it > durationSec + 5 }) return true
+            }
+            return false
+        }
 
         fun cleanTitle(t: String) = FEAT.replace(t, "").trim().ifEmpty { t }
         fun mainArtist(a: String) = ARTIST_SEP.split(a).firstOrNull { it.isNotBlank() }?.trim() ?: a

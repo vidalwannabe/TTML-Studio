@@ -48,7 +48,7 @@ class Downloader(private val ctx: Context) {
 
     fun run() {
         val only = Job.only
-        val list = Job.tracks.filter { only == null || "${it.tree}|${it.docId}" in only }
+        val list = Job.tracks.filter { only == null || it.key in only }
         eachPausable(list) { processWithRetry(it) }
         Job.current = null
         refreshCache()
@@ -103,7 +103,7 @@ class Downloader(private val ctx: Context) {
      */
     fun runFix() {
         val only = Job.only
-        val list = Job.tracks.filter { only == null || "${it.tree}|${it.docId}" in only }
+        val list = Job.tracks.filter { only == null || it.key in only }
         // O Fix é pedido de propósito: usa o LRCLIB mesmo com o toggle dele desligado
         val lib = lrclib ?: Lrclib(LRCLIB_UA)
         eachPausable(list) { t ->
@@ -395,7 +395,7 @@ class Downloader(private val ctx: Context) {
                     update(t, State.LRC, "Downloaded from LRCLIB")
                 }
             }
-            Lrclib.Outcome.Instrumental -> { c.none++; update(t, State.INSTRUMENTAL, "$reason; instrumental on LRCLIB") }
+            Lrclib.Outcome.Instrumental -> { c.instrumental++; Instrumentals.mark(ctx, t, true); update(t, State.INSTRUMENTAL, "$reason; instrumental on LRCLIB") }
             Lrclib.Outcome.NotFound -> { c.none++; update(t, State.NONE, if (reason == "Not on lrc.red") "Not on lrc.red or LRCLIB" else "$reason; not on LRCLIB") }
         }
     }
@@ -497,7 +497,13 @@ class Downloader(private val ctx: Context) {
         try { return SafeWrite.write(resolver, t.tree, t.dirId, name, data, existingId) } finally { Job.writing = false }
     }
 
-    private fun update(t: Track, state: State, s: String) = Job.main.post {
+    private fun update(t: Track, state: State, s: String): Boolean {
+        // Ganhou letra: deixa de ser instrumental
+        if (t.instrumental && (state == State.TTML || state == State.LRC)) Instrumentals.mark(ctx, t, false)
+        return post(t, state, s)
+    }
+
+    private fun post(t: Track, state: State, s: String) = Job.main.post {
         t.state = state; t.status = s
         Job.listener?.onTrackChanged()
     }

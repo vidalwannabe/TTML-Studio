@@ -29,22 +29,6 @@ object ScanJob {
     @Volatile var found = -1
         private set
     var listener: Listener? = null
-    /**
-     * Depois de achar as músicas, a procura lê a sincronia das letras que faltam e carrega as capas
-     * de todos os álbuns, antes de mostrar a lista nova: assim, abrir um álbum pela primeira vez
-     * não mostra etiquetas nem capas carregando. True durante essa parte.
-     */
-    @Volatile var preparing = false
-        private set
-    @Volatile private var prep: TrackInfoReader? = null
-
-    /** Quanto da leitura das letras já foi (0 a 99) enquanto [preparing]; null fora dela. */
-    fun preparePercent(): Int? {
-        val r = prep ?: return null
-        if (!preparing || r.total == 0) return null
-        return minOf(99, r.done.get() * 100 / r.total)
-    }
-
     private var again = false
     private var againFull = false
 
@@ -65,8 +49,7 @@ object ScanJob {
         found = if (cacheOnly) -1 else 0
         Thread {
             var r: Scanner.Result? = null
-            if (cacheOnly) r = try { Scanner(app).scan(folders, useCacheOnly = true) } catch (_: Exception) { null }
-            val scanned = r == null
+            if (cacheOnly) r = try { Scanner(app).scan(folders, useCacheOnly = true) } catch (e: Throwable) { CrashLog.note(app, e); null }
             if (r == null) {
                 found = 0
                 var last = 0L
@@ -77,31 +60,22 @@ object ScanJob {
                         val now = SystemClock.uptimeMillis()
                         if (now - last >= 80) { last = now; Job.main.post { listener?.onScanProgress() } }
                     }
-                } catch (_: Exception) { null }
+                } catch (e: Throwable) { CrashLog.note(app, e); null }
             }
             val result: Scanner.Result = r ?: Scanner.Result(emptyList(), emptyMap(), 0, 0, listOf("music folders"))
-            // Sincronia já guardada: aplicada antes de mostrar, sem abrir arquivos
-            if (!full) TrackInfoReader.applyCached(app, result.tracks)
-            if (scanned) {
-                // Procura de verdade (Rescan, pastas mudaram): lê as letras e as capas agora
-                preparing = true
-                Job.main.post { listener?.onScanProgress() }
-                try {
-                    val reader = TrackInfoReader(app, ignoreCache = full)
-                    prep = reader
-                    reader.run(result.tracks, cancelled = { false }) { Job.main.post { listener?.onScanProgress() } }
-                    CoverLoader.prefetch(app, result.tracks)
-                } catch (_: Exception) { }
-            } else {
-                // Abertura do app com a lista guardada: as capas carregam por trás, sem atrasar a lista
-                Thread { try { CoverLoader.prefetch(app, result.tracks) } catch (_: Exception) { } }.start()
-            }
+            // Sincronia já guardada: aplicada antes de mostrar, sem abrir arquivos. Vale também no
+            // Rescan: cada letra é conferida pela data de modificação, então só as novas ou mudadas
+            // ficam para ler (antes, o Rescan jogava o cache fora e as etiquetas voltavam a carregar)
+            try {
+                TrackInfoReader.applyCached(app, result.tracks)
+                Instrumentals.apply(app, result.tracks)
+            } catch (e: Throwable) { CrashLog.note(app, e) } // sem o cache, a leitura refaz tudo; a procura não pode travar
+            // Capas de todos os álbuns na memória, por trás, sem atrasar a lista
+            Thread { try { CoverLoader.prefetch(app, result.tracks) } catch (_: Throwable) { } }.apply { priority = Thread.MIN_PRIORITY }.start()
             Job.main.post {
                 Job.tracks.clear(); Job.tracks.addAll(result.tracks)
                 Job.folderCounts.clear(); Job.folderCounts.putAll(result.counts)
                 running = false
-                preparing = false
-                prep = null
                 found = -1
                 listener?.onScanDone(result, full)
                 if (again) {
@@ -109,8 +83,7 @@ object ScanJob {
                     again = false; againFull = false
                     request(app, full = f)
                 } else {
-                    // Lê a sincronia das letras logo depois, mesmo com a tela fechada
-                    // (depois de uma procura de verdade, já está tudo lido)
+                    // Lê a sincronia das letras que faltam logo depois, por trás, mesmo com a tela fechada
                     InfoJob.request(app)
                 }
             }

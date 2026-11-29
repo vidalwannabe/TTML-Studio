@@ -50,13 +50,15 @@ class DownloadService : Service() {
         Job.running = true; Job.stop = false; Job.finished = false; Job.paused = false; Net.blocked = false
         // Só as músicas selecionadas, se houver seleção
         val only = Job.only
-        val list = Job.tracks.filter { only == null || "${it.tree}|${it.docId}" in only }
+        val list = Job.tracks.filter { only == null || it.key in only }
         Job.done = 0; Job.total = list.size; Job.counts = Counts(); Job.current = null
         for (t in list) { t.status = ""; t.state = State.PENDING }
         Job.onNotify = { notifyProgress() }
 
-        if (Build.VERSION.SDK_INT >= 29) startForeground(ID, progressNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        else startForeground(ID, progressNotification())
+        try {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(ID, progressNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            else startForeground(ID, progressNotification())
+        } catch (e: Throwable) { android.util.Log.w("DownloadService", "can't start in the foreground", e) }
         // Mantém o processador acordado com a tela apagada (no máximo 6 horas).
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TtmlDownloader:download").apply {
             setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L)
@@ -66,6 +68,10 @@ class DownloadService : Service() {
             Job.worker = Thread.currentThread()
             try {
                 if (Job.fixing) Downloader(this).runFix() else Downloader(this).run()
+            } catch (e: Throwable) {
+                // Um erro no download não pode derrubar o app: a rodada termina com o que já foi feito
+                android.util.Log.w("DownloadService", "download stopped", e)
+                CrashLog.note(this, e)
             } finally {
                 Job.main.post { finish() }
             }

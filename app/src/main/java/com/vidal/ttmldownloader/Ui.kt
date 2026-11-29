@@ -61,6 +61,9 @@ class Palette(ctx: Context) {
     val warningContainer = pick(0xFFFBEBD3.toInt(), 0xFF3F2C0C.toInt())
     val error = pick(0xFFBA1A1A.toInt(), 0xFFFFB4AB.toInt())
     val errorContainer = pick(0xFFFFDAD6.toInt(), 0xFF5C1716.toInt())
+    /** Instrumental (rosa). */
+    val pink = pick(0xFFA3376E.toInt(), 0xFFFFB0D3.toInt())
+    val pinkContainer = pick(0xFFFFD9E8.toInt(), 0xFF5A1D3D.toInt())
 }
 
 /** Um par de cores: fundo e frente (texto ou ícone). */

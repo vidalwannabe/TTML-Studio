@@ -420,7 +420,9 @@ class LyricsPreviewActivity : Activity() {
         for ((i, tv) in lineViews.withIndex()) {
             val l = lines.getOrNull(i) ?: continue
             tv.alpha = 1f
-            val color = when { i < current -> p.primary; i == current -> p.onSurface; else -> upcoming }
+            // Linha do momento: por palavra, cor normal (as palavras cantadas ganham o destaque em
+            // [update]); por linha, já na cor de destaque, como as que passaram
+            val color = when { i < current -> p.primary; i == current -> if (l.words.isEmpty()) p.primary else p.onSurface; else -> upcoming }
             tv.text = if (i < current && l.words.isNotEmpty()) wordSpans(l) { p.primary } else l.text
             // Perto da linha atual (as que estão na tela), a cor muda com uma animação curta
             val near = current >= 0 && kotlin.math.abs(i - current) <= 2

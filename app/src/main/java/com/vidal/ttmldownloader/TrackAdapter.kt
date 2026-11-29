@@ -40,6 +40,8 @@ class Track(
         set(v) { field = v; lrcMtime = 0; lrcFacts = null }
 
     var isrc: String? = null
+    /** O LRCLIB diz que é instrumental ([Instrumentals]); a pill só aparece sem letra. */
+    @Volatile var instrumental = false
     var state: State = State.PENDING
     var status: String = ""
 
@@ -76,7 +78,9 @@ class Track(
     val title by lazy { base.replace(TRACK_NUMBER, "").ifEmpty { base } }
 
     /** Chave do álbum (a pasta da música). */
-    val albumKey get() = "$tree|$dirId"
+    val albumKey by lazy { "$tree|$dirId" }
+    /** Chave da música (pasta mãe + id), montada uma vez (era refeita várias vezes por linha). */
+    val key by lazy { "$tree|$docId" }
     val albumName get() = folder.substringAfterLast("  ·  ")
     val artistName get() = if ("  ·  " in folder) folder.substringBefore("  ·  ") else ""
 
@@ -245,11 +249,10 @@ class TrackAdapter(
                     c.setTag(R.id.move_until, until)
                     c.animate().translationY(0f).setStartDelay(0).setDuration(ms).setInterpolator(EASE).start()
                 }
-                // Linhas novas em cascata, de cima para baixo, terminando junto com o deslize
-                val ins = pendingIn.filter { it.parent === lv }.sortedBy { it.top }
+                // Linhas novas: todas ao mesmo tempo, junto com o deslize (com o cache, não há o que esperar)
+                val ins = pendingIn.filter { it.parent === lv }
                 pendingIn.clear()
-                val step = if (ins.size > 1) minOf(STAGGER_MS, (ms * 2 / 5) / (ins.size - 1)) else 0L
-                for ((i, c) in ins.withIndex()) enter(c, i * step, ms - i * step)
+                for (c in ins) enter(c, 0, ms)
                 return true
             }
         })
@@ -282,7 +285,7 @@ class TrackAdapter(
     var canSelect: () -> Boolean = { true }
     val selecting get() = selected.isNotEmpty()
 
-    fun keyOf(t: Track) = "${t.tree}|${t.docId}"
+    fun keyOf(t: Track) = t.key
     fun selectedTracks() = all.filter { keyOf(it) in selected }
     /** Músicas que aparecem na lista agora (filtro e busca de agora); sem filtro nem busca, todas. */
     fun visibleTracks() = all.filter { matches(it) }
@@ -415,8 +418,8 @@ class TrackAdapter(
         if (inside && now - openedAt < ANIM_MS && animated.add(rowKey)) {
             v.animate().cancel()
             v.alpha = 0f; v.translationY = -ui.dp(10).toFloat()
-            // Com o flip em andamento, ele começa a entrada (com a duração pela distância e em
-            // cascata); senão (linha que apareceu rolando a lista logo depois), entra na hora
+            // Com o flip em andamento, ele começa a entrada (todas juntas, com a duração do
+            // deslize); senão (linha que apareceu rolando a lista logo depois), entra na hora
             if (flipPending) pendingIn += v else enter(v, 0, MIN_MS)
         } else if (inside && rowKey in animated && showing) {
             // A mesma linha, no mesmo lugar, ainda entrando: deixa a animação terminar
@@ -530,7 +533,7 @@ class TrackAdapter(
 
     // ---------------------------------------------------------------- música
 
-    private class SongHolder(val badge: ImageView, val byApp: TextView, val title: TextView, val status: TextView, val tags: LinearLayout, val ttml: LyricTag, val lrc: LyricTag) {
+    private class SongHolder(val badge: ImageView, val byApp: TextView, val title: TextView, val status: TextView, val tags: LinearLayout, val ttml: LyricTag, val lrc: LyricTag, val instr: TextView, val edit: ImageView) {
         var lastKey: String? = null
         var lastState: State? = null
     }
@@ -568,6 +571,12 @@ class TrackAdapter(
         private var shown: String? = null
 
         init {
+            // O pulso só roda com a linha na tela: linhas fora dela (recicladas ou de reserva)
+            // continuavam pulsando para sempre e seguravam a tela na memória
+            box.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) { if (placeholder.visibility == View.VISIBLE && box.visibility == View.VISIBLE) pulse.start() }
+                override fun onViewDetachedFromWindow(v: View) { pulse.cancel() }
+            })
             box.addView(name)
             box.addView(dot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(5); rightMargin = ui.dp(5) })
             box.addView(sync)
@@ -596,7 +605,7 @@ class TrackAdapter(
             if (text == null) {
                 sync.visibility = View.GONE
                 placeholder.visibility = View.VISIBLE
-                if (!pulse.isStarted) pulse.start()
+                if (!pulse.isStarted && box.isAttachedToWindow) pulse.start()
             } else {
                 pulse.cancel()
                 placeholder.visibility = View.GONE
@@ -647,6 +656,9 @@ class TrackAdapter(
             val lrcTag = LyricTag("LRC")
             tags.addView(ttmlTag.box)
             tags.addView(lrcTag.box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(6) })
+            // Sem letra e instrumental no LRCLIB: pill rosa
+            val instr = ui.pill("Instrumental", Tone(p.pinkContainer, p.pink)).apply { visibility = View.GONE }
+            tags.addView(instr)
             // Embaixo do ícone de estado: "by app" quando a letra foi baixada por este app
             val byApp = ui.text("by app", 10f, p.primary, ui.medium).apply {
                 background = ui.rounded(ui.alpha(p.primary, 0.12f), 50)
@@ -665,7 +677,10 @@ class TrackAdapter(
                 addView(title); addView(status)
                 addView(tags, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
             }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            tag = SongHolder(badge, byApp, title, status, tags, ttmlTag, lrcTag)
+            // Lápis à direita: abre a letra em tela cheia (prévia e ajuste de tempo)
+            val edit = ui.iconButton(R.drawable.ic_edit, p.onSurfaceVariant, "Open the lyrics", 0x00000000, 44)
+            addView(edit, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)).apply { gravity = android.view.Gravity.CENTER_VERTICAL; leftMargin = ui.dp(4); rightMargin = -ui.dp(6) })
+            tag = SongHolder(badge, byApp, title, status, tags, ttmlTag, lrcTag, instr, edit)
             }
             addView(inner, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             tag = inner
@@ -692,7 +707,9 @@ class TrackAdapter(
         h.ttml.bind(k, t.ttmlId != null, t.ttmlFacts)
         h.lrc.bind(k, t.lrcId != null, t.lrcFacts)
         (h.lrc.box.layoutParams as? LinearLayout.LayoutParams)?.leftMargin = if (t.ttmlId != null) ui.dp(6) else 0
-        h.tags.visibility = if (t.hasLyrics) View.VISIBLE else View.GONE
+        val instrumental = !t.hasLyrics && (t.instrumental || t.state == State.INSTRUMENTAL)
+        h.instr.visibility = if (instrumental) View.VISIBLE else View.GONE
+        h.tags.visibility = if (t.hasLyrics || instrumental) View.VISIBLE else View.GONE
         h.byApp.visibility = if (t.byApp) View.VISIBLE else View.GONE
         val hasLyrics = t.ttmlId != null || t.lrcId != null
         val isSel = keyOf(t) in selected
@@ -702,11 +719,13 @@ class TrackAdapter(
             h.badge.setImageDrawable(ui.ctx.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(p.onPrimary) })
             (h.badge.background.mutate() as android.graphics.drawable.GradientDrawable).setColor(p.primary)
         }
-        row.contentDescription = "${t.title}, $label" + (if (isSel) ", selected" else "") +
-            (if (hasLyrics) ". Tap to preview the lyrics" else "") + ". Long press to select"
+        row.contentDescription = "${t.title}, $label" + (if (isSel) ", selected" else "") + ". Long press to select"
         row.isClickable = true
-        // Toque: prévia da letra (ou, selecionando, marca a música). Toque longo: marca a música.
-        row.setOnClickListener { if (selecting) toggle(t) else if (hasLyrics) onSongClick(t) }
+        // A letra abre pelo lápis (antes, pelo toque no card inteiro). Selecionando, o lápis some e
+        // o toque no card marca a música. Toque longo: marca a música.
+        h.edit.visibility = if (hasLyrics && !selecting) View.VISIBLE else View.GONE
+        h.edit.setOnClickListener { if (selecting) toggle(t) else onSongClick(t) }
+        row.setOnClickListener { if (selecting) toggle(t) }
         row.setOnLongClickListener { if (!canSelect()) return@setOnLongClickListener false; it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); toggle(t); true }
         return outer
     }
@@ -718,11 +737,13 @@ class TrackAdapter(
     private fun look(t: Track): Triple<Int, Tone, String> {
         val p = ui.p
         val neutral = Tone(p.surfaceVariant, p.onSurfaceVariant)
+        val pink = Tone(p.pinkContainer, p.pink)
         val lyrics = if (t.unknownFormat) neutral else syncTone(t.lyricSync)
         return when (t.state) {
             State.PENDING -> when {
                 t.ttmlId != null -> Triple(R.drawable.ic_check, lyrics, "has TTML")
                 t.lrcId != null -> Triple(R.drawable.ic_lyrics, lyrics, "has LRC")
+                t.instrumental -> Triple(R.drawable.ic_music, pink, "instrumental")
                 else -> Triple(R.drawable.ic_music, neutral, "no lyrics")
             }
             State.WORKING -> Triple(R.drawable.ic_hourglass, Tone(p.primaryContainer, p.onPrimaryContainer), "downloading")
@@ -730,16 +751,15 @@ class TrackAdapter(
             State.LRC, State.HAS_LRC -> Triple(R.drawable.ic_lyrics, lyrics, "has LRC")
             State.NONE -> Triple(R.drawable.ic_remove, Tone(p.warningContainer, p.warning), "no lyrics found")
             State.NOT_FIXED -> Triple(R.drawable.ic_lyrics, Tone(p.warningContainer, p.warning), "couldn't fix censored words")
-            State.INSTRUMENTAL -> Triple(R.drawable.ic_music, neutral, "instrumental")
+            State.INSTRUMENTAL -> Triple(R.drawable.ic_music, pink, "instrumental")
             State.ERROR -> Triple(R.drawable.ic_error, Tone(p.errorContainer, p.error), "error")
         }
     }
 
     companion object {
-        /** Abrir e fechar grupos: duração (fixa), duração mínima de uma entrada e passo da cascata. */
-        private const val ANIM_MS = 500L
+        /** Abrir e fechar grupos: duração (fixa) e duração mínima de uma entrada. */
+        private const val ANIM_MS = 300L
         private const val MIN_MS = 150L
-        private const val STAGGER_MS = 20L
         /** Linhas de reserva ([prewarm]): mais que as que cabem numa tela. */
         private const val SPARE_SONGS = 16
         private const val SPARE_GROUPS = 8

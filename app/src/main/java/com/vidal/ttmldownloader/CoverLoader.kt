@@ -34,10 +34,10 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
         /** Cache na memória de todo o app (sobrevive à tela recriada). */
         /**
          * Grande o bastante para todas as capas da biblioteca (elas são carregadas de uma vez no
-         * scan, em [prefetch]): um quinto da memória do app, no mínimo 16 MB. Cada capa tem 52 dp
+         * scan, em [prefetch]): um oitavo da memória do app, no mínimo 16 MB. Cada capa tem 52 dp
          * em RGB_565 (sem transparência), cerca de 50 KB.
          */
-        private val cache = object : LruCache<String, Bitmap>(maxOf(16 * 1024 * 1024, (Runtime.getRuntime().maxMemory() / 5).toInt())) {
+        private val cache = object : LruCache<String, Bitmap>(maxOf(16 * 1024 * 1024, (Runtime.getRuntime().maxMemory() / 8).toInt())) {
             override fun sizeOf(key: String, value: Bitmap) = value.byteCount
         }
         /** Álbuns sem capa nenhuma (para não tentar de novo a cada rolagem). */
@@ -56,7 +56,7 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
             val loader = CoverLoader(ctx.applicationContext, listSize(ctx))
             val albums = tracks.groupBy { it.albumKey }.values.map { it.first() }
             val workers = Executors.newFixedThreadPool(4)
-            for (t in albums) workers.execute { try { loader.fetch(t.albumKey, t.tree, t.coverId, t.docId) } catch (_: Exception) { } }
+            for (t in albums) workers.execute { try { loader.fetch(t.albumKey, t.tree, t.coverId, t.docId) } catch (_: Throwable) { } }
             workers.shutdown()
             workers.awaitTermination(2, java.util.concurrent.TimeUnit.MINUTES)
         }
@@ -79,7 +79,7 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
         placeholder()
         if (k in missing) return
         pool.execute {
-            val bmp = try { fetch(key, tree, coverId, firstTrackId) } catch (_: Exception) { null }
+            val bmp = try { fetch(key, tree, coverId, firstTrackId) } catch (_: Throwable) { null }
             main.post {
                 if (bmp != null && view.tag == k) { show(bmp); view.setTag(R.id.cover_shown, true) }
             }
@@ -139,6 +139,8 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
         } catch (_: Exception) { }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        // Tamanho desconhecido: não decodifica a imagem inteira (podia ocupar centenas de MB)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= sizePx && bounds.outHeight / (sample * 2) >= sizePx) sample *= 2
         return ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
@@ -151,6 +153,7 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
             val bytes = r.embeddedPicture ?: return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
             while (bounds.outWidth / (sample * 2) >= sizePx && bounds.outHeight / (sample * 2) >= sizePx) sample *= 2
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })

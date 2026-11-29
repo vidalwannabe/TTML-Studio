@@ -6,6 +6,14 @@ package com.vidal.ttmldownloader
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "2.91" to listOf(
+            "Fixed the app closing by itself a few seconds after opening.",
+            "The list shows as soon as the scan ends; lyrics sync and covers load in the background.",
+            "Rescan keeps the lyrics sync already read, so the tags show right away.",
+            "Lyrics from LRCLIB that only hold the song details count as instrumental and aren't saved.",
+            "Instrumental songs get their own tag, kept after a rescan.",
+            "Lyrics open from the pencil button on each song.",
+        ),
         "2.80" to listOf(
             "Rescan also reads the lyrics sync and album covers, so albums open ready the first time.",
         ),
