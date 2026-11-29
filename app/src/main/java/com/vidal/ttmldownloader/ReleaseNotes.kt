@@ -6,6 +6,11 @@ package com.vidal.ttmldownloader
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "2.60" to listOf(
+            "Lyrics the app can't read show as Unknown format, with their own filter.",
+            "New option: Backup instead of replacing moves the replaced lyrics to an old_lyrics folder.",
+            "Auto update also checks for a new version when you turn it on.",
+        ),
         "2.53" to listOf(
             "Download and delete only touch the songs shown when a filter or search is on.",
             "Convert TTML format removed.",

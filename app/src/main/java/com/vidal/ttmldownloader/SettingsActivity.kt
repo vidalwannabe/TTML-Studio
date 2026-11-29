@@ -44,6 +44,8 @@ class SettingsActivity : Activity() {
     private var lrclib = true
     private var apple = false
     private var force = false
+    /** Backup instead of replacing: só vale com "Download and replace" ligado. */
+    private var backup = false
     private var folders: List<MusicFolder> = emptyList()
     private var autoUpdate = false
     /** Alcance do slider de ajuste de tempo da prévia, em segundos (de 5 s a 4 min, de 5 em 5). */
@@ -61,6 +63,7 @@ class SettingsActivity : Activity() {
         lrclib = prefs.getBoolean("lrclib", true)
         apple = prefs.getBoolean("apple", false)
         force = prefs.getBoolean("force", false)
+        backup = prefs.getBoolean("backup", false)
         folders = MusicFolder.load(prefs)
         autoUpdate = prefs.getBoolean("autoUpdate", false)
         shiftRange = prefs.getInt("shiftRange", 5)
@@ -142,18 +145,27 @@ class SettingsActivity : Activity() {
         // O que fazer com as letras que já existem
         content.addView(ui.sectionHeader("Downloads"))
         content.addView(ui.toggleCard().apply {
+            // Backup só pode ser ligado com "Download and replace" ligado (sem ele, nada é substituído)
+            lateinit var backupRow: LinearLayout
             ui.addRow(this, ui.switchRow(
                 "Download and replace",
                 "Replace existing lyrics instead of skipping them.",
                 force,
-            ) { force = it; updateFab() })
+            ) { force = it; ui.setRowEnabled(backupRow, it); updateFab() })
+            backupRow = ui.switchRow(
+                "Backup instead of replacing",
+                "Move the lyrics being replaced to an old_lyrics folder instead of deleting them.",
+                backup,
+            ) { backup = it; updateFab() }
+            ui.setRowEnabled(backupRow, force)
+            ui.addRow(this, backupRow)
         })
 
         // Atualização automática pelos releases do GitHub
         content.addView(ui.sectionHeader("Updates"))
         content.addView(ui.toggleCard().apply {
             ui.addRow(this, ui.switchRow(
-                "Automatic updates",
+                "Auto update",
                 "Check for a new version when the app opens.",
                 autoUpdate,
             ) { autoUpdate = it; updateFab() })
@@ -224,6 +236,7 @@ class SettingsActivity : Activity() {
             lrclib != prefs.getBoolean("lrclib", true) ||
             apple != prefs.getBoolean("apple", false) ||
             force != prefs.getBoolean("force", false) ||
+            backup != prefs.getBoolean("backup", false) ||
             autoUpdate != prefs.getBoolean("autoUpdate", false) ||
             shiftRange != prefs.getInt("shiftRange", 5) ||
             black != prefs.getBoolean("black", false) ||
@@ -240,6 +253,8 @@ class SettingsActivity : Activity() {
     private fun save() {
         val newFolders = foldersChanged()
         if (newFolders && Job.running) { toast("Wait until the download finishes to change the folders, or tap Stop."); return }
+        // Auto update acabou de ser ligado: procura uma versão nova agora (e avisa o resultado)
+        val updateTurnedOn = autoUpdate && !prefs.getBoolean("autoUpdate", false)
         if (newFolders) {
             MusicFolder.save(prefs, folders)
             MusicFolder.releaseUnused(contentResolver, prefs)
@@ -252,11 +267,13 @@ class SettingsActivity : Activity() {
             .putBoolean("lrclib", lrclib)
             .putBoolean("apple", apple)
             .putBoolean("force", force)
+            .putBoolean("backup", backup)
             .putBoolean("autoUpdate", autoUpdate)
             .putInt("shiftRange", shiftRange)
             .putBoolean("black", black)
             .putBoolean("byArtist", byArtist)
             .apply()
+        if (updateTurnedOn) { Updater.checked = true; Updater.checkAndOffer(this, ui, quiet = false) }
         if (black != blackShown) {
             // Preto puro mudou: abre a tela de novo com as cores novas, num fade rápido, no mesmo
             // ponto da rolagem e com as pastas abertas ou fechadas como estavam
@@ -285,6 +302,12 @@ class SettingsActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() { leave() }
+
+    override fun onStart() {
+        super.onStart()
+        // Voltou da tela de permissão de instalar apps (atualização baixada a partir daqui): instala
+        Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
+    }
 
     // ---------------------------------------------------------------- pastas
 

@@ -47,10 +47,10 @@ class Track(
     var root: String = ""
 
     /**
-     * O que se sabe de um arquivo de letra: a sincronia, se tem palavras com asteriscos e se foi
-     * gravado por este app ([AppMark]).
+     * O que se sabe de um arquivo de letra: a sincronia, se tem palavras com asteriscos, se foi
+     * gravado por este app ([AppMark]) e se o app não consegue ler o formato ([LyricsFormat]).
      */
-    class Facts(val sync: Sync, val censored: Boolean, val byApp: Boolean = false)
+    class Facts(val sync: Sync, val censored: Boolean, val byApp: Boolean = false, val unknown: Boolean = false)
 
     // Informações lidas em segundo plano por [TrackInfoReader] (ou marcadas pelo download), para as
     // etiquetas de sincronia e os filtros mais lentos. Nulo = ainda não se sabe (ou não há o arquivo).
@@ -63,6 +63,8 @@ class Track(
     private val mainFacts get() = if (ttmlId != null) ttmlFacts else lrcFacts
     /** Sincronia da letra principal; nulo sem letra (ou ainda não lida). */
     val lyricSync: Sync? get() = mainFacts?.sync
+    /** O app não consegue ler a letra principal ("Unknown format"). */
+    val unknownFormat get() = mainFacts?.unknown == true
     /** A letra principal tem palavras com asteriscos. */
     val censored get() = mainFacts?.censored == true
     /** Alguma das letras foi gravada por este app. */
@@ -103,22 +105,23 @@ enum class State { PENDING, WORKING, TTML, LRC, HAS_LRC, NONE, NOT_FIXED, INSTRU
 class Filter(val key: String, val label: String, val slow: Boolean = false, val hideEmpty: Boolean = false, val test: (Track) -> Boolean) {
     companion object {
         val ALL = Filter("all", "All") { true }
-        val WITH = Filter("with", "With lyrics") { it.hasLyrics }
-        val WITHOUT = Filter("missing", "Missing") { !it.hasLyrics }
+        val WITH = Filter("with", "With lyrics", hideEmpty = true) { it.hasLyrics }
+        val WITHOUT = Filter("missing", "Missing", hideEmpty = true) { !it.hasLyrics }
         val ERRORS = Filter("errors", "Errors", hideEmpty = true) { it.state == State.ERROR }
-        val TTML = Filter("ttml", "TTML") { it.ttmlId != null }
-        val LRC = Filter("lrc", "LRC") { it.lrcId != null }
+        val TTML = Filter("ttml", "TTML", hideEmpty = true) { it.ttmlId != null }
+        val LRC = Filter("lrc", "LRC", hideEmpty = true) { it.lrcId != null }
         val BOTH = Filter("both", "Both", hideEmpty = true) { it.ttmlId != null && it.lrcId != null }
-        val WORD = Filter("word", "Word-synced", slow = true, hideEmpty = true) { it.lyricsRead && it.lyricSync == Sync.WORD }
-        val LINE = Filter("line", "Line-synced", slow = true, hideEmpty = true) { it.lyricsRead && it.lyricSync == Sync.LINE }
-        val PLAIN = Filter("plain", "Plain lyrics", slow = true, hideEmpty = true) { it.lyricsRead && it.lyricSync == Sync.NONE }
+        val WORD = Filter("word", "Word-synced", slow = true, hideEmpty = true) { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.WORD }
+        val LINE = Filter("line", "Line-synced", slow = true, hideEmpty = true) { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.LINE }
+        val PLAIN = Filter("plain", "Plain lyrics", slow = true, hideEmpty = true) { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.NONE }
+        val UNKNOWN = Filter("unknown", "Unknown format", slow = true, hideEmpty = true) { it.lyricsRead && it.unknownFormat }
         val CENSORED = Filter("censored", "Censored", slow = true, hideEmpty = true) { it.lyricsRead && it.censored }
 
         /** Filtros fixos, na ordem dos chips. Os filtros por pasta vêm depois ([folder]). */
-        val FIXED = listOf(ALL, WITH, WITHOUT, ERRORS, TTML, LRC, BOTH, WORD, LINE, PLAIN, CENSORED)
+        val FIXED = listOf(ALL, WITH, WITHOUT, ERRORS, TTML, LRC, BOTH, WORD, LINE, PLAIN, UNKNOWN, CENSORED)
 
         /** Só as músicas de uma das pastas escolhidas. */
-        fun folder(f: MusicFolder) = Filter("folder:" + f.docId, f.name) { it.root == f.docId }
+        fun folder(f: MusicFolder) = Filter("folder:" + f.docId, f.name, hideEmpty = true) { it.root == f.docId }
     }
 }
 
@@ -446,7 +449,8 @@ class TrackAdapter(
             repeatCount = android.animation.ValueAnimator.INFINITE
         }
         private var key: String? = null
-        private var shown: Sync? = null
+        /** Texto mostrado agora (para animar quando a sincronia chega); null enquanto não se sabe. */
+        private var shown: String? = null
 
         init {
             box.addView(name)
@@ -455,17 +459,22 @@ class TrackAdapter(
             box.addView(placeholder, LinearLayout.LayoutParams(ui.dp(58), ui.dp(8)))
         }
 
-        /** Mostra a etiqueta da música [trackKey]; [present] = a música tem este tipo de letra. */
-        fun bind(trackKey: String, present: Boolean, value: Sync?) {
+        /**
+         * Mostra a etiqueta da música [trackKey]; [present] = a música tem este tipo de letra.
+         * [facts] null = ainda não lida; formato desconhecido fica em cinza ("Unknown format").
+         */
+        fun bind(trackKey: String, present: Boolean, facts: Track.Facts?) {
             if (!present) { box.visibility = View.GONE; pulse.cancel(); key = trackKey; shown = null; return }
             box.visibility = View.VISIBLE
-            val tone = syncTone(value)
+            val value = facts?.sync
+            val text = facts?.let { if (it.unknown) "Unknown format" else label(it.sync) }
+            val tone = if (facts?.unknown == true) syncTone(null) else syncTone(value)
             box.background = ui.rounded(tone.container, 50)
             name.setTextColor(tone.content)
             dot.setTextColor(ui.alpha(tone.content, 0.6f))
             sync.setTextColor(ui.alpha(tone.content, 0.85f))
             placeholder.background = ui.rounded(ui.alpha(tone.content, 0.3f), 50)
-            if (value == null) {
+            if (text == null) {
                 sync.visibility = View.GONE
                 placeholder.visibility = View.VISIBLE
                 if (!pulse.isStarted) pulse.start()
@@ -473,7 +482,7 @@ class TrackAdapter(
                 pulse.cancel()
                 placeholder.visibility = View.GONE
                 sync.visibility = View.VISIBLE
-                sync.text = label(value)
+                sync.text = text
                 // Chegou agora (na mesma música): entra deslizando de leve
                 if (key == trackKey && shown == null) {
                     sync.alpha = 0f; sync.translationX = -ui.dp(6).toFloat()
@@ -482,7 +491,7 @@ class TrackAdapter(
                     sync.animate().cancel(); sync.alpha = 1f; sync.translationX = 0f
                 }
             }
-            key = trackKey; shown = value
+            key = trackKey; shown = text
         }
     }
 
@@ -550,8 +559,8 @@ class TrackAdapter(
         h.status.setTextColor(if (t.state == State.PENDING) p.onSurfaceVariant else tone.content)
         // Etiquetas TTML e LRC, cada uma com a sincronia (e a cor) do próprio arquivo
         val k = keyOf(t)
-        h.ttml.bind(k, t.ttmlId != null, t.ttmlFacts?.sync)
-        h.lrc.bind(k, t.lrcId != null, t.lrcFacts?.sync)
+        h.ttml.bind(k, t.ttmlId != null, t.ttmlFacts)
+        h.lrc.bind(k, t.lrcId != null, t.lrcFacts)
         (h.lrc.box.layoutParams as? LinearLayout.LayoutParams)?.leftMargin = if (t.ttmlId != null) ui.dp(6) else 0
         h.tags.visibility = if (t.hasLyrics) View.VISIBLE else View.GONE
         h.byApp.visibility = if (t.byApp) View.VISIBLE else View.GONE
@@ -579,7 +588,7 @@ class TrackAdapter(
     private fun look(t: Track): Triple<Int, Tone, String> {
         val p = ui.p
         val neutral = Tone(p.surfaceVariant, p.onSurfaceVariant)
-        val lyrics = syncTone(t.lyricSync)
+        val lyrics = if (t.unknownFormat) neutral else syncTone(t.lyricSync)
         return when (t.state) {
             State.PENDING -> when {
                 t.ttmlId != null -> Triple(R.drawable.ic_check, lyrics, "has TTML")

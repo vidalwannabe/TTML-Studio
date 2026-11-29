@@ -623,9 +623,32 @@ private fun testAppMark() {
     }
 }
 
+private fun testFormat() {
+    section("Formato desconhecido (LyricsFormat)")
+    test("TTML do lrc.red, no padrão, no formato Apple e sem tempo: o app lê") {
+        yes(!LyricsFormat.ttmlUnknown(RAW_WORD), "lrc.red")
+        yes(!LyricsFormat.ttmlUnknown(std(RAW_WORD)), "padrão")
+        yes(!LyricsFormat.ttmlUnknown(TtmlStandard.toApple(std(RAW_WORD))), "Apple")
+        yes(!LyricsFormat.ttmlUnknown(RAW_NONE), "sem tempo")
+    }
+    test("TTML quebrado ou com tempos em quadros: formato desconhecido") {
+        yes(LyricsFormat.ttmlUnknown("<tt><body><p begin=\"1.0\">a</p></body"), "XML quebrado")
+        yes(LyricsFormat.ttmlUnknown(RAW_WORD.replace("begin=\"17.206\"", "begin=\"10f\"")), "quadros")
+    }
+    test("LRC por linha, por palavra e texto puro: o app lê") {
+        yes(!LyricsFormat.lrcUnknown(LINE_LRC), "por linha")
+        yes(!LyricsFormat.lrcUnknown("[00:01.00]<00:01.00>Hello <00:01.50>world"), "por palavra")
+        yes(!LyricsFormat.lrcUnknown("Hello\nworld"), "texto puro")
+    }
+    test("LRC com tempos que o app não lê: formato desconhecido") {
+        yes(LyricsFormat.lrcUnknown("[1:02:03.00]Hello"), "com horas")
+        yes(LyricsFormat.lrcUnknown("(00:12.34) Hello"), "entre parênteses")
+    }
+}
+
 fun main(args: Array<String>) {
     println("Testes do TTML Downloader no computador (código do app, sem o Android)")
-    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testShift(); testAppMark()
+    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testShift(); testAppMark(); testFormat()
     if ("--online" in args) { testLrclibOnline(); testLrcRedSearchOnline() } else println("\n(sem --online: pulei os pedidos reais ao LRCLIB e ao lrc.red)")
     if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
     println("\nResultado: $pass ok, $fail com falha")

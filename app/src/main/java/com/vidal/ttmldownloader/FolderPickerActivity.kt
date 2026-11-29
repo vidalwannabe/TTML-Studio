@@ -304,7 +304,7 @@ class FolderPickerActivity : Activity() {
             contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(t, id), cols, null, null, null)?.use { c ->
                 while (c.moveToNext()) {
                     val name = c.getString(1) ?: continue
-                    if (name.startsWith(".")) continue
+                    if (Scanner.skipDir(name)) continue
                     out.add(Child(c.getString(0), name, c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR, if (c.isNull(3)) 0 else c.getLong(3)))
                 }
             }

@@ -60,8 +60,8 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
                     } catch (e: Throwable) {
                         // Um arquivo com problema não pode travar a leitura: fica marcado como lido, sem informação
                         Log.w(TAG, "can't read ${t.name}", e)
-                        if (t.ttmlId != null && t.ttmlFacts == null) t.ttmlFacts = Track.Facts(Sync.NONE, false)
-                        if (t.lrcId != null && t.lrcFacts == null) t.lrcFacts = Track.Facts(Sync.NONE, false)
+                        if (t.ttmlId != null && t.ttmlFacts == null) t.ttmlFacts = Track.Facts(Sync.NONE, false, unknown = true)
+                        if (t.lrcId != null && t.lrcFacts == null) t.lrcFacts = Track.Facts(Sync.NONE, false, unknown = true)
                     }
                     done.incrementAndGet()
                     val now = System.currentTimeMillis(); val last = lastReport.get()
@@ -96,22 +96,29 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
 
         fun key(t: Track, id: String) = t.tree.toString() + "|" + id
 
-        /** Valor guardado: "W", "L" ou "N" (sincronia), "1" se tiver asteriscos e "1" se foi gravado pelo app. */
-        fun code(f: Track.Facts): String = f.sync.name.first() + (if (f.censored) "1" else "0") + (if (f.byApp) "1" else "0")
+        /**
+         * Valor guardado: "W", "L" ou "N" (sincronia), "1" se tiver asteriscos, "1" se foi gravado
+         * pelo app e "1" se o formato é desconhecido.
+         */
+        fun code(f: Track.Facts): String = f.sync.name.first() + (if (f.censored) "1" else "0") + (if (f.byApp) "1" else "0") + (if (f.unknown) "1" else "0")
 
-        /** Lê o valor guardado (os antigos, de 2 letras, valem como "não gravado pelo app"). */
+        /** Valores de antes do "Unknown format" (menos de 4 letras): o arquivo é lido de novo uma vez. */
+        private fun current(v: String) = v.length >= 4
+
+        /** Lê o valor guardado (de [code]). */
         fun facts(v: String) = Track.Facts(
             when (v.firstOrNull()) { 'W' -> Sync.WORD; 'L' -> Sync.LINE; else -> Sync.NONE },
             v.getOrNull(1) == '1',
             v.getOrNull(2) == '1',
+            v.getOrNull(3) == '1',
         )
 
         /** Asteriscos num .lrc: tira os tempos ([00:12.34] e <00:12.34>) e as etiquetas ([ar:…]) antes de contar. */
         fun lrcCensored(text: String) = Censor.count(text.replace(LRC_MARKS, " ")) > 0
 
-        fun ttmlFacts(text: String): Track.Facts = TtmlInfo.of(text).let { Track.Facts(it.sync, it.censored > 0, AppMark.inTtml(text)) }
+        fun ttmlFacts(text: String): Track.Facts = TtmlInfo.of(text).let { Track.Facts(it.sync, it.censored > 0, AppMark.inTtml(text), LyricsFormat.ttmlUnknown(text)) }
 
-        fun lrcFacts(text: String): Track.Facts = Track.Facts(LrcInfo.of(text).sync, lrcCensored(text), AppMark.inLrc(text))
+        fun lrcFacts(text: String): Track.Facts = Track.Facts(LrcInfo.of(text).sync, lrcCensored(text), AppMark.inLrc(text), LyricsFormat.lrcUnknown(text))
 
         /**
          * Aplica de uma vez o que já está no cache (sem abrir nenhum arquivo): cada letra cuja data
@@ -124,12 +131,12 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
                 val ttml = t.ttmlId
                 if (ttml != null && t.ttmlFacts == null && t.ttmlMtime > 0) {
                     val e = old[key(t, ttml)]
-                    if (e != null && e.first == t.ttmlMtime) t.ttmlFacts = facts(e.second)
+                    if (e != null && e.first == t.ttmlMtime && current(e.second)) t.ttmlFacts = facts(e.second)
                 }
                 val lrc = t.lrcId
                 if (lrc != null && t.lrcFacts == null && t.lrcMtime > 0) {
                     val e = old[key(t, lrc)]
-                    if (e != null && e.first == t.lrcMtime) t.lrcFacts = facts(e.second)
+                    if (e != null && e.first == t.lrcMtime && current(e.second)) t.lrcFacts = facts(e.second)
                 }
             }
         }
@@ -154,7 +161,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
     private fun cached(k: String, mtime: Long, compute: () -> String): String {
         if (mtime > 0) {
             val e = old[k]
-            if (e != null && e.first == mtime) { fresh[k] = e; return e.second }
+            if (e != null && e.first == mtime && current(e.second)) { fresh[k] = e; return e.second }
         }
         val v = compute()
         if (mtime > 0) fresh[k] = mtime to v
@@ -170,14 +177,14 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         val ttml = t.ttmlId
         if (ttml != null && t.ttmlFacts == null) {
             val v = cached(key(t, ttml), t.ttmlMtime) {
-                try { code(ttmlFacts(readText(t, ttml))) } catch (_: Exception) { "N0" }
+                try { code(ttmlFacts(readText(t, ttml))) } catch (_: Exception) { "N001" }
             }
             t.ttmlFacts = facts(v)
         }
         val lrc = t.lrcId
         if (lrc != null && t.lrcFacts == null) {
             val v = cached(key(t, lrc), t.lrcMtime) {
-                try { code(lrcFacts(readText(t, lrc))) } catch (_: Exception) { "N0" }
+                try { code(lrcFacts(readText(t, lrc))) } catch (_: Exception) { "N001" }
             }
             t.lrcFacts = facts(v)
         }

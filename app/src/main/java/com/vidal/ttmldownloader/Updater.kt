@@ -48,8 +48,12 @@ object Updater {
         return false
     }
 
-    /** O último release, se for mais novo que [current] e tiver um APK anexado. Null em qualquer falha. */
+    /** A última procura ([check]) falhou (sem internet, GitHub fora do ar): não dá para dizer que não há versão nova. */
+    @Volatile var failed = false
+
+    /** O último release, se for mais novo que [current] e tiver um APK anexado. Null em qualquer falha ([failed]). */
     fun check(current: String): Release? = try {
+        failed = false
         val con = URL(API).openConnection() as HttpURLConnection
         con.setRequestProperty("User-Agent", "TtmlDownloader/$current")
         con.setRequestProperty("Accept", "application/vnd.github+json")
@@ -69,7 +73,48 @@ object Updater {
                     Release(tag.removePrefix("v").removePrefix("V"), apk, o.optString("body", "")) else null
             }
         } finally { con.disconnect() }
-    } catch (_: Exception) { null }
+    } catch (_: Exception) { failed = true; null }
+
+    private fun versionName(a: Activity) = try { a.packageManager.getPackageInfo(a.packageName, 0).versionName ?: "" } catch (_: Exception) { "" }
+
+    /**
+     * Procura uma versão nova e, se houver, pergunta se pode baixar e instalar. Usado ao abrir o app
+     * ([quiet]: sem versão nova ou sem internet, não avisa nada) e ao ligar "Auto update" em Settings
+     * (aí avisa o resultado: versão mais recente ou falha ao procurar).
+     */
+    fun checkAndOffer(a: Activity, ui: Ui, quiet: Boolean) {
+        val current = versionName(a)
+        Thread {
+            val r = check(current)
+            val couldNotCheck = failed
+            a.runOnUiThread {
+                if (a.isDestroyed) return@runOnUiThread
+                when {
+                    r != null -> ui.dialog()
+                        .setTitle("Update available")
+                        .setMessage("Version ${r.version} is available (you have $current). Download and install it now?")
+                        .setPositiveButton("Update") { _, _ -> downloadAndInstall(a, r) }
+                        .setNegativeButton("Later", null)
+                        .show()
+                    quiet -> {}
+                    couldNotCheck -> android.widget.Toast.makeText(a, "Couldn't check for updates.", android.widget.Toast.LENGTH_SHORT).show()
+                    else -> android.widget.Toast.makeText(a, "You have the latest version.", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun downloadAndInstall(a: Activity, r: Release) {
+        android.widget.Toast.makeText(a, "Downloading version ${r.version}…", android.widget.Toast.LENGTH_LONG).show()
+        val app = a.applicationContext
+        Thread {
+            val file = try { download(app, r) { } } catch (_: Exception) { null }
+            a.runOnUiThread {
+                if (file == null) { android.widget.Toast.makeText(app, "Couldn't download the update.", android.widget.Toast.LENGTH_LONG).show(); return@runOnUiThread }
+                if (!a.isDestroyed) install(a, file)
+            }
+        }.start()
+    }
 
     /** Baixa o APK para `cacheDir/updates` (primeiro como .part). [onProgress] recebe 0 a 100. */
     fun download(ctx: Context, r: Release, onProgress: (Int) -> Unit): File {

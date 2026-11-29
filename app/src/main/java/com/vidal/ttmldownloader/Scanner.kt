@@ -22,7 +22,8 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
 
     private class Entry(val id: String, val name: String, val isDir: Boolean, val mtime: Long)
     private class Dir(val mtime: Long, val entries: List<Entry>) {
-        val hasSubdirs get() = entries.any { it.isDir }
+        // Pastas ignoradas (old_lyrics, ocultas) não contam: um álbum com backup continua sendo reaproveitado
+        val hasSubdirs get() = entries.any { it.isDir && !skipDir(it.name) }
     }
 
     class Result(val tracks: List<Track>, val counts: Map<String, Int>, val read: Int, val reused: Int, val errors: List<String>)
@@ -31,6 +32,12 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
 
     companion object {
         /** Nomes de capa procurados na pasta do álbum, nesta ordem. */
+        /**
+         * Pastas que o app ignora: as ocultas (começam com ".") e as de backup das letras
+         * substituídas ([Downloader.BACKUP_DIR], "old_lyrics").
+         */
+        fun skipDir(name: String) = name.startsWith(".") || name.equals(Downloader.BACKUP_DIR, ignoreCase = true)
+
         val COVER_NAMES = listOf("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png", "album.jpg", "albumart.jpg")
     }
     private val old = if (ignoreCache) emptyMap() else load()
@@ -103,7 +110,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
                         val n = found.addAndGet(songs)
                         onFound?.let { cb -> synchronized(lock) { cb(n) } }
                     }
-                    for (e in dir.entries) if (e.isDir && !e.name.startsWith(".")) submit(tree, e.id, e.mtime)
+                    for (e in dir.entries) if (e.isDir && !skipDir(e.name)) submit(tree, e.id, e.mtime)
                 } catch (e: Exception) {
                     failed[key(tree, dirId)] = e.message ?: e.javaClass.simpleName
                 } finally {
@@ -164,7 +171,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         val cover = COVER_NAMES.firstNotNullOfOrNull { names[it]?.id }
         for (e in dir.entries.sortedBy { it.name.lowercase() }) {
             if (e.isDir) {
-                if (e.name.startsWith(".")) continue
+                if (skipDir(e.name)) continue
                 if (!walk(tree, e.id, path + e.name, out, cacheOnly)) return false
             } else if (Tags.isAudio(e.name)) {
                 val base = e.name.substringBeforeLast('.')

@@ -87,11 +87,16 @@ class LyricsPreviewActivity : Activity() {
             contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, lyricsId))!!.use { it.readBytes() }
         } catch (_: Exception) { null }
         rawText = bytes?.let { String(it, Charsets.UTF_8) }
-        lines = try { if (bytes != null) LyricsTimeline.parse(lyricsName, bytes) else emptyList() } catch (_: Exception) { emptyList() }
+        var unreadable = bytes == null
+        lines = try { if (bytes != null) LyricsTimeline.parse(lyricsName, bytes) else emptyList() } catch (_: Exception) { unreadable = true; emptyList() }
+        // Tempos que o app não lê (TTML que não abre, LRC com tempos em outro formato): "Unknown format"
+        val text = rawText
+        if (!unreadable && text != null) unreadable = if (isTtml) LyricsFormat.ttmlUnknown(text) else LyricsFormat.lrcUnknown(text)
 
         val words = lines.any { it.words.isNotEmpty() }
         val synced = lines.any { it.startMs != null }
         val kind = when {
+            unreadable -> "Unknown format"
             words -> "Word synced"
             synced -> "Line synced"
             else -> "Plain lyrics"
@@ -131,7 +136,7 @@ class LyricsPreviewActivity : Activity() {
 
         val bottom = ui.vertical().apply {
             addView(controls)
-            if (synced) addView(timingBlock(), ui.lp().apply { topMargin = ui.dp(10) })
+            if (synced && !unreadable) addView(timingBlock(), ui.lp().apply { topMargin = ui.dp(10) })
         }
 
         // Barra de cima: voltar, título e, à direita, apagar a letra

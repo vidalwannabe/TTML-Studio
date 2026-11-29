@@ -239,37 +239,13 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     }
 
     /**
-     * Atualização automática (Settings): uma vez por abertura do app, procura uma versão nova nos
-     * releases do GitHub. Sem internet ou sem release, não faz nada e não avisa.
+     * Auto update (Settings): uma vez por abertura do app, procura uma versão nova nos releases do
+     * GitHub. Sem internet ou sem release, não faz nada e não avisa.
      */
     private fun maybeCheckUpdate() {
         if (!prefs.getBoolean("autoUpdate", false) || Updater.checked) return
         Updater.checked = true
-        val current = versionName()
-        Thread {
-            val r = Updater.check(current) ?: return@Thread
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                ui.dialog()
-                    .setTitle("Update available")
-                    .setMessage("Version ${r.version} is available (you have $current). Download and install it now?")
-                    .setPositiveButton("Update") { _, _ -> downloadUpdate(r) }
-                    .setNegativeButton("Later", null)
-                    .show()
-            }
-        }.start()
-    }
-
-    private fun downloadUpdate(r: Updater.Release) {
-        toast("Downloading version ${r.version}…")
-        val app = applicationContext
-        Thread {
-            val file = try { Updater.download(app, r) { } } catch (_: Exception) { null }
-            runOnUiThread {
-                if (file == null) { toast("Couldn't download the update."); return@runOnUiThread }
-                if (!isDestroyed) Updater.install(this, file)
-            }
-        }.start()
+        Updater.checkAndOffer(this, ui, quiet = true)
     }
 
     /**
@@ -1168,7 +1144,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         infoGen++ // para a leitura em segundo plano; ela recomeça quando o download terminar
         startForegroundService(Intent(this, DownloadService::class.java))
         Job.running = true // a tela já mostra "Stop" antes de o serviço começar
-        Job.paused = false
+        Job.paused = false; Net.blocked = false
         Job.finished = false; Job.done = 0; Job.total = todo.size; Job.counts = Counts()
         setDownloadButton()
         updateDockButtons()

@@ -55,13 +55,25 @@ object TtmlStandard {
 
     class Result(val data: ByteArray, val layout: Layout, val action: Action)
 
-    /** Aceita 12.5s, 1500ms, 5.493, 2:59.467 e 00:02:59.467. Devolve segundos. */
+    /** Número de um tempo: só dígitos e ponto (o toDouble do Java aceitaria "10f" e "10d" como 10). */
+    private val NUMBER = Regex("""\d+(\.\d*)?|\.\d+""")
+
+    private fun num(x: String): Double {
+        require(NUMBER.matches(x)) { "time not understood: $x" }
+        return x.toDouble()
+    }
+
+    /**
+     * Aceita 12.5s, 1500ms, 5.493, 2:59.467 e 00:02:59.467. Devolve segundos. Outros formatos
+     * (quadros como "10f", ticks como "10t", horas "1h") lançam erro: a letra fica como formato
+     * desconhecido, em vez de ter os tempos lidos errado.
+     */
     fun secs(value: String): Double {
         val v = value.trim()
-        if (v.endsWith("ms")) return v.dropLast(2).toDouble() / 1000
-        if (v.endsWith("s")) return v.dropLast(1).toDouble()
+        if (v.endsWith("ms")) return num(v.dropLast(2)) / 1000
+        if (v.endsWith("s")) return num(v.dropLast(1))
         var s = 0.0
-        for (p in v.split(":")) s = s * 60 + p.toDouble()
+        for (p in v.split(":")) s = s * 60 + num(p)
         return s
     }
 

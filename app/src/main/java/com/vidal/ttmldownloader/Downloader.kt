@@ -46,11 +46,12 @@ object Job {
     fun pause() {
         if (!running || paused) return
         paused = true
+        Net.blocked = true
         Net.abortAll()
         if (!writing) worker?.interrupt()
     }
 
-    fun resume() { paused = false }
+    fun resume() { paused = false; Net.blocked = false }
     /** Só estas músicas (chave = pasta mãe + id); null = todas. */
     @Volatile var only: Set<String>? = null
     /** A rodada é o "Fix censored words" (troca os asteriscos), não um download. */
@@ -91,6 +92,8 @@ object Job {
 class Downloader(private val ctx: Context) {
 
     companion object {
+        /** Pasta de backup das letras substituídas ("Backup instead of replacing"), ao lado delas. */
+        const val BACKUP_DIR = "old_lyrics"
         const val LRCLIB_UA = "TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader)"
         /** User-Agent fixo do lrc.red: identificação do app e um endereço de exemplo, igual para todos. */
         const val LRCRED_UA = "TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader; your_email@example.com)"
@@ -107,6 +110,13 @@ class Downloader(private val ctx: Context) {
      * depois de gravada. Desligado, a tela só manda músicas sem letra ([Job.only]).
      */
     private val force = prefs.getBoolean("force", false)
+    /**
+     * "Backup instead of replacing" (só com [force]): antes de gravar a letra nova, as letras antigas
+     * da música (.ttml e .lrc) vão para a pasta "old_lyrics" ao lado delas, em vez de serem apagadas.
+     */
+    private val backup = force && prefs.getBoolean("backup", false)
+    /** Pasta old_lyrics já achada ou criada, por pasta de música (chave = pasta mãe + id). */
+    private val backupDirs = mutableMapOf<String, String>()
     /** Grava o TTML no formato do Apple Music (tempos absolutos), que o Symfonium entende. */
     private val apple = prefs.getBoolean("apple", false)
     // O LRCLIB pede só a identificação do app (nome, versão e endereço do projeto).
@@ -413,6 +423,7 @@ class Downloader(private val ctx: Context) {
         // As decisões usam o padrão TTML; o formato Apple é aplicado só na hora de gravar.
         // Marca do app ([AppMark]), para a lista mostrar que a letra foi baixada por ele
         val out = AppMark.markTtml(if (apple) TtmlStandard.toApple(ttml) else ttml)
+        backupOld(t)
         t.ttmlId = writeSafely(t, t.base + ".ttml", out.toByteArray(Charsets.UTF_8), t.ttmlId)
         // A sincronia da letra gravada já é conhecida: marca sem ler o arquivo de novo
         t.ttmlFacts = TrackInfoReader.ttmlFacts(out)
@@ -426,6 +437,7 @@ class Downloader(private val ctx: Context) {
     private fun writeLrc(t: Track, lrc: String, how: String) {
         check(t.lrcId == null || force) { "an .lrc already exists" }
         val text = AppMark.markLrc(if (lrc.endsWith("\n")) lrc else lrc + "\n")
+        backupOld(t)
         t.lrcId = writeSafely(t, t.base + ".lrc", text.toByteArray(Charsets.UTF_8), t.lrcId)
         t.lrcFacts = TrackInfoReader.lrcFacts(text)
         changed += t
@@ -454,6 +466,7 @@ class Downloader(private val ctx: Context) {
                     writeLrc(t, Decision.bestLrc(l, WordLrc.lrcLineStarts(l.text), t.title).first, "")
                 } else {
                     val plain = AppMark.markLrc(l.text.trimEnd() + "\n")
+                    backupOld(t)
                     t.lrcId = writeSafely(t, t.base + ".lrc", plain.toByteArray(Charsets.UTF_8), t.lrcId)
                     t.lrcFacts = TrackInfoReader.lrcFacts(plain)
                     changed += t
@@ -489,6 +502,51 @@ class Downloader(private val ctx: Context) {
     private fun doc(t: Track, id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(t.tree, id)
 
     /** Apaga uma letra antiga (no "Download and replace"). Devolve null para limpar o id da música. */
+    /**
+     * Com o backup ligado, move as letras que a música tem para "old_lyrics" (na pasta dela) antes
+     * de a letra nova ser gravada: a gravação então não acha nada para substituir nem apagar. Uma
+     * letra com o mesmo nome já na pasta de backup não é sobrescrita: a nova cópia ganha outro nome.
+     */
+    private fun backupOld(t: Track) {
+        if (!backup || (t.ttmlId == null && t.lrcId == null)) return
+        Job.writing = true
+        try {
+            val dir = backupDir(t)
+            t.ttmlId?.let { id -> moveTo(t, id, t.base + ".ttml", dir); t.ttmlId = null }
+            t.lrcId?.let { id -> moveTo(t, id, t.base + ".lrc", dir); t.lrcId = null }
+            changed += t
+        } finally { Job.writing = false }
+    }
+
+    /** Id da pasta "old_lyrics" dentro da pasta da música (criada se ainda não existir). */
+    private fun backupDir(t: Track): String {
+        val k = "${t.tree}|${t.dirId}"
+        backupDirs[k]?.let { return it }
+        val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
+        var id: String? = null
+        resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(t.tree, t.dirId), cols, null, null, null)?.use { c ->
+            while (c.moveToNext()) if (c.getString(1) == BACKUP_DIR && c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) { id = c.getString(0); break }
+        }
+        val dir = id ?: DocumentsContract.createDocument(resolver, doc(t, t.dirId), DocumentsContract.Document.MIME_TYPE_DIR, BACKUP_DIR)
+            ?.let { DocumentsContract.getDocumentId(it) } ?: error("could not create the $BACKUP_DIR folder")
+        backupDirs[k] = dir
+        return dir
+    }
+
+    /**
+     * Move o arquivo [id] para a pasta [dir]. Se mover não der (o Android não move, ou já existe um
+     * arquivo com esse nome lá), copia com um nome livre e apaga o original.
+     */
+    private fun moveTo(t: Track, id: String, name: String, dir: String) {
+        try {
+            if (DocumentsContract.moveDocument(resolver, doc(t, id), doc(t, t.dirId), doc(t, dir)) != null) return
+        } catch (_: Exception) { }
+        val bytes = resolver.openInputStream(doc(t, id))?.use { it.readBytes() } ?: error("can't read $name for the backup")
+        val copy = DocumentsContract.createDocument(resolver, doc(t, dir), "application/octet-stream", name) ?: error("can't back up $name")
+        resolver.openOutputStream(copy, "wt")!!.use { it.write(bytes) }
+        DocumentsContract.deleteDocument(resolver, doc(t, id))
+    }
+
     private fun deleteOld(t: Track, id: String?): String? {
         if (id != null) try { DocumentsContract.deleteDocument(resolver, doc(t, id)) } catch (_: Exception) { }
         return null

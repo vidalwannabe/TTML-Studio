@@ -47,7 +47,7 @@ class DownloadService : Service() {
         if (active) return START_NOT_STICKY
         active = true
 
-        Job.running = true; Job.stop = false; Job.finished = false; Job.paused = false
+        Job.running = true; Job.stop = false; Job.finished = false; Job.paused = false; Net.blocked = false
         // Só as músicas selecionadas, se houver seleção
         val only = Job.only
         val list = Job.tracks.filter { only == null || "${it.tree}|${it.docId}" in only }
@@ -77,6 +77,7 @@ class DownloadService : Service() {
         active = false
         Job.running = false
         Job.paused = false
+        Net.blocked = false
         Job.worker = null
         Job.finished = true
         Job.onNotify = null

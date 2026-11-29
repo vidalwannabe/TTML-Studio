@@ -117,3 +117,20 @@ object Censor {
     val TOKEN = Regex("""[A-Za-z']*\*{2,}[A-Za-z']*""")
     fun count(text: String) = TOKEN.findAll(text).count()
 }
+
+/**
+ * Letras que o app não consegue ler, para a lista mostrar "Unknown format" em vez de "Plain lyrics"
+ * (que é só para letra realmente sem tempo).
+ */
+object LyricsFormat {
+    /** Algo com cara de tempo ([1:23, (1:23, <1:23 ou {1:23), para achar tempos que o LRC não reconhece. */
+    private val TIME_LIKE = Regex("""[\[(<{]\s*\d{1,3}:\d{2}""")
+
+    /** TTML que não lê como XML, cuja contagem dos tempos não dá para saber ou com tempos em outro formato (quadros, ticks). */
+    fun ttmlUnknown(text: String): Boolean = try {
+        TtmlStandard.standardize(text.toByteArray(Charsets.UTF_8)); false
+    } catch (_: Exception) { true }
+
+    /** LRC sem nenhum tempo reconhecido, mas com algo que parece tempo (num formato que o app não lê). */
+    fun lrcUnknown(text: String): Boolean = LrcInfo.of(text).sync == Sync.NONE && TIME_LIKE.containsMatchIn(text)
+}
