@@ -178,7 +178,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             else { adapter.refresh(); renderLibrary(); InfoJob.request(this) } // o app continuava aberto na memória: mantém a lista
         }
         maybeReleaseNotes()
-        maybeCheckUpdate()
     }
 
     // ---------------------------------------------------------------- notas da versão e atualização
@@ -224,16 +223,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             .setView(android.widget.ScrollView(this).apply { addView(body) })
             .setPositiveButton("OK", null)
             .show()
-    }
-
-    /**
-     * Auto update (Settings): uma vez por abertura do app, procura uma versão nova nos releases do
-     * GitHub. Sem internet ou sem release, não faz nada e não avisa.
-     */
-    private fun maybeCheckUpdate() {
-        if (!prefs.getBoolean("autoUpdate", false) || Updater.checked) return
-        Updater.checked = true
-        Updater.checkAndOffer(this, ui, quiet = true)
     }
 
     /**
@@ -1181,6 +1170,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         // continuam fora da tela)
         if (prefs.getBoolean("black", false) != blackAtCreate) { recreate(); return }
         reloadFolders() // podem ter mudado em Settings
+        Updater.onScreenStart(this, ui) // voltou para o app: procura atualização (com Auto update ligado)
         Job.listener = this
         ScanJob.listener = this
         InfoJob.listener = this
@@ -1201,6 +1191,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
 
     override fun onStop() {
         super.onStop()
+        Updater.onScreenStop(this)
         if (Job.listener === this) Job.listener = null
         if (ScanJob.listener === this) ScanJob.listener = null
         if (InfoJob.listener === this) InfoJob.listener = null

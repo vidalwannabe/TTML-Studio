@@ -28,8 +28,31 @@ object Updater {
 
     class Release(val version: String, val apkUrl: String, val notes: String)
 
-    /** Já procurou nesta abertura do app (a tela recriada não procura de novo). */
-    @Volatile var checked = false
+    /** Telas do app abertas agora (entre onStart e onStop): de 0 para 1, o app voltou para a frente. */
+    private var started = 0
+    /** A tela que saiu está sendo recriada (preto puro): a próxima volta não conta como abrir o app. */
+    private var recreating = false
+    /** Procurando agora, ou com o aviso "Update available" na tela: não procura de novo por cima. */
+    private var busy = false
+
+    /**
+     * Chamado no onStart de cada tela. Quando o app volta para a frente (aberto do zero, ou trazido
+     * de volta dos apps recentes) com "Auto update" ligado, procura uma versão nova em silêncio.
+     */
+    fun onScreenStart(a: Activity, ui: Ui) {
+        started++
+        val came = started == 1 && !recreating
+        recreating = false
+        if (!came || pending != null) return
+        if (!a.getSharedPreferences("app", Context.MODE_PRIVATE).getBoolean("autoUpdate", false)) return
+        checkAndOffer(a, ui, quiet = true)
+    }
+
+    /** Chamado no onStop de cada tela. */
+    fun onScreenStop(a: Activity) {
+        if (started > 0) started--
+        if (a.isChangingConfigurations) recreating = true
+    }
     /** APK baixado esperando a permissão de instalar apps desta fonte. */
     @Volatile var pending: File? = null
 
@@ -83,19 +106,26 @@ object Updater {
      * (aí avisa o resultado: versão mais recente ou falha ao procurar).
      */
     fun checkAndOffer(a: Activity, ui: Ui, quiet: Boolean) {
+        if (busy) return
+        busy = true
         val current = versionName(a)
         Thread {
             val r = check(current)
             val couldNotCheck = failed
             a.runOnUiThread {
+                busy = false
                 if (a.isDestroyed) return@runOnUiThread
                 when {
-                    r != null -> ui.dialog()
-                        .setTitle("Update available")
-                        .setMessage("Version ${r.version} is available (you have $current). Download and install it now?")
-                        .setPositiveButton("Update") { _, _ -> downloadAndInstall(a, r) }
-                        .setNegativeButton("Later", null)
-                        .show()
+                    r != null -> {
+                        busy = true // até o aviso fechar
+                        ui.dialog()
+                            .setTitle("Update available")
+                            .setMessage("Version ${r.version} is available (you have $current). Download and install it now?")
+                            .setPositiveButton("Update") { _, _ -> downloadAndInstall(a, r) }
+                            .setNegativeButton("Later", null)
+                            .setOnDismissListener { busy = false }
+                            .show()
+                    }
                     quiet -> {}
                     couldNotCheck -> android.widget.Toast.makeText(a, "Couldn't check for updates.", android.widget.Toast.LENGTH_SHORT).show()
                     else -> android.widget.Toast.makeText(a, "You have the latest version.", android.widget.Toast.LENGTH_SHORT).show()

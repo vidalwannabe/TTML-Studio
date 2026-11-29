@@ -166,6 +166,10 @@ class FolderPickerActivity : Activity() {
         else pickParent()
     }
 
+    override fun onStart() { super.onStart(); Updater.onScreenStart(this, ui) }
+
+    override fun onStop() { super.onStop(); Updater.onScreenStop(this) }
+
     /** Botão "voltar" do celular: sobe um nível; na pasta mãe, fecha a tela. */
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {

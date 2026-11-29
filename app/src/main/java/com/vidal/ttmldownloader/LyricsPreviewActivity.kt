@@ -454,6 +454,10 @@ class LyricsPreviewActivity : Activity() {
 
     override fun onResume() { super.onResume(); handler.post(tick) }
 
+    override fun onStart() { super.onStart(); Updater.onScreenStart(this, ui) }
+
+    override fun onStop() { super.onStop(); Updater.onScreenStop(this) }
+
     override fun onPause() {
         super.onPause()
         handler.removeCallbacks(tick)

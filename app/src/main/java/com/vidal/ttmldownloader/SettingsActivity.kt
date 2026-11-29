@@ -272,7 +272,7 @@ class SettingsActivity : Activity() {
             .putBoolean("black", black)
             .putBoolean("byArtist", byArtist)
             .apply()
-        if (updateTurnedOn) { Updater.checked = true; Updater.checkAndOffer(this, ui, quiet = false) }
+        if (updateTurnedOn) Updater.checkAndOffer(this, ui, quiet = false)
         if (black != blackShown) {
             // Preto puro mudou: abre a tela de novo com as cores novas, num fade rápido, no mesmo
             // ponto da rolagem e com as pastas abertas ou fechadas como estavam
@@ -302,8 +302,14 @@ class SettingsActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() { leave() }
 
+    override fun onStop() {
+        super.onStop()
+        Updater.onScreenStop(this)
+    }
+
     override fun onStart() {
         super.onStart()
+        Updater.onScreenStart(this, ui)
         // Voltou da tela de permissão de instalar apps (atualização baixada a partir daqui): instala
         Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
     }
