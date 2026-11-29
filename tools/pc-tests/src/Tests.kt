@@ -6,7 +6,11 @@
 // de título/artista/duração (MediaMetadataRetriever).
 
 import com.google.gson.JsonParser
-import com.vidal.ttmldownloader.*
+import com.vidal.ttmldownloader.download.*
+import com.vidal.ttmldownloader.lyrics.*
+import com.vidal.ttmldownloader.net.*
+import com.vidal.ttmldownloader.scan.*
+import com.vidal.ttmldownloader.util.*
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File

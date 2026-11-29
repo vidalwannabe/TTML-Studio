@@ -17,7 +17,7 @@ COMPILER=$(find "$C/org.jetbrains.kotlin/kotlin-compiler-embeddable/1.9.24" "$C/
 [ -n "$STD" ] && [ -n "$GSON" ] || { echo "Faltam jars no cache do Gradle: compile o app uma vez com ./gradlew assembleDebug"; exit 1; }
 OUT="${TMPDIR:-/tmp}/ttml-pc-tests"; rm -rf "$OUT"; mkdir -p "$OUT"
 # Só os arquivos do app que não usam o Android
-FILES="$APP/RegexScan.kt $APP/TtmlStandard.kt $APP/LyricsInfo.kt $APP/Uncensor.kt $APP/WordLrc.kt $APP/Tags.kt $APP/Lrclib.kt $APP/LrcRedSearch.kt $APP/Decision.kt $APP/LyricsTimeline.kt $APP/LyricsShift.kt $APP/AppMark.kt $APP/Net.kt"
+FILES="$APP/util/RegexScan.kt $APP/lyrics/TtmlStandard.kt $APP/lyrics/Sync.kt $APP/lyrics/TtmlInfo.kt $APP/lyrics/LrcInfo.kt $APP/lyrics/Censor.kt $APP/lyrics/LyricsFormat.kt $APP/lyrics/Uncensor.kt $APP/lyrics/WordLrc.kt $APP/scan/Tags.kt $APP/net/Lrclib.kt $APP/net/LrcRedSearch.kt $APP/download/Decision.kt $APP/lyrics/LyricsTimeline.kt $APP/lyrics/LyricsShift.kt $APP/lyrics/AppMark.kt $APP/net/Net.kt"
 "$T/jdk/bin/java" -cp "$COMPILER$STD" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -cp "$STD:$GSON" -d "$OUT" \
   $FILES shim/org/json/Json.kt src/*.kt 2>&1 | grep -v '^warning' || true
 "$T/jdk/bin/java" -cp "$OUT:$STD:$GSON" TestsKt "$@"

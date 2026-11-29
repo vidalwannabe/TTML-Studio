@@ -1,0 +1,551 @@
+package com.vidal.ttmldownloader.ui.main
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.os.Bundle
+import android.provider.DocumentsContract
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import com.vidal.ttmldownloader.R
+import com.vidal.ttmldownloader.download.DownloadService
+import com.vidal.ttmldownloader.download.Job
+import com.vidal.ttmldownloader.info.InfoJob
+import com.vidal.ttmldownloader.model.Counts
+import com.vidal.ttmldownloader.model.MusicFolder
+import com.vidal.ttmldownloader.model.Sort
+import com.vidal.ttmldownloader.model.Track
+import com.vidal.ttmldownloader.net.Net
+import com.vidal.ttmldownloader.scan.ScanJob
+import com.vidal.ttmldownloader.scan.Scanner
+import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.ui.Palette
+import com.vidal.ttmldownloader.ui.Ui
+import com.vidal.ttmldownloader.ui.picker.FolderPickerActivity
+import com.vidal.ttmldownloader.ui.preview.LyricsPreviewActivity
+import com.vidal.ttmldownloader.ui.settings.SettingsActivity
+import com.vidal.ttmldownloader.update.ReleaseNotes
+import com.vidal.ttmldownloader.update.Updater
+import com.vidal.ttmldownloader.util.CrashLog
+import java.text.NumberFormat
+
+class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listener {
+
+    internal val chipBar = FilterChips(this)
+    internal val header = LibraryHeader(this)
+    internal val dockCard = DownloadDock(this)
+    internal val report = RoundReport(this)
+
+    /** Se as views já foram criadas (os componentes não enxergam o lateinit da tela). */
+    internal val panelReady get() = ::panel.isInitialized
+    internal val rescanButtonReady get() = ::rescanButton.isInitialized
+    internal val rootReady get() = ::root.isInitialized
+
+    internal val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    /**
+     * Pastas escolhidas, lidas das preferências uma vez e de novo só quando podem ter mudado
+     * ([reloadFolders]: ao abrir, ao voltar de Settings e do seletor de pastas).
+     */
+    internal var folders: List<MusicFolder> = emptyList()
+    internal fun reloadFolders() { folders = MusicFolder.load(prefs) }
+    internal val tracks get() = Job.tracks
+    internal val nf: NumberFormat = NumberFormat.getIntegerInstance(java.util.Locale.US)
+
+    internal lateinit var ui: Ui
+    internal val p get() = ui.p
+    internal lateinit var adapter: TrackAdapter
+    internal lateinit var list: ListView
+    /** Faixa de baixo com o cartão flutuante ([dock]): o espaço que muda ([panel]) e os botões. */
+    internal lateinit var fabBox: LinearLayout
+    internal lateinit var dock: LinearLayout
+    internal lateinit var panel: LinearLayout
+    internal lateinit var deleteButton: ImageView
+    /** Pausar / continuar, no lugar da lixeira durante o download. */
+    internal lateinit var pauseButton: ImageView
+    /** Botões Download e lixeira do cartão flutuante (somem com a lista de uma categoria aberta). */
+    internal lateinit var buttonsRow: LinearLayout
+    internal lateinit var covers: CoverLoader
+    /** Preto puro (Tweaks) quando a tela foi criada: mudou em Settings, a tela é recriada. */
+    internal var blackAtCreate = false
+    internal lateinit var selBar: LinearLayout
+    internal lateinit var selText: TextView
+    internal lateinit var root: android.widget.FrameLayout
+
+    // Partes da tela que mudam
+    internal lateinit var libraryHeader: LinearLayout
+    internal lateinit var rescanButton: ImageView
+    internal lateinit var settingsButton: ImageView
+    internal lateinit var sortButton: ImageView
+    internal lateinit var download: LinearLayout
+    // Progresso (dentro do cartão flutuante)
+    internal lateinit var progressView: LinearLayout
+    internal lateinit var progressTitle: TextView
+    internal lateinit var progressPercent: TextView
+    internal lateinit var progressBar: ProgressBar
+    internal lateinit var progressDetail: TextView
+    internal lateinit var librarySummary: TextView
+    internal lateinit var scanCount: TextView
+    internal lateinit var scanSpinner: ProgressBar
+    internal lateinit var chips: LinearLayout
+    internal lateinit var empty: LinearLayout
+    internal lateinit var emptyBadge: ImageView
+    internal lateinit var emptyTitle: TextView
+    internal lateinit var emptyText: TextView
+    internal lateinit var emptyAdd: LinearLayout
+
+    /** Apagando letras (a tela fica ocupada como numa procura). */
+    internal var deleting = false
+    /** Procurando músicas ([ScanJob], fora da tela) ou apagando letras. */
+    internal val scanning get() = ScanJob.running || deleting
+    internal var wasRunning = false
+    internal val running get() = Job.running
+    internal val stop get() = Job.stop
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        CrashLog.install(this)
+        ui = Ui(this, Palette(this))
+        reloadFolders()
+
+        blackAtCreate = prefs.getBoolean("black", false)
+        covers = CoverLoader(this, ui.dp(52))
+        adapter = TrackAdapter(ui, tracks, covers) { openPreview(it) }
+        adapter.canSelect = { !running }
+        // Instalação nova: Date modified, mais recente primeiro (quem já escolheu fica com a sua)
+        adapter.sort = Sort.of(prefs.getString("sort", null) ?: Sort.MODIFIED.key)
+        adapter.ascending = prefs.getBoolean("sortAsc", adapter.sort.natural)
+        adapter.byArtist = prefs.getBoolean("byArtist", false)
+        adapter.onSelectionChanged = { renderSelection() }
+        // Álbum aberto: as músicas dele vão para a frente da leitura da sincronia
+        adapter.onAlbumOpened = { InfoJob.reader?.prioritize(it) }
+        list = ListView(this).apply {
+            setBackgroundColor(p.bg)
+            divider = ColorDrawable(0)
+            dividerHeight = ui.dp(8)
+            selector = ColorDrawable(0)
+            clipToPadding = false
+            clipChildren = false
+            // Espaço embaixo para o botão fixo não cobrir a última música
+            setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(100))
+            isVerticalScrollBarEnabled = false
+        }
+        // O botão de download fica fixo embaixo (criado antes do cabeçalho, que o usa)
+        download = ui.primaryButton("Download lyrics", R.drawable.ic_download).apply {
+            setOnClickListener {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                if (running) stopDownload() else startDownload()
+            }
+        }
+        list.addHeaderView(header.buildHeader(), null, false)
+        list.addFooterView(header.buildFooter(), null, false)
+        list.adapter = adapter
+        adapter.listView = list
+        // Apagar todas as letras: botão pequeno, só o ícone, à direita do Download
+        deleteButton = ui.iconButton(R.drawable.ic_delete, p.error, "Delete all lyrics", p.errorContainer, 56).apply {
+            setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmDeleteLyrics() }
+        }
+        // Durante o download: pausar (laranja) e, pausado, continuar (verde)
+        pauseButton = ui.iconButton(R.drawable.ic_pause, p.warning, "Pause", p.warningContainer, 56).apply {
+            visibility = View.GONE
+            setOnClickListener {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                if (Job.paused) Job.resume() else Job.pause()
+                dockCard.updateDockButtons(); dockCard.renderDock(); Job.onNotify?.invoke()
+            }
+        }
+        dockCard.buildDock()
+        // Barra de seleção, fixa no topo: quantas músicas, "Select all" e um X para limpar
+        selText = ui.text("", 16f, p.onPrimaryContainer, ui.medium)
+        selBar = ui.horizontal().apply {
+            setBackgroundColor(p.primaryContainer)
+            setPadding(ui.dp(8), ui.dp(6), ui.dp(12), ui.dp(6))
+            elevation = ui.dp(4).toFloat()
+            visibility = View.GONE
+            addView(ui.iconButton(R.drawable.ic_close, p.onPrimaryContainer, "Clear selection", 0x00000000, 44).apply {
+                setOnClickListener { adapter.clearSelection() }
+            })
+            addView(ui.hgap(6))
+            addView(selText, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(ui.textButton("Select all").apply { setTextColor(p.onPrimaryContainer); setOnClickListener { adapter.selectAllVisible() } })
+        }
+        root = android.widget.FrameLayout(this).apply {
+            setBackgroundColor(p.bg)
+            addView(list, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(fabBox, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+            addView(selBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        }
+        setContentView(root)
+        // Barras do sistema transparentes: a lista passa por trás da barra de status (o espaço dela
+        // fica no começo da lista) e da barra de navegação; o cartão flutuante fica acima desta
+        ui.edgeToEdge(this)
+        ui.onInsets(root) { b ->
+            root.setPadding(b.left, 0, b.right, 0)
+            list.setPadding(list.paddingLeft, b.top, list.paddingRight, list.paddingBottom)
+            selBar.setPadding(ui.dp(8), ui.dp(6) + b.top, ui.dp(12), ui.dp(6))
+            fabBox.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12) + b.bottom)
+        }
+        renderLayout()
+        // Ao abrir: mostra a lista guardada, sem procurar de novo (a procura completa é o botão Rescan)
+        if (!running) {
+            if (tracks.isEmpty()) openFromCache()
+            else { adapter.refresh(); adapter.prewarm(); header.renderLibrary(); InfoJob.request(this) } // o app continuava aberto na memória: mantém a lista
+        }
+        maybeReleaseNotes()
+    }
+
+    // ---------------------------------------------------------------- notas da versão e atualização
+
+    internal fun versionName() = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (_: Exception) { "" }
+
+    @Suppress("DEPRECATION")
+    internal fun versionCode(): Long = try {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+    } catch (_: Exception) { 0L }
+
+    /**
+     * Primeira abertura depois de atualizar: as notas da versão. Numa instalação nova, não aparece
+     * (sem a preferência "lastVersion" e sem nada de uma versão antiga, como pastas ou o destaque
+     * da primeira abertura já visto, é instalação nova).
+     */
+    internal fun maybeReleaseNotes() {
+        val code = versionCode()
+        val upgrade = if (prefs.contains("lastVersion")) prefs.getLong("lastVersion", 0) < code
+            else prefs.contains(MusicFolder.KEY) || prefs.contains("welcomed") || prefs.contains("sort")
+        prefs.edit().putLong("lastVersion", code).apply()
+        if (!upgrade) return
+        val version = versionName()
+        val notes = ReleaseNotes.of(version) ?: return
+        // Topo: ícone do app à esquerda; nome e versão à direita
+        val head = ui.horizontal().apply {
+            setPadding(ui.dp(24), ui.dp(22), ui.dp(24), ui.dp(4))
+            addView(ImageView(context).apply { setImageDrawable(getDrawable(R.drawable.ic_logo)) }, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)))
+            addView(ui.hgap(14))
+            addView(ui.vertical().apply {
+                addView(ui.text(getString(R.string.app_name), 18f, p.onSurface, ui.medium))
+                addView(ui.text("Version $version", 13.5f, p.onSurfaceVariant))
+            })
+        }
+        val body = ui.vertical().apply {
+            setPadding(ui.dp(24), ui.dp(12), ui.dp(24), 0)
+            addView(ui.text("What's new", 14f, p.primary, ui.medium).apply { setPadding(0, 0, 0, ui.dp(6)) })
+            for (n in notes) addView(ui.text("•  $n", 14f, p.onSurfaceVariant).apply { setPadding(0, ui.dp(3), 0, ui.dp(3)) })
+        }
+        ui.dialog()
+            .setCustomTitle(head)
+            .setView(android.widget.ScrollView(this).apply { addView(body) })
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    /**
+     * Abertura do app: monta a lista com o que está guardado ([Scanner] com useCacheOnly) e aplica a
+     * sincronia guardada ([TrackInfoReader.applyCached]) antes de mostrar, sem abrir arquivos. Só
+     * procura nas pastas quando ainda não existe lista guardada (ou ela não cobre todas as pastas).
+     */
+    internal fun openFromCache() {
+        if (folders.isEmpty()) return
+        ScanJob.request(this, cacheOnly = true)
+        header.updateRescanButton(); header.renderLibrary()
+    }
+
+    /** Atualiza a barra de seleção e os textos dos botões (baixar/apagar só o selecionado). */
+    internal fun renderSelection() {
+        val n = adapter.selected.size
+        ui.fade(selBar, n > 0, slideDp = 12)
+        selText.text = plural(n, "lyric selected", "lyrics selected")
+        deleteButton.contentDescription = if (n > 0) "Delete the selected lyrics" else "Delete all lyrics"
+        dockCard.setDownloadButton()
+    }
+
+    /** Voltar com músicas selecionadas: limpa a seleção em vez de sair. */
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (adapter.selecting) adapter.clearSelection() else super.onBackPressed()
+    }
+
+    internal fun openSettings() {
+        startActivity(Intent(this, SettingsActivity::class.java))
+    }
+
+    /** Abre a prévia da letra (com a música tocando) em estilo karaokê. */
+    internal fun openPreview(t: Track) {
+        val lyricsId = t.ttmlId ?: t.lrcId ?: return
+        startActivity(Intent(this, LyricsPreviewActivity::class.java)
+            .putExtra("tree", t.tree.toString())
+            .putExtra("audio", t.docId)
+            .putExtra("lyrics", lyricsId)
+            .putExtra("lyricsName", if (t.ttmlId != null) t.base + ".ttml" else t.base + ".lrc")
+            .putExtra("dir", t.dirId)
+            .putExtra("title", t.title)
+            .putExtra("album", t.folder))
+    }
+
+    // ---------------------------------------------------------------- tela
+
+    /**
+     * Partes da tela que dependem de haver pastas. Sem pasta (elas ficam em Settings), somem o
+     * botão de download, o Rescan, o progresso e a lista de músicas, e aparece um aviso para
+     * adicionar pastas.
+     */
+    internal fun renderLayout() {
+        val none = folders.isEmpty()
+        fabBox.visibility = if (none) View.GONE else View.VISIBLE
+        dockCard.updateDockButtons()
+        libraryHeader.visibility = if (none) View.GONE else View.VISIBLE
+        rescanButton.visibility = if (none) View.GONE else View.VISIBLE
+        dockCard.renderDock()
+        header.updateRescanButton()
+        if (::empty.isInitialized) header.renderLibrary()
+    }
+
+    /** Pergunta antes de apagar os .ttml e .lrc (das selecionadas ou das que aparecem na lista). Não dá para desfazer. */
+    internal fun confirmDeleteLyrics() {
+        if (running) { toast("Wait until the download finishes, or tap Stop."); return }
+        if (scanning) { toast("Wait for the song search to finish."); return }
+        // Como o download: as selecionadas; sem seleção, as que aparecem na lista (filtro e busca)
+        val sel = adapter.selecting
+        val shownOnly = !sel && adapter.narrowed
+        val target = if (sel) adapter.selectedTracks() else adapter.visibleTracks()
+        val ttml = target.count { it.ttmlId != null }
+        val lrc = target.count { it.lrcId != null }
+        if (ttml + lrc == 0) {
+            toast(if (sel) "The selected songs have no lyrics." else if (shownOnly) "The songs shown have no lyrics." else "There are no lyrics in these folders.")
+            return
+        }
+        ui.dialog()
+            .setTitle(if (sel) "Delete ${plural(target.size, "lyric", "lyrics")}?" else if (shownOnly) "Delete the lyrics shown?" else "Delete all lyrics?")
+            .setMessage(
+                "This deletes ${plural(ttml, "TTML file", "TTML files")} and ${plural(lrc, "LRC file", "LRC files")} " +
+                    (if (sel) "of the selected lyrics. " else if (shownOnly) "of the ${plural(target.size, "song", "songs")} shown. " else "from your music folders. ") +
+                    "Your music files stay. This can't be undone.",
+            )
+            .setPositiveButton("Delete") { _, _ -> deleteLyrics(target) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    internal fun deleteLyrics(list: List<Track>) {
+        adapter.clearSelection()
+        deleting = true; header.updateRescanButton(); header.renderLibrary()
+        Thread {
+            var deleted = 0; var failed = 0
+            for (t in list) for (id in listOfNotNull(t.ttmlId, t.lrcId)) {
+                try {
+                    if (DocumentsContract.deleteDocument(contentResolver, DocumentsContract.buildDocumentUriUsingTree(t.tree, id))) deleted++ else failed++
+                } catch (_: Exception) { failed++ }
+            }
+            runOnUiThread {
+                deleting = false; header.updateRescanButton()
+                toast("Deleted ${plural(deleted, "lyrics file", "lyrics files")}" + if (failed > 0) ", $failed failed." else ".")
+                rescan()
+            }
+        }.start()
+    }
+
+    // ---------------------------------------------------------------- ordem
+
+    internal fun plural(n: Int, one: String, many: String) = nf.format(n) + " " + if (n == 1) one else many
+
+    // ---------------------------------------------------------------- cartão flutuante
+
+    // ---------------------------------------------------------------- pastas e músicas
+
+    internal fun pickFolders() {
+        if (running) { toast("Wait until it finishes, or tap Stop."); return }
+        startActivityForResult(Intent(this, FolderPickerActivity::class.java), 2)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 2 && resultCode == RESULT_OK) {
+            Job.needsRescan = false
+            reloadFolders()
+            renderLayout()
+            rescan()
+        }
+    }
+
+    /**
+     * Procura músicas nas pastas escolhidas. Lê de novo só as pastas que mudaram (veja [Scanner]).
+     * Roda sozinha só depois de adicionar ou remover pastas, de apagar letras e na primeira
+     * abertura sem lista guardada. Com [full] (botão Rescan), ignora tudo o que foi guardado e lê
+     * todas as pastas e arquivos de novo.
+     */
+    internal fun rescan(full: Boolean = false) {
+        if (deleting) return
+        if (running) { toast("Wait until the download finishes, or tap Stop."); return }
+        InfoJob.cancel() // a leitura recomeça depois do scan, com a lista nova
+        ScanJob.request(this, full = full) // durante outra procura, só agenda mais uma
+        header.updateRescanButton(); header.renderLibrary()
+    }
+
+    override fun onScanProgress() { if (ScanJob.running) header.showScanCount() }
+
+    /** A procura terminou ([ScanJob] já pôs as músicas em [Job.tracks]). */
+    override fun onScanDone(r: Scanner.Result, full: Boolean) {
+        adapter.invalidate()
+        adapter.refresh()
+        adapter.prewarm()
+        renderLayout()
+        header.updateRescanButton()
+        r.errors.firstOrNull()?.let { toast("Can't open $it") }
+        if (ScanJob.running) return // outra procura agendada já começou
+        // Pastas mudaram em Settings durante a procura: procura de novo
+        if (Job.needsRescan) { Job.needsRescan = false; rescan() }
+    }
+
+    /** A leitura da sincronia ([InfoJob]) avançou ou terminou: atualiza os chips e, com um filtro lento escolhido, a lista. */
+    override fun onInfoProgress() {
+        // Durante a leitura, a lista e os chips são refeitos no máximo uma vez por segundo (com
+        // bibliotecas grandes, cada vez percorre todas as músicas); no fim, sempre
+        val now = android.os.SystemClock.uptimeMillis()
+        val reading = InfoJob.reader != null
+        if (reading && now - lastInfoRender < 1000) { for (tv in chipBar.chipPct) tv.text = chipBar.infoPercent()?.let { "$it%" } ?: ""; return }
+        lastInfoRender = now
+        // Filtro lento: a lista muda; senão, só as etiquetas de sincronia das músicas visíveis
+        if (adapter.filter.slow) adapter.refresh() else adapter.notifyDataSetChanged()
+        chipBar.renderChips()
+        if (adapter.count == 0) header.renderLibrary()
+    }
+
+    internal var lastInfoRender = 0L
+
+    // ---------------------------------------------------------------- download
+
+    /**
+     * Antes de começar, confere as fontes. Com o lrc.red e o LRCLIB desligados, nada pode ser
+     * baixado.
+     */
+    internal fun startDownload() {
+        val lrcredOn = prefs.getBoolean("lrcred", true)
+        val lrclibOn = prefs.getBoolean("lrclib", true)
+        if (!lrcredOn && !lrclibOn) {
+            ui.dialog()
+                .setTitle("No lyrics sources")
+                .setMessage("lrc.red and LRCLIB are both off, so nothing can be downloaded. Turn on at least one of them in Settings.")
+                .setPositiveButton("Settings") { _, _ -> openSettings() }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        beginDownload()
+    }
+
+    /** Começa o download no [DownloadService], que continua mesmo com o app em segundo plano. */
+    internal fun beginDownload() {
+        if (scanning) { toast("Wait for the song search to finish."); return }
+        if (tracks.isEmpty()) { toast(if (folders.isEmpty()) "Add a music folder first." else "No songs in these folders."); return }
+        // Com músicas selecionadas, só elas; sem seleção, as que aparecem na lista agora (com o
+        // filtro e a busca de agora; sem filtro nem busca, todas). As que já têm letra (.ttml ou
+        // .lrc) ficam de fora, a menos que "Download and replace" esteja ligado (aí a letra é trocada).
+        val replace = prefs.getBoolean("force", false)
+        val sel = adapter.selecting
+        val shownOnly = !sel && adapter.narrowed
+        val base = if (sel) adapter.selectedTracks() else adapter.visibleTracks()
+        if (base.isEmpty()) { toast("No songs here."); return }
+        val todo = if (replace) base else base.filter { !it.hasLyrics }
+        if (todo.isEmpty()) {
+            toast(
+                (if (sel) "The selected songs already have lyrics." else if (shownOnly) "All songs shown already have lyrics." else "All songs already have lyrics.") +
+                    " To replace them, turn on “Download and replace” in Settings.",
+            )
+            return
+        }
+        Job.skippedHasLyrics = base.size - todo.size
+        Job.skippedTracks = if (replace) emptyList() else base.filter { it.hasLyrics }
+        startJob(todo, fix = false)
+    }
+
+    /** Começa o download (ou o Fix) das músicas [todo] no [DownloadService]. */
+    internal fun startJob(todo: List<Track>, fix: Boolean) {
+        // Android 13 ou mais novo: pede para mostrar a notificação de progresso (roda mesmo sem ela).
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
+        }
+        Job.only = todo.map { adapter.keyOf(it) }.toSet()
+        Job.fixing = fix
+        if (fix) { Job.skippedHasLyrics = 0; Job.skippedTracks = emptyList() }
+        Job.roundTracks = todo
+        Job.uncensoredTracks.clear()
+        report.reportCat = null
+        adapter.clearSelection()
+        InfoJob.cancel() // para a leitura; ela recomeça quando o download terminar
+        startForegroundService(Intent(this, DownloadService::class.java))
+        Job.running = true // a tela já mostra "Stop" antes de o serviço começar
+        Job.paused = false; Net.blocked = false
+        Job.finished = false; Job.done = 0; Job.total = todo.size; Job.counts = Counts()
+        // O cartão começa a animar primeiro; os botões trocam dentro da mesma animação
+        dockCard.renderDock()
+        dockCard.setDownloadButton()
+        dockCard.updateDockButtons()
+    }
+
+    internal fun stopDownload() {
+        startService(Intent(this, DownloadService::class.java).setAction(DownloadService.ACTION_STOP))
+        Job.stop = true
+        dockCard.setDownloadButton()
+    }
+
+    override fun onTrackChanged() {
+        // Durante o download, isto roda várias vezes por música. Sem filtro, sem busca e sem a ordem
+        // "Most missing lyrics", nenhuma música muda de lugar: basta redesenhar as linhas visíveis.
+        if (adapter.narrowed || adapter.effectiveSort == Sort.MISSING) adapter.refresh() else adapter.notifyDataSetChanged()
+        chipBar.scheduleChips()
+        if (!running) header.renderLibrary()
+    }
+
+    override fun onProgress() {
+        wasRunning = running
+        // Terminou agora: monta o relatório com os números finais
+        dockCard.renderDock(force = !running)
+        dockCard.setDownloadButton()
+        dockCard.updateDockButtons()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Preto puro mudou em Settings: recria a tela com as cores novas (a procura e o download
+        // continuam fora da tela)
+        if (prefs.getBoolean("black", false) != blackAtCreate) { recreate(); return }
+        reloadFolders() // podem ter mudado em Settings
+        Updater.onScreenStart(this, ui) // voltou para o app: procura atualização (com Auto update ligado)
+        Job.listener = this
+        ScanJob.listener = this
+        InfoJob.listener = this
+        if (adapter.byArtist != prefs.getBoolean("byArtist", false)) { adapter.byArtist = prefs.getBoolean("byArtist", false); header.updateSortButton() }
+        // Voltou da tela de permissão de instalar apps: abre a instalação da atualização
+        Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
+        // Ao voltar para o app, mostra o que aconteceu enquanto ele estava fechado.
+        adapter.refresh()
+        renderLayout()
+        dockCard.setDownloadButton()
+        // Pastas mudaram em Settings ou letras foram apagadas na prévia: relê as pastas
+        if (Job.needsRescan && !running && !scanning) { Job.needsRescan = false; rescan() }
+        // Lê o que faltar (se nada estiver lendo, scan e download já pedem a leitura quando terminam)
+        else if (!scanning && !running && InfoJob.reader == null) InfoJob.request(this)
+        wasRunning = running
+        header.updateRescanButton()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Updater.onScreenStop(this)
+        if (Job.listener === this) Job.listener = null
+        if (ScanJob.listener === this) ScanJob.listener = null
+        if (InfoJob.listener === this) InfoJob.listener = null
+    }
+
+    internal fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+}
