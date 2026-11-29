@@ -10,5 +10,6 @@
         <item name="android:colorAccent">@color/primary</item>
         <item name="android:colorPrimary">@color/primary</item>
         <item name="android:textColorHighlight">@color/primary_container</item>
+        <item name="android:windowAnimationStyle">@style/ScreenAnim</item>
     </style>
 </resources>

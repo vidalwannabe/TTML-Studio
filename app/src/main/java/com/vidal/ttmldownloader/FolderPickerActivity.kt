@@ -209,6 +209,14 @@ class FolderPickerActivity : Activity() {
     private fun go(index: Int) {
         while (path.size > index + 1) path.removeAt(path.size - 1)
         load()
+        fadeInList()
+    }
+
+    /** Fade curto da lista ao entrar numa pasta ou voltar para outra. */
+    private fun fadeInList() {
+        listBox.animate().cancel()
+        listBox.alpha = 0.3f
+        listBox.animate().alpha(1f).setDuration(200).start()
     }
 
     /**
@@ -219,7 +227,7 @@ class FolderPickerActivity : Activity() {
         if (opening != null) return
         val t = tree ?: return
         // Já lida (nesta visita ou numa anterior): abre na hora e confere em segundo plano
-        if (listings.containsKey(s.docId) || disk.get(key(t, s.docId)) != null) { path += Level(s.docId, s.name); load(); return }
+        if (listings.containsKey(s.docId) || disk.get(key(t, s.docId)) != null) { path += Level(s.docId, s.name); load(); fadeInList(); return }
         opening = s.docId
         render()
         Thread {
@@ -230,6 +238,7 @@ class FolderPickerActivity : Activity() {
                 remember(t, s.docId, found)
                 path += Level(s.docId, s.name)
                 load()
+                fadeInList()
             }
         }.start()
     }

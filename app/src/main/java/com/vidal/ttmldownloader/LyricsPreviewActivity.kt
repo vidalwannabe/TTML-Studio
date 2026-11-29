@@ -405,20 +405,23 @@ class LyricsPreviewActivity : Activity() {
         for ((i, tv) in lineViews.withIndex()) {
             val l = lines.getOrNull(i) ?: continue
             tv.alpha = 1f
-            when {
-                i < current -> {
-                    tv.setTextColor(p.primary)
-                    tv.text = if (l.words.isEmpty()) l.text else wordSpans(l) { p.primary }
-                }
-                i == current -> {
-                    tv.setTextColor(p.onSurface)
-                    tv.text = l.text
-                }
-                else -> {
-                    tv.setTextColor(upcoming)
-                    tv.text = l.text
-                }
-            }
+            val color = when { i < current -> p.primary; i == current -> p.onSurface; else -> upcoming }
+            tv.text = if (i < current && l.words.isNotEmpty()) wordSpans(l) { p.primary } else l.text
+            // Perto da linha atual (as que estão na tela), a cor muda com uma animação curta
+            val near = current >= 0 && kotlin.math.abs(i - current) <= 2
+            colorTo(tv, color, animate = near)
+        }
+    }
+
+    /** Muda a cor do texto de [tv], com uma animação de 180 ms se [animate]. */
+    private fun colorTo(tv: TextView, color: Int, animate: Boolean) {
+        (tv.tag as? android.animation.Animator)?.cancel()
+        val from = tv.currentTextColor
+        if (!animate || from == color || !tv.isLaidOut) { tv.setTextColor(color); return }
+        tv.tag = android.animation.ValueAnimator.ofArgb(from, color).apply {
+            duration = 180
+            addUpdateListener { tv.setTextColor(it.animatedValue as Int) }
+            start()
         }
     }
 

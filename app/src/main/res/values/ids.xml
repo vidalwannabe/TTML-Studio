@@ -4,4 +4,9 @@
     <item name="cover_shown" type="id" />
     <!-- Linha que a view da lista mostra agora (animação de abrir grupos, TrackAdapter) -->
     <item name="anim_row" type="id" />
+    <!-- Cores atuais de um botão ou campo (Ui.setTone / Ui.toneTo), para animar a próxima troca -->
+    <item name="tone_now" type="id" />
+    <!-- Animação de cor em andamento num botão (Ui.toneTo) e destino do fade (Ui.fade) -->
+    <item name="tone_anim" type="id" />
+    <item name="fade_target" type="id" />
 </resources>

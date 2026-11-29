@@ -76,6 +76,9 @@ object ScanJob {
                     val f = againFull
                     again = false; againFull = false
                     request(app, full = f)
+                } else {
+                    // Lê a sincronia das letras logo depois, mesmo com a tela fechada
+                    InfoJob.request(app, ignoreCache = full)
                 }
             }
         }.start()

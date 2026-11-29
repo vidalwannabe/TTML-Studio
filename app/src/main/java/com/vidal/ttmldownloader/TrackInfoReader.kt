@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Na próxima vez, só lê de novo os arquivos cuja data mudou. Arquivos com data desconhecida (0, como
  * uma letra que acabou de ser baixada) não entram no cache.
  *
- * Lê 5 músicas ao mesmo tempo: a maior parte do tempo é a espera para abrir cada arquivo. As músicas
+ * Lê 10 músicas ao mesmo tempo (no celular, mais que isso não lê mais rápido): a maior parte do tempo é a espera para abrir cada arquivo. As músicas
  * ficam numa fila; [prioritize] passa as de um álbum aberto para a frente.
  */
 class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean = false) {
@@ -44,6 +44,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         total = tracks.size
         done.set(0)
         val lastReport = AtomicLong(start)
+        val lastSave = AtomicLong(start)
         val read = AtomicInteger(0)
         // Já lidas antes (pelo cache ou pelo download): só guarda o que se sabe delas, sem abrir nada
         val pending = ArrayList<Track>()
@@ -66,6 +67,9 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
                     done.incrementAndGet()
                     val now = System.currentTimeMillis(); val last = lastReport.get()
                     if (now - last >= 400 && lastReport.compareAndSet(last, now)) onProgress()
+                    // Guarda o progresso a cada segundo: se o app for encerrado, a próxima leitura continua daqui
+                    val saved = lastSave.get()
+                    if (now - saved >= 1000 && lastSave.compareAndSet(saved, now)) save(complete = false)
                 }
             }
         }
@@ -91,7 +95,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
     companion object {
         private const val TAG = "TrackInfoReader"
         /** Letras lidas ao mesmo tempo (a maior parte do tempo é a espera para abrir cada arquivo). */
-        private const val THREADS = 5
+        private const val THREADS = 10
         private val LRC_MARKS = Regex("""\[[^\]]*]|<[^>]*>""")
 
         fun cacheFile(ctx: Context) = File(ctx.filesDir, "info_cache.json")
@@ -196,7 +200,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
      * Grava o cache. Com a leitura completa, fica só o que foi usado agora (some o que é de arquivos
      * que não existem mais). Incompleta, mantém também o que já estava guardado.
      */
-    private fun save(complete: Boolean) {
+    @Synchronized private fun save(complete: Boolean) {
         if (fresh.isEmpty() && !complete) return
         val all = if (complete) fresh else old + fresh
         val o = JSONObject()

@@ -83,6 +83,8 @@ class DownloadService : Service() {
         Job.onNotify = null
         Job.listener?.onProgress()
         Job.listener?.onTrackChanged()
+        // Lê a sincronia das letras novas (para os filtros), mesmo com a tela fechada
+        InfoJob.request(this)
         try { wake?.release() } catch (_: Exception) { }
         stopForeground(STOP_FOREGROUND_REMOVE)
         nm.notify(ID_DONE, doneNotification())

@@ -31,7 +31,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.text.NumberFormat
 
-class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
+class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listener {
 
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     /**
@@ -94,10 +94,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private var deleting = false
     /** Procurando músicas ([ScanJob], fora da tela) ou apagando letras. */
     private val scanning get() = ScanJob.running || deleting
-    /** Geração da leitura em segundo plano ([TrackInfoReader]); mudar o número cancela a leitura em andamento. */
-    @Volatile private var infoGen = 0
-    /** Leitura em andamento (para mostrar o avanço nos chips); nulo quando não há leitura. */
-    @Volatile private var infoReader: TrackInfoReader? = null
     private var wasRunning = false
     private val running get() = Job.running
     private val stop get() = Job.stop
@@ -117,7 +113,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         adapter.byArtist = prefs.getBoolean("byArtist", false)
         adapter.onSelectionChanged = { renderSelection() }
         // Álbum aberto: as músicas dele vão para a frente da leitura da sincronia
-        adapter.onAlbumOpened = { infoReader?.prioritize(it) }
+        adapter.onAlbumOpened = { InfoJob.reader?.prioritize(it) }
         list = ListView(this).apply {
             setBackgroundColor(p.bg)
             divider = ColorDrawable(0)
@@ -187,7 +183,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         // Ao abrir: mostra a lista guardada, sem procurar de novo (a procura completa é o botão Rescan)
         if (!running) {
             if (tracks.isEmpty()) openFromCache()
-            else { adapter.refresh(); renderLibrary(); readInfo() } // o app continuava aberto na memória: mantém a lista
+            else { adapter.refresh(); renderLibrary(); InfoJob.request(this) } // o app continuava aberto na memória: mantém a lista
         }
         maybeReleaseNotes()
         maybeCheckUpdate()
@@ -262,7 +258,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     /** Atualiza a barra de seleção e os textos dos botões (baixar/apagar só o selecionado). */
     private fun renderSelection() {
         val n = adapter.selected.size
-        selBar.visibility = if (n > 0) View.VISIBLE else View.GONE
+        ui.fade(selBar, n > 0, slideDp = 12)
         selText.text = plural(n, "lyric selected", "lyrics selected")
         deleteButton.contentDescription = if (n > 0) "Delete the selected lyrics" else "Delete all lyrics"
         setDownloadButton()
@@ -375,7 +371,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun afterTextChanged(s: android.text.Editable?) {
-                    clear.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                    ui.fade(clear, !s.isNullOrEmpty())
                     adapter.query = s?.toString() ?: ""
                     renderLibrary()
                 }
@@ -504,6 +500,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
                 background = ui.touchable(tone.container, 50, tone.content)
                 setPadding(ui.dp(if (sel) 10 else 14), ui.dp(7), ui.dp(14), ui.dp(7))
                 if (sel) { addView(ui.icon(R.drawable.ic_check, tone.content, 16)); addView(ui.hgap(6)) }
+                if (sel && chipPulse == f.key) { chipPulse = null; post { ui.pulse(this) } }
                 if (loading) {
                     // Ainda lendo os arquivos: o que achou até agora, quanto da leitura já foi e um indicador
                     val pct = infoPercent()
@@ -520,6 +517,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
                 contentDescription = (contentDescription ?: f.label).toString() + if (sel) ", selected" else ""
                 setOnClickListener {
                     if (!sel) it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (!sel) { chipPulse = f.key; fadeList() }
                     adapter.filter = f; renderLibrary()
                 }
             }, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = ui.dp(8) })
@@ -527,11 +525,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     }
 
     /** Quanto da leitura em segundo plano já foi (0 a 99), ou nulo sem leitura. */
-    private fun infoPercent(): Int? {
-        val r = infoReader ?: return null
-        if (r.total == 0) return null
-        return minOf(99, r.done.get() * 100 / r.total)
-    }
+    private fun infoPercent(): Int? = InfoJob.percent()
+
 
     // ---------------------------------------------------------------- ordem
 
@@ -539,7 +534,18 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         sortButton.contentDescription = "Sort: ${adapter.effectiveSort.label}, " + if (adapter.ascending) "ascending" else "descending"
     }
 
+    /** Filtro que acabou de ser escolhido (o chip dá um pulo quando é desenhado de novo). */
+    private var chipPulse: String? = null
+
+    /** Fade curto da lista quando o conteúdo dela troca (filtro ou ordem). */
+    private fun fadeList() {
+        list.animate().cancel()
+        list.alpha = 0.4f
+        list.animate().alpha(1f).setDuration(ui.quick).start()
+    }
+
     private fun saveSort() {
+        fadeList()
         prefs.edit().putString("sort", adapter.sort.key).putBoolean("sortAsc", adapter.ascending).apply()
         updateSortButton()
     }
@@ -614,14 +620,14 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private fun showScanCount() {
         val found = ScanJob.found
         val show = ScanJob.running && found >= 0
-        scanCount.visibility = if (show) View.VISIBLE else View.GONE
+        ui.fade(scanCount, show)
         if (show) scanCount.text = plural(found, "song", "songs")
     }
 
     /** Resumo da biblioteca, filtros e mensagem de lista vazia. */
     private fun renderLibrary() {
         val n = tracks.size
-        scanSpinner.visibility = if (scanning) View.VISIBLE else View.GONE
+        ui.fade(scanSpinner, scanning)
         showScanCount()
         librarySummary.text = when {
             scanning -> "Looking for songs in your folders…"
@@ -633,7 +639,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         renderChips()
         val noFolders = folders.isEmpty()
         val showEmpty = adapter.count == 0
-        empty.visibility = if (showEmpty || noFolders) View.VISIBLE else View.GONE
+        ui.fade(empty, showEmpty || noFolders)
         empty.setPadding(ui.dp(24), ui.dp(if (noFolders) 72 else 28), ui.dp(24), ui.dp(12))
         emptyAdd.visibility = if (noFolders) View.VISIBLE else View.GONE
         if (showEmpty || noFolders) {
@@ -652,13 +658,19 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
 
     /** Lixeira fora do download; pausar/continuar durante ele, nas cores das pills (laranja e verde). */
     private fun updateDockButtons() {
+        // Lixeira e pausa trocam de lugar com fade
+        val swap = (deleteButton.visibility == View.VISIBLE) == running
+        if (swap && buttonsRow.isLaidOut) android.transition.TransitionManager.beginDelayedTransition(buttonsRow,
+            android.transition.AutoTransition().setDuration(ui.quick).setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER))
         deleteButton.visibility = if (running) View.GONE else View.VISIBLE
         pauseButton.visibility = if (running) View.VISIBLE else View.GONE
         val paused = Job.paused
         val tone = if (paused) Tone(p.successContainer, p.success) else Tone(p.warningContainer, p.warning)
-        pauseButton.setImageDrawable(getDrawable(if (paused) R.drawable.ic_play else R.drawable.ic_pause)!!.mutate().apply { setTint(tone.content) })
-        pauseButton.background = ui.touchable(tone.container, 50, tone.content)
+        val wasPaused = pauseButton.contentDescription == "Resume"
+        pauseButton.setImageDrawable(getDrawable(if (paused) R.drawable.ic_play else R.drawable.ic_pause)!!.mutate())
+        ui.toneTo(pauseButton, tone, 50) { fg -> pauseButton.drawable?.setTint(fg) }
         pauseButton.contentDescription = if (paused) "Resume" else "Pause"
+        if (paused != wasPaused && !swap) ui.pulse(pauseButton)
     }
 
     private fun setDownloadButton() {
@@ -810,7 +822,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private fun updateProgress() {
         val done = Job.done; val total = Job.total; val current = Job.current
         progressBar.max = maxOf(total, 1)
-        progressBar.progress = done
+        progressBar.setProgress(done, true)
         progressPercent.text = if (total == 0) "" else "${done * 100 / total}%"
         progressTitle.text = when {
             stop -> "Stopping after this song…"
@@ -1025,7 +1037,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private fun rescan(full: Boolean = false) {
         if (deleting) return
         if (running) { toast("Wait until the download finishes, or tap Stop."); return }
-        infoGen++ // a leitura em segundo plano recomeça depois, com a lista nova
+        InfoJob.cancel() // a leitura recomeça depois do scan, com a lista nova
         ScanJob.request(this, full = full) // durante outra procura, só agenda mais uma
         updateRescanButton(); renderLibrary()
     }
@@ -1039,7 +1051,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         updateRescanButton()
         r.errors.firstOrNull()?.let { toast("Can't open $it") }
         if (ScanJob.running) return // outra procura agendada já começou
-        readInfo(ignoreCache = full)
         // Pastas mudaram em Settings durante a procura: procura de novo
         if (Job.needsRescan) { Job.needsRescan = false; rescan() }
     }
@@ -1049,33 +1060,12 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         if (!::rescanButton.isInitialized) return
         val b = rescanButton
         b.isEnabled = !scanning
-        b.drawable?.setTint(if (scanning) ui.alpha(p.onSurfaceVariant, 0.38f) else p.onSurfaceVariant)
-        b.background = ui.touchable(if (scanning) ui.alpha(p.surface, 0.6f) else p.surface, 50)
+        val tone = if (scanning) Tone(ui.alpha(p.surface, 0.6f), ui.alpha(p.onSurfaceVariant, 0.38f)) else Tone(p.surface, p.onSurfaceVariant)
+        ui.toneTo(b, tone, 50) { fg -> b.drawable?.setTint(fg) }
     }
 
-    /**
-     * Lê, em segundo plano, as letras que as etiquetas de sincronia e os filtros lentos (Word-synced,
-     * Line-synced, Plain lyrics e Censored) usam.
-     * Não roda durante o download nem durante a procura de músicas.
-     */
-    private fun readInfo(ignoreCache: Boolean = false) {
-        if (running || scanning) return
-        val gen = ++infoGen
-        val list = tracks.toList()
-        if (list.all { it.lyricsRead }) { renderChips(); return }
-        renderChips()
-        val reader = TrackInfoReader(this, ignoreCache)
-        infoReader = reader
-        Thread {
-            reader.run(list, cancelled = { gen != infoGen || isDestroyed }) {
-                runOnUiThread { if (gen == infoGen) infoUpdated() }
-            }
-            runOnUiThread { if (infoReader === reader) infoReader = null; if (gen == infoGen) infoUpdated() }
-        }.start()
-    }
-
-    /** Novas informações lidas: atualiza os chips e, com um filtro lento escolhido, a lista. */
-    private fun infoUpdated() {
+    /** A leitura da sincronia ([InfoJob]) avançou ou terminou: atualiza os chips e, com um filtro lento escolhido, a lista. */
+    override fun onInfoProgress() {
         // Filtro lento: a lista muda; senão, só as etiquetas de sincronia das músicas visíveis
         if (adapter.filter.slow) adapter.refresh() else adapter.notifyDataSetChanged()
         renderChips()
@@ -1141,7 +1131,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         Job.uncensoredTracks.clear()
         reportCat = null
         adapter.clearSelection()
-        infoGen++ // para a leitura em segundo plano; ela recomeça quando o download terminar
+        InfoJob.cancel() // para a leitura; ela recomeça quando o download terminar
         startForegroundService(Intent(this, DownloadService::class.java))
         Job.running = true // a tela já mostra "Stop" antes de o serviço começar
         Job.paused = false; Net.blocked = false
@@ -1175,8 +1165,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     }
 
     override fun onProgress() {
-        // Download terminou: lê as letras novas para os filtros lentos
-        if (wasRunning && !running) readInfo()
         wasRunning = running
         // Terminou agora: monta o relatório com os números finais
         renderDock(force = !running)
@@ -1192,6 +1180,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         reloadFolders() // podem ter mudado em Settings
         Job.listener = this
         ScanJob.listener = this
+        InfoJob.listener = this
         if (adapter.byArtist != prefs.getBoolean("byArtist", false)) { adapter.byArtist = prefs.getBoolean("byArtist", false); updateSortButton() }
         // Voltou da tela de permissão de instalar apps: abre a instalação da atualização
         Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
@@ -1201,10 +1190,9 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         setDownloadButton()
         // Pastas mudaram em Settings ou letras foram apagadas na prévia: relê as pastas
         if (Job.needsRescan && !running && !scanning) { Job.needsRescan = false; rescan() }
-        // O download terminou com o app fechado: lê as letras novas para os filtros lentos
-        else if (wasRunning && !running) { wasRunning = false; readInfo() }
-        // A procura terminou com a tela fechada (ou esta tela é nova): lê o que faltar
-        else if (!scanning && !running && infoReader == null) readInfo()
+        // Lê o que faltar (se nada estiver lendo, scan e download já pedem a leitura quando terminam)
+        else if (!scanning && !running && InfoJob.reader == null) InfoJob.request(this)
+        wasRunning = running
         updateRescanButton()
     }
 
@@ -1212,6 +1200,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         super.onStop()
         if (Job.listener === this) Job.listener = null
         if (ScanJob.listener === this) ScanJob.listener = null
+        if (InfoJob.listener === this) InfoJob.listener = null
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

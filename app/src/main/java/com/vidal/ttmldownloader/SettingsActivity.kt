@@ -246,8 +246,7 @@ class SettingsActivity : Activity() {
     private fun updateFab() {
         if (!::fab.isInitialized) return
         val tone = if (dirty()) Tone(p.primary, p.onPrimary) else Tone(p.primaryContainer, p.onPrimaryContainer)
-        fab.background = ui.touchable(tone.container, 50, tone.content)
-        fab.drawable?.setTint(tone.content)
+        ui.toneTo(fab, tone, 50) { fg -> fab.drawable?.setTint(fg) }
     }
 
     private fun save() {
@@ -339,7 +338,7 @@ class SettingsActivity : Activity() {
                 addView(ui.text(if (foldersExpanded) "Hide" else "Show", 14f, p.primary, ui.medium))
                 addView(ui.icon(R.drawable.ic_chevron_right, p.primary, 20).apply { rotation = if (foldersExpanded) 270f else 90f })
                 contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed"
-                setOnClickListener { foldersExpanded = !foldersExpanded; renderFolders() }
+                setOnClickListener { foldersExpanded = !foldersExpanded; animateFolders(); renderFolders() }
             }, ui.lp().apply { bottomMargin = ui.dp(8) })
         }
         for (f in if (collapsible && !foldersExpanded) emptyList() else folders) {
@@ -365,11 +364,17 @@ class SettingsActivity : Activity() {
         }, ui.lp().apply { topMargin = ui.dp(4) })
     }
 
+    /** Anima a próxima mudança do cartão das pastas (abrir, fechar, tirar ou pôr pastas). */
+    private fun animateFolders() {
+        if (folderCard.isLaidOut) android.transition.TransitionManager.beginDelayedTransition(folderCard,
+            android.transition.AutoTransition().setDuration(ui.quick).setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER))
+    }
+
     /** Tira a pasta do rascunho (vale ao salvar). Bloqueado durante o download. */
     private fun removeFolder(f: MusicFolder) {
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
         folders = folders.filter { it.docId != f.docId }
-        renderFolders(); updateFab()
+        animateFolders(); renderFolders(); updateFab()
     }
 
     /** Abre o seletor com o rascunho; as pastas escolhidas voltam para o rascunho (vale ao salvar). */
@@ -388,7 +393,7 @@ class SettingsActivity : Activity() {
         if (requestCode == 2 && resultCode == RESULT_OK) {
             val added = data?.getStringArrayListExtra(FolderPickerActivity.EXTRA_ADDED).orEmpty().mapNotNull { MusicFolder.decode(it) }
             folders = MusicFolder.normalize(folders + added)
-            renderFolders(); updateFab()
+            animateFolders(); renderFolders(); updateFab()
         }
     }
 

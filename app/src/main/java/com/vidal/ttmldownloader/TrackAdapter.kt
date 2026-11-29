@@ -191,6 +191,12 @@ class TrackAdapter(
      * redesenho recomeçava a animação do zero e as linhas novas piscavam ou ficavam em branco.
      */
     private val animated = HashSet<String>()
+    /**
+     * Grupo que acabou de fechar: as linhas abaixo dele sobem para o lugar das que saíram com um
+     * deslize curto (posição do grupo na lista, e quando fechou).
+     */
+    private var closedPos = -1
+    private var closedAt = 0L
 
     // ---------------------------------------------------------------- seleção
     /** Músicas selecionadas (chave = pasta mãe + id da música). Vazio = nada selecionado. */
@@ -306,7 +312,13 @@ class TrackAdapter(
         }
         val showing = v.getTag(R.id.anim_row) == rowKey
         v.setTag(R.id.anim_row, rowKey)
-        if (inside && android.os.SystemClock.uptimeMillis() - openedAt < 350 && animated.add(rowKey)) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (closedPos >= 0 && position > closedPos && now - closedAt < 300 && animated.add(rowKey)) {
+            // Linhas abaixo de um grupo que fechou: sobem com um deslize curto
+            v.animate().cancel()
+            v.alpha = 0.6f; v.translationY = ui.dp(24).toFloat()
+            v.animate().alpha(1f).translationY(0f).setDuration(200).start()
+        } else if (inside && now - openedAt < 350 && animated.add(rowKey)) {
             v.animate().cancel()
             v.alpha = 0f; v.translationY = -ui.dp(10).toFloat()
             v.animate().alpha(1f).translationY(0f).setDuration(200).start()
@@ -401,8 +413,14 @@ class TrackAdapter(
                     openedKey = r.key; openedAt = android.os.SystemClock.uptimeMillis()
                     animated.clear()
                     onAlbumOpened(shown)
+                    refresh()
+                } else {
+                    openedKey = null
+                    animated.clear()
+                    refresh()
+                    closedPos = rows.indexOfFirst { it is Row.Group && it.key == r.key }
+                    closedAt = android.os.SystemClock.uptimeMillis()
                 }
-                refresh()
             }
         }
         h.chevron.setOnClickListener { expand() }

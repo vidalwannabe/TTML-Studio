@@ -151,6 +151,7 @@ class Ui(val ctx: Context, val p: Palette) {
 
     /** Fundo arredondado na cor dos cartões (antes de mostrar). */
     fun styleDialog(d: android.app.Dialog) {
+        d.window?.setWindowAnimations(R.style.DialogAnim)
         d.window?.setBackgroundDrawable(android.graphics.drawable.InsetDrawable(rounded(p.surface, 28), dp(16), dp(24), dp(16), dp(24)))
     }
 
@@ -258,14 +259,71 @@ class Ui(val ctx: Context, val p: Palette) {
         addView(text(label, sp, tone.content, medium).apply { tag = "label" })
     }
 
-    /** Troca as cores (e, se quiser, o texto e o ícone) de um botão feito por [button]. */
+    /** Troca as cores (e, se quiser, o texto e o ícone) de um botão feito por [button], com animação ([toneTo]). */
     fun setTone(b: LinearLayout, tone: Tone, label: String? = null, res: Int? = null) {
-        b.background = touchable(tone.container, 50, tone.content)
-        b.findViewWithTag<TextView>("label")?.apply { setTextColor(tone.content); if (label != null) text = label }
-        b.findViewWithTag<ImageView>("icon")?.apply {
-            if (res != null) setImageDrawable(ctx.getDrawable(res)!!.mutate())
-            drawable?.setTint(tone.content)
+        val labelView = b.findViewWithTag<TextView>("label")
+        val iconView = b.findViewWithTag<ImageView>("icon")
+        if (label != null) labelView?.text = label
+        if (res != null) iconView?.setImageDrawable(ctx.getDrawable(res)!!.mutate())
+        toneTo(b, tone, 50) { fg -> labelView?.setTextColor(fg); iconView?.drawable?.setTint(fg) }
+    }
+
+    /** Duração das animações curtas de troca de estado (cores, aparecer e sumir). */
+    val quick = 200L
+
+    /**
+     * Pinta [v] (fundo arredondado com toque) com [tone]. Se ele já estava pintado e está na tela,
+     * a troca de cor é animada em [quick] ms; [content] recebe a cor da frente (texto ou ícone) a
+     * cada passo. Na primeira vez, troca na hora.
+     */
+    fun toneTo(v: View, tone: Tone, radiusDp: Number, content: (Int) -> Unit) {
+        val prev = v.getTag(R.id.tone_now) as? Tone
+        v.setTag(R.id.tone_now, tone)
+        (v.getTag(R.id.tone_anim) as? android.animation.Animator)?.cancel()
+        if (prev == null || prev == tone || !v.isLaidOut || !v.isShown) {
+            v.background = touchable(tone.container, radiusDp, tone.content)
+            content(tone.content)
+            return
         }
+        val bg = rounded(prev.container, radiusDp)
+        v.background = RippleDrawable(ColorStateList.valueOf(alpha(tone.content, 0.14f)), bg, rounded(0xFFFFFFFF.toInt(), radiusDp))
+        val argb = android.animation.ArgbEvaluator()
+        val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = quick
+            addUpdateListener {
+                val f = it.animatedValue as Float
+                bg.setColor(argb.evaluate(f, prev.container, tone.container) as Int)
+                content(argb.evaluate(f, prev.content, tone.content) as Int)
+            }
+            start()
+        }
+        v.setTag(R.id.tone_anim, anim)
+    }
+
+    /**
+     * Mostra ou esconde [v] com fade (e, se quiser, um deslize de [slideDp] na vertical). Use só
+     * esta função para mudar a visibilidade de [v] (ela guarda o estado pedido por último).
+     */
+    fun fade(v: View, show: Boolean, slideDp: Int = 0) {
+        val target = v.getTag(R.id.fade_target) as? Boolean ?: (v.visibility == View.VISIBLE)
+        if (target == show) return
+        v.setTag(R.id.fade_target, show)
+        v.animate().cancel()
+        if (!v.isLaidOut && !v.isShown) { v.visibility = if (show) View.VISIBLE else View.GONE; v.alpha = 1f; v.translationY = 0f; return }
+        if (show) {
+            if (v.visibility != View.VISIBLE) { v.alpha = 0f; v.translationY = -dp(slideDp).toFloat(); v.visibility = View.VISIBLE }
+            v.animate().alpha(1f).translationY(0f).setDuration(quick).withEndAction(null).start()
+        } else {
+            v.animate().alpha(0f).translationY(-dp(slideDp).toFloat()).setDuration(quick * 3 / 4)
+                .withEndAction { v.visibility = View.GONE; v.alpha = 1f; v.translationY = 0f }.start()
+        }
+    }
+
+    /** Pequeno "pulo" de escala, para chamar atenção para uma troca (chip escolhido, ícone que mudou). */
+    fun pulse(v: View) {
+        v.animate().cancel()
+        v.scaleX = 0.88f; v.scaleY = 0.88f
+        v.animate().scaleX(1f).scaleY(1f).setDuration(quick).setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
     }
 
     /** Botão só de texto, na cor principal. */
@@ -332,7 +390,8 @@ class Ui(val ctx: Context, val p: Palette) {
 
     /** Deixa uma linha de [switchRow] cinza e sem resposta ao toque (ou volta ao normal). */
     fun setRowEnabled(row: LinearLayout, enabled: Boolean) {
-        row.alpha = if (enabled) 1f else 0.38f
+        val target = if (enabled) 1f else 0.38f
+        if (row.isLaidOut) row.animate().alpha(target).setDuration(quick).start() else row.alpha = target
         row.isEnabled = enabled
         row.isClickable = enabled
         for (i in 0 until row.childCount) (row.getChildAt(i) as? Switch)?.isEnabled = enabled
