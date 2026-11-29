@@ -204,16 +204,19 @@ class TrackAdapter(
      */
     private fun flip(change: () -> Unit) {
         val lv = listView
-        if (lv == null || !lv.isLaidOut) { change(); return }
+        if (lv == null || !lv.isLaidOut) { change(); flushPending(); return }
         val before = HashMap<String, Int>()
         for (i in 0 until lv.childCount) {
             val c = lv.getChildAt(i)
             (c.getTag(R.id.anim_row) as? String)?.let { before[it] = c.top }
         }
+        pendingIn.clear()
+        flipPending = true
         change()
         lv.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 lv.viewTreeObserver.removeOnPreDrawListener(this)
+                flipPending = false
                 val moved = ArrayList<Pair<View, Int>>()
                 var maxDy = 0
                 var firstMovedTop = Int.MAX_VALUE
@@ -232,17 +235,42 @@ class TrackAdapter(
                     val k = c.getTag(R.id.anim_row) as? String ?: continue
                     if (k !in before && c.top > firstMovedTop) moved += c to maxDy
                 }
-                val until = android.os.SystemClock.uptimeMillis() + MOVE_MS
+                // Duração pela distância: a mesma velocidade com 1 ou com 10 álbuns (de 150 a 400 ms)
+                val dist = kotlin.math.abs(maxDy).toFloat() / lv.resources.displayMetrics.density
+                val ms = (dist * MS_PER_DP).toLong().coerceIn(MIN_MS, MAX_MS)
+                val until = android.os.SystemClock.uptimeMillis() + ms
                 for ((c, dy) in moved) {
                     c.animate().cancel()
                     c.alpha = 1f
                     c.translationY = dy.toFloat()
                     c.setTag(R.id.move_until, until)
-                    c.animate().translationY(0f).setDuration(MOVE_MS).setInterpolator(android.view.animation.DecelerateInterpolator(1.5f)).start()
+                    c.animate().translationY(0f).setStartDelay(0).setDuration(ms).setInterpolator(EASE).start()
                 }
+                // Linhas novas em cascata, de cima para baixo, terminando junto com o deslize
+                val ins = pendingIn.filter { it.parent === lv }.sortedBy { it.top }
+                pendingIn.clear()
+                val step = if (ins.size > 1) minOf(STAGGER_MS, (ms * 2 / 5) / (ins.size - 1)) else 0L
+                for ((i, c) in ins.withIndex()) enter(c, i * step, ms - i * step)
                 return true
             }
         })
+    }
+
+    /** Um flip vai rodar no próximo desenho (as linhas novas esperam por ele em [pendingIn]). */
+    private var flipPending = false
+    private val pendingIn = ArrayList<View>()
+
+    /** Entrada de uma linha nova: fade e um deslize curto de cima, com a mesma curva do flip. */
+    private fun enter(v: View, delay: Long, ms: Long) {
+        v.animate().cancel()
+        v.animate().alpha(1f).translationY(0f).setStartDelay(delay).setDuration(maxOf(MIN_MS / 2, ms)).setInterpolator(EASE).start()
+    }
+
+    /** Começa na hora as entradas que esperavam um flip que não vai rodar. */
+    private fun flushPending() {
+        flipPending = false
+        for (v in pendingIn) enter(v, 0, MIN_MS)
+        pendingIn.clear()
     }
 
     /** Músicas selecionadas (chave = pasta mãe + id da música). Vazio = nada selecionado. */
@@ -369,7 +397,9 @@ class TrackAdapter(
         if (inside && now - openedAt < 350 && animated.add(rowKey)) {
             v.animate().cancel()
             v.alpha = 0f; v.translationY = -ui.dp(10).toFloat()
-            v.animate().alpha(1f).translationY(0f).setDuration(200).start()
+            // Com o flip em andamento, ele começa a entrada (com a duração pela distância e em
+            // cascata); senão (linha que apareceu rolando a lista logo depois), entra na hora
+            if (flipPending) pendingIn += v else enter(v, 0, MIN_MS)
         } else if (inside && rowKey in animated && showing) {
             // A mesma linha, no mesmo lugar, ainda entrando: deixa a animação terminar
         } else if (showing && (v.getTag(R.id.move_until) as? Long ?: 0L) > now) {
@@ -688,8 +718,13 @@ class TrackAdapter(
     }
 
     companion object {
-        /** Duração do deslize das linhas que mudam de lugar ao abrir ou fechar um grupo (ms). */
-        private const val MOVE_MS = 220L
+        /** Abrir e fechar grupos: ms por dp de deslocamento, limites da duração e passo da cascata. */
+        private const val MS_PER_DP = 1.2f
+        private const val MIN_MS = 150L
+        private const val MAX_MS = 400L
+        private const val STAGGER_MS = 20L
+        /** Curva única para as linhas que entram e as que deslizam (terminam juntas). */
+        private val EASE = android.view.animation.DecelerateInterpolator(1.5f)
 
         /** Recuo à esquerda de cada nível aninhado (dp). */
         private const val INDENT = 28
