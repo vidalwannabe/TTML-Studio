@@ -6,6 +6,12 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.12" to listOf(
+            "The Download button has a menu: download all songs, download the selection or fix censored words.",
+            "New button to select all the songs shown; tap it again to clear the selection.",
+            "When you scroll, a bar at the top keeps search, Rescan and Settings at hand.",
+            "Hold the song title on the lyrics screen to see it in full.",
+        ),
         "3.1" to listOf(
             "New Dynamic colors switch in Settings › Tweaks: on, the app follows your wallpaper colors; off, it uses its own colors.",
         ),

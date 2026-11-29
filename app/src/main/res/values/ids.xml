@@ -11,4 +11,6 @@
     <item name="fade_target" type="id" />
     <!-- Até quando uma linha da lista está deslizando para o lugar novo (TrackAdapter.flip) -->
     <item name="move_until" type="id" />
+    <!-- Cantos próprios de um botão em grupo (Ui.toneTo mantém o formato ao trocar a cor) -->
+    <item name="shape_radii" type="id" />
 </resources>

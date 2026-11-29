@@ -29,6 +29,10 @@ class Ui(val ctx: Context, val p: Palette) {
 
     val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     val bold: Typeface = Typeface.create("sans-serif", Typeface.BOLD)
+    /** Tipografia "emphasized" do M3 Expressive ([Fonts]): títulos grandes, títulos menores e números. */
+    val display: Typeface by lazy { Fonts.display(ctx) }
+    val titleFace: Typeface by lazy { Fonts.title(ctx) }
+    val numbers: Typeface by lazy { Fonts.numbers(ctx) }
 
     companion object {
         /** Raio do destaque de toque das linhas nos cartões de toggles: 28 (cartão) − 8 (margem). */
@@ -53,7 +57,6 @@ class Ui(val ctx: Context, val p: Palette) {
         if (stroke != null) setStroke(dp(1), stroke)
     }
 
-    /** Fundo arredondado que mostra o "toque" (ripple) na cor do texto. */
     /** Cantos de um item num grupo (M3 Expressive): grandes nas pontas do grupo, pequenos entre os itens. */
     fun segmentRadii(index: Int, count: Int, bigDp: Number = 24, smallDp: Number = 6): FloatArray {
         val big = dp(bigDp).toFloat(); val small = dp(smallDp).toFloat()
@@ -73,6 +76,71 @@ class Ui(val ctx: Context, val p: Palette) {
             val r = if (n == 1) FloatArray(8) { dp(bigDp).toFloat() } else segmentRadii(i, n, bigDp, smallDp)
             v.background = touchableShape(colorOf(v), r)
         }
+    }
+
+    /** Como [segmentRadii], mas lado a lado (botões em grupo): pontas da esquerda e da direita. */
+    fun segmentRadiiH(index: Int, count: Int, bigDp: Number = 50, smallDp: Number = 8): FloatArray {
+        val big = dp(bigDp).toFloat(); val small = dp(smallDp).toFloat()
+        val l = if (index == 0) big else small
+        val r = if (index == count - 1) big else small
+        return floatArrayOf(l, l, r, r, r, r, l, l)
+    }
+
+    /**
+     * Botões em grupo (button group do M3 Expressive): [views] lado a lado, com [gapDp] entre eles,
+     * cantos grandes nas pontas do grupo e pequenos entre os botões. Cada botão guarda o formato
+     * (tag R.id.shape_radii): as trocas de cor de [toneTo] e [setTone] o mantêm. Cada um também
+     * "aperta" ao ser tocado ([squish]).
+     */
+    fun buttonGroup(views: List<View>, gapDp: Int = 2, bigDp: Number = 50, smallDp: Number = 8): LinearLayout = horizontal().apply {
+        views.forEachIndexed { i, v ->
+            v.setTag(R.id.shape_radii, segmentRadiiH(i, views.size, bigDp, smallDp))
+            (v.getTag(R.id.tone_now) as? Tone)?.let { t -> v.background = touchableShape(t.container, v.getTag(R.id.shape_radii) as FloatArray, t.content) }
+            squish(v)
+            val lp = (v.layoutParams as? LinearLayout.LayoutParams) ?: lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            if (i > 0) lp.leftMargin = dp(gapDp)
+            addView(v, lp)
+        }
+    }
+
+    /** Guarda os cantos de [radii] em [v]: as próximas trocas de cor ([toneTo]) usam esse formato. */
+    fun shape(v: View, radii: FloatArray) { v.setTag(R.id.shape_radii, radii) }
+
+    /**
+     * O botão encolhe um pouco enquanto está sendo tocado e volta com uma mola (M3 Expressive).
+     * Não atrapalha o toque: o clique continua com o botão.
+     */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    fun squish(v: View) {
+        v.setOnTouchListener { view, e ->
+            // Só botões: uma view que não é tocável não recebe o fim do toque e ficaria encolhida
+            if (!view.isClickable) return@setOnTouchListener false
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> if (view.isEnabled) view.animate().scaleX(0.92f).scaleY(0.92f).setDuration(120).setInterpolator(Motion.effects(120)).start()
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(350).setInterpolator(Motion.bouncy(350)).start()
+            }
+            false
+        }
+    }
+
+    /**
+     * Texto com os números em destaque (tipografia "emphasized"): os números ficam na fonte
+     * [numbers], [scale] vezes maiores e na cor [color] (sem cor, a do texto).
+     */
+    fun emphNumbers(s: String, scale: Float = 1.2f, color: Int? = null): CharSequence {
+        val sb = android.text.SpannableStringBuilder(s)
+        var i = 0
+        while (i < s.length) {
+            if (!s[i].isDigit()) { i++; continue }
+            var j = i
+            while (j < s.length && (s[j].isDigit() || ((s[j] == ',' || s[j] == '.') && j + 1 < s.length && s[j + 1].isDigit()))) j++
+            sb.setSpan(FaceSpan(numbers), i, j, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(android.text.style.RelativeSizeSpan(scale), i, j, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (color != null) sb.setSpan(android.text.style.ForegroundColorSpan(color), i, j, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            i = j
+        }
+        return sb
     }
 
     /** Fundo com toque e os cantos de [radii] (8 valores, como em GradientDrawable.cornerRadii). */
@@ -249,7 +317,7 @@ class Ui(val ctx: Context, val p: Palette) {
         setPadding(dp(22), 0, dp(22), 0)
         setTone(this, tone)
         if (res != null) { addView(icon(res, tone.content, 20).apply { tag = "icon" }); addView(hgap(10)) }
-        addView(text(label, sp, tone.content, medium).apply { tag = "label" })
+        addView(text(label, sp, tone.content, medium).apply { tag = "label"; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
     }
 
     /** Troca as cores (e, se quiser, o texto e o ícone) de um botão feito por [button], com animação ([toneTo]). */
@@ -273,16 +341,20 @@ class Ui(val ctx: Context, val p: Palette) {
         val prev = v.getTag(R.id.tone_now) as? Tone
         v.setTag(R.id.tone_now, tone)
         (v.getTag(R.id.tone_anim) as? android.animation.Animator)?.cancel()
+        // Botão em grupo: mantém os cantos próprios dele
+        val radii = v.getTag(R.id.shape_radii) as? FloatArray
+        fun fill(color: Int) = if (radii != null) GradientDrawable().apply { setColor(color); cornerRadii = radii } else rounded(color, radiusDp)
         if (prev == null || prev == tone || !v.isLaidOut || !v.isShown) {
-            v.background = touchable(tone.container, radiusDp, tone.content)
+            v.background = if (radii != null) touchableShape(tone.container, radii, tone.content) else touchable(tone.container, radiusDp, tone.content)
             content(tone.content)
             return
         }
-        val bg = rounded(prev.container, radiusDp)
-        v.background = RippleDrawable(ColorStateList.valueOf(alpha(tone.content, 0.14f)), bg, rounded(0xFFFFFFFF.toInt(), radiusDp))
+        val bg = fill(prev.container)
+        v.background = RippleDrawable(ColorStateList.valueOf(alpha(tone.content, 0.14f)), bg, fill(0xFFFFFFFF.toInt()))
         val argb = android.animation.ArgbEvaluator()
         val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
             duration = quick
+            interpolator = Motion.effects(quick)
             addUpdateListener {
                 val f = it.animatedValue as Float
                 bg.setColor(argb.evaluate(f, prev.container, tone.container) as Int)
@@ -305,9 +377,9 @@ class Ui(val ctx: Context, val p: Palette) {
         if (!v.isLaidOut && !v.isShown) { v.visibility = if (show) View.VISIBLE else View.GONE; v.alpha = 1f; v.translationY = 0f; return }
         if (show) {
             if (v.visibility != View.VISIBLE) { v.alpha = 0f; v.translationY = -dp(slideDp).toFloat(); v.visibility = View.VISIBLE }
-            v.animate().alpha(1f).translationY(0f).setDuration(quick).withEndAction(null).start()
+            v.animate().alpha(1f).translationY(0f).setDuration(quick).setInterpolator(Motion.effects(quick)).withEndAction(null).start()
         } else {
-            v.animate().alpha(0f).translationY(-dp(slideDp).toFloat()).setDuration(quick * 3 / 4)
+            v.animate().alpha(0f).translationY(-dp(slideDp).toFloat()).setDuration(quick * 3 / 4).setInterpolator(Motion.effects(quick * 3 / 4))
                 .withEndAction { v.visibility = View.GONE; v.alpha = 1f; v.translationY = 0f }.start()
         }
     }
@@ -316,7 +388,7 @@ class Ui(val ctx: Context, val p: Palette) {
     fun pulse(v: View) {
         v.animate().cancel()
         v.scaleX = 0.88f; v.scaleY = 0.88f
-        v.animate().scaleX(1f).scaleY(1f).setDuration(quick).setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
+        v.animate().scaleX(1f).scaleY(1f).setDuration(350).setInterpolator(Motion.bouncy(350)).start()
     }
 
     /** Botão só de texto, na cor principal. */
@@ -444,7 +516,8 @@ class Ui(val ctx: Context, val p: Palette) {
         // Voltar num círculo tonal (M3 Expressive)
         addView(iconButton(res, p.onSecondaryContainer, description, p.secondaryContainer).apply { setOnClickListener { onClick() } })
         addView(hgap(12))
-        addView(if (large) text(title, 28f, p.onSurface, bold).apply { letterSpacing = -0.01f } else text(title, 22f, p.onSurface, medium))
+        // Título grande na tipografia "emphasized" (largo e grosso)
+        addView(if (large) text(title, 30f, p.onSurface, this@Ui.display).apply { letterSpacing = -0.01f } else text(title, 22f, p.onSurface, medium))
     }
 
     /** Caixinha de marcar arredondada, desenhada aqui para seguir as cores do app. */

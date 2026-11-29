@@ -45,7 +45,7 @@ class SettingsActivity : Activity() {
     private lateinit var folderCard: LinearLayout
     private var foldersExpanded = false
     private lateinit var scroll: ScrollView
-    private lateinit var fab: ImageView
+    private lateinit var fab: LinearLayout
 
     // Rascunho: o que está na tela, ainda não salvo
     private var lrcred = true
@@ -144,16 +144,25 @@ class SettingsActivity : Activity() {
         // Ajustes finos
         content.addView(ui.sectionHeader("Tweaks"))
         content.addView(ui.toggleCard().apply {
-            // Alcance do slider de ajuste de tempo da prévia: − e + de 5 em 5 segundos, colados no número
-            val value = ui.text("", 20f, p.onSurface, ui.medium).apply {
+            // Alcance do slider de ajuste de tempo da prévia: −, o número e + em grupo (button
+            // group do M3 Expressive), de 5 em 5 segundos; o número em destaque ("emphasized")
+            val value = ui.text("", 18f, p.onSurface, ui.numbers).apply {
                 fontFeatureSettings = "tnum"; gravity = android.view.Gravity.CENTER
                 minWidth = ui.dp(64)
+                setPadding(ui.dp(6), 0, ui.dp(6), 0)
+                setTag(R.id.tone_now, Tone(p.surfaceVariant, p.onSurface))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(44))
             }
             fun showRange() {
                 value.text = "$shiftRange s"
                 value.contentDescription = "Timing range, $shiftRange seconds"
             }
             showRange()
+            fun step(res: Int, description: String, by: Int) = ui.iconButton(res, p.onSecondaryContainer, description, p.secondaryContainer, 44).apply {
+                setTag(R.id.tone_now, Tone(p.secondaryContainer, p.onSecondaryContainer))
+                layoutParams = LinearLayout.LayoutParams(ui.dp(44), ui.dp(44))
+                setOnClickListener { shiftRange = (shiftRange + by).coerceIn(5, 240); showRange(); updateFab() }
+            }
             ui.addRow(this, ui.horizontal().apply {
                 setPadding(ui.dp(20), ui.dp(14), ui.dp(12), ui.dp(14))
                 addView(ui.vertical().apply {
@@ -161,13 +170,11 @@ class SettingsActivity : Activity() {
                     addView(ui.text("How far the timing slider in the lyrics preview goes.", 13.5f, p.onSurfaceVariant))
                 }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(ui.hgap(8))
-                addView(ui.iconButton(R.drawable.ic_remove, p.onSurfaceVariant, "Smaller range, 5 seconds less", p.surfaceVariant, 40).apply {
-                    setOnClickListener { shiftRange = maxOf(5, shiftRange - 5); showRange(); updateFab() }
-                })
-                addView(value)
-                addView(ui.iconButton(R.drawable.ic_add, p.onSurfaceVariant, "Larger range, 5 seconds more", p.surfaceVariant, 40).apply {
-                    setOnClickListener { shiftRange = minOf(240, shiftRange + 5); showRange(); updateFab() }
-                })
+                addView(ui.buttonGroup(listOf(
+                    step(R.drawable.ic_remove, "Smaller range, 5 seconds less", -5),
+                    value,
+                    step(R.drawable.ic_add, "Larger range, 5 seconds more", 5),
+                )))
             })
             ui.addRow(this, ui.switchRow("Pure black", "Black background in dark mode, for AMOLED screens.", black) { black = it; updateFab() })
             // Cores do papel de parede (Android 12+) ou as do ícone do app
@@ -204,12 +211,15 @@ class SettingsActivity : Activity() {
             })
         })
 
-        // Botão redondo de salvar, fixo no canto de baixo à direita
-        // FAB no formato do M3 Expressive: quadrado de cantos arredondados
-        fab = ui.iconButton(R.drawable.ic_save, p.onPrimaryContainer, "Save settings", p.primaryContainer, 56, radiusDp = 18).apply {
+        // Botão de salvar fixo no canto de baixo à direita: FAB do M3 Expressive (quadrado de
+        // cantos arredondados) que, com mudanças, cresce e vira o extended FAB "Save"
+        fab = ui.button("Save", R.drawable.ic_save, Tone(p.primaryContainer, p.onPrimaryContainer), 56, 16f).apply {
+            ui.shape(this, FloatArray(8) { ui.dp(18).toFloat() })
             elevation = ui.dp(6).toFloat()
+            contentDescription = "Save settings"
             setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); save() }
         }
+        ui.squish(fab)
         updateFab()
 
         val root = FrameLayout(this)
@@ -223,7 +233,7 @@ class SettingsActivity : Activity() {
                     addView(content)
                 }, ui.lp(h = 0, weight = 1f))
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(fab, FrameLayout.LayoutParams(ui.dp(56), ui.dp(56), Gravity.BOTTOM or Gravity.END).apply {
+            addView(fab, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(56), Gravity.BOTTOM or Gravity.END).apply {
                 setMargins(0, 0, ui.dp(20), ui.dp(24))
             })
         })
@@ -258,11 +268,29 @@ class SettingsActivity : Activity() {
             dynamic != prefs.getBoolean("dynamic", true) ||
             byArtist != prefs.getBoolean("byArtist", false)
 
-    /** Com mudanças pendentes, o botão de salvar fica na cor principal (mais forte). */
+    /**
+     * Com mudanças pendentes, o botão de salvar fica na cor principal e ganha o texto "Save"
+     * (extended FAB); sem mudanças, volta a ser só o ícone, no primary container.
+     */
     private fun updateFab() {
         if (!::fab.isInitialized) return
-        val tone = if (dirty()) Tone(p.primary, p.onPrimary) else Tone(p.primaryContainer, p.onPrimaryContainer)
-        ui.toneTo(fab, tone, 18) { fg -> fab.drawable?.setTint(fg) }
+        val dirty = dirty()
+        val tone = if (dirty) Tone(p.primary, p.onPrimary) else Tone(p.primaryContainer, p.onPrimaryContainer)
+        ui.setTone(fab, tone)
+        val label = fab.findViewWithTag<View>("label")
+        val show = if (dirty) View.VISIBLE else View.GONE
+        if (label != null && label.visibility != show) {
+            (fab.parent as? ViewGroup)?.takeIf { fab.isLaidOut }?.let { parent ->
+                android.transition.TransitionManager.beginDelayedTransition(parent, android.transition.TransitionSet().apply {
+                    ordering = android.transition.TransitionSet.ORDERING_TOGETHER
+                    addTransition(android.transition.ChangeBounds()); addTransition(android.transition.Fade())
+                    duration = 400; interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(400)
+                })
+            }
+            label.visibility = show
+            fab.getChildAt(1)?.visibility = show // espaço entre o ícone e o texto
+            if (dirty) fab.setPadding(ui.dp(16), 0, ui.dp(20), 0) else fab.setPadding(ui.dp(18), 0, ui.dp(18), 0)
+        }
     }
 
     private fun save() {

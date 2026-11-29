@@ -12,11 +12,11 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import com.vidal.ttmldownloader.R
@@ -51,7 +51,10 @@ class LyricsPreviewActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var body: LinearLayout
     private lateinit var playButton: ImageView
-    private lateinit var seek: SeekBar
+    private lateinit var seek: com.vidal.ttmldownloader.ui.ExpressiveSlider
+    /** Fundo do play: círculo parado, quadrado arredondado tocando (a troca anima). */
+    private lateinit var playShape: android.graphics.drawable.GradientDrawable
+    private var playAnim: android.animation.ValueAnimator? = null
     private lateinit var time: TextView
     private var dragging = false
 
@@ -67,7 +70,7 @@ class LyricsPreviewActivity : Activity() {
     // Ajuste de tempo: positivo = a letra fica mais tarde
     private var offsetMs = 0L
     private lateinit var offsetText: TextView
-    private lateinit var offsetSeek: SeekBar
+    private lateinit var offsetSeek: com.vidal.ttmldownloader.ui.ExpressiveSlider
     private lateinit var saveButton: ImageView
     private var saving = false
     /** Ajuste máximo para cada lado (ms): o "Timing range" de Settings → Tweaks (padrão 5 s). */
@@ -116,29 +119,31 @@ class LyricsPreviewActivity : Activity() {
         buildLines()
         scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(body) }
 
-        // Controles: tocar/pausar, barra de posição e tempo
+        // Controles: tocar/pausar, barra de posição (slider do M3 Expressive) e tempo
         playButton = ui.iconButton(R.drawable.ic_play, p.onPrimary, "Play", p.primary, 56).apply {
+            playShape = android.graphics.drawable.GradientDrawable().apply { setColor(p.primary); cornerRadius = ui.dp(28).toFloat() }
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(ui.alpha(p.onPrimary, 0.14f)), playShape, null)
             setOnClickListener { togglePlay() }
         }
-        seek = SeekBar(this).apply {
-            progressTintList = android.content.res.ColorStateList.valueOf(p.primary)
-            thumbTintList = android.content.res.ColorStateList.valueOf(p.primary)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) { if (fromUser) time.text = fmt(v.toLong()) + " / " + fmt((player?.duration ?: 0).toLong()) }
-                override fun onStartTrackingTouch(s: SeekBar?) { dragging = true }
-                override fun onStopTrackingTouch(s: SeekBar?) { dragging = false; player?.seekTo(s?.progress ?: 0); update() }
-            })
+        ui.squish(playButton)
+        seek = com.vidal.ttmldownloader.ui.ExpressiveSlider(this).apply {
+            setColors(p.primary, p.secondaryContainer)
+            step = 5000
+            contentDescription = "Song position"
+            onChange = { v, fromUser -> if (fromUser) time.text = fmt(v.toLong()) + " / " + fmt((player?.duration ?: 0).toLong()) }
+            onStart = { dragging = true }
+            onStop = { dragging = false; player?.seekTo(progress); update() }
         }
-        time = ui.text("0:00", 13f, p.onSurfaceVariant)
+        time = ui.text("0:00", 13f, p.onSurfaceVariant).apply { fontFeatureSettings = "tnum" }
         val controls = ui.horizontal().apply {
             background = ui.rounded(p.surface, 28)
-            setPadding(ui.dp(12), ui.dp(10), ui.dp(16), ui.dp(10))
+            setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
             elevation = ui.dp(6).toFloat()
             addView(playButton)
             addView(ui.hgap(8))
             addView(ui.vertical().apply {
                 addView(seek)
-                addView(time.apply { setPadding(ui.dp(16), 0, 0, 0) })
+                addView(time.apply { setPadding(ui.dp(8), 0, 0, 0) })
             }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
 
@@ -153,21 +158,59 @@ class LyricsPreviewActivity : Activity() {
         // Controles e ajuste de tempo formam um grupo (M3 Expressive): cantos grandes só nas pontas
         ui.segment((0 until bottom.childCount).map { bottom.getChildAt(it) }) { p.surface }
 
-        // Barra de cima: voltar, título e, à direita, apagar a letra
-        val bar = ui.topBar(R.drawable.ic_back, "Back", intent.getStringExtra("title") ?: "") { finish() }
-        (bar.getChildAt(2) as? TextView)?.apply {
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            layoutParams = ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        // Barra de cima: voltar (círculo tonal) e, do outro lado, apagar a letra (tonal vermelho)
+        val bar = ui.horizontal().apply {
+            setPadding(ui.dp(12), ui.dp(14), ui.dp(12), ui.dp(6))
+            addView(ui.iconButton(R.drawable.ic_back, p.onSecondaryContainer, "Back", p.secondaryContainer).apply {
+                setOnClickListener { finish() }
+                ui.squish(this)
+            })
+            addView(View(context), ui.lp(0, 1, 1f))
+            addView(ui.iconButton(R.drawable.ic_delete, p.error, "Delete lyrics", p.errorContainer).apply {
+                setOnClickListener { confirmDelete() }
+                ui.squish(this)
+            })
         }
-        bar.addView(ui.iconButton(R.drawable.ic_delete, p.error, "Delete lyrics").apply {
-            setOnClickListener { confirmDelete() }
-        })
-        val details = "$format  ·  $kind"
+        // Capa e título lado a lado; embaixo do título, o álbum e a pill da sincronia
+        val fullTitle = intent.getStringExtra("title") ?: ""
+        val titleView = ui.text(fullTitle, TitleBlock.MAX_SP.toFloat(), p.onSurface, ui.display).apply {
+            setLineSpacing(0f, 1f)
+            letterSpacing = -0.01f
+            // Título inteiro ao segurar (quando ele não cabe e termina em "…")
+            setOnLongClickListener {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                ui.dialog().setMessage(fullTitle).setPositiveButton("OK", null).show()
+                true
+            }
+        }
+        val syncTone = when {
+            unreadable -> com.vidal.ttmldownloader.ui.Tone(p.surfaceVariant, p.onSurfaceVariant)
+            words -> com.vidal.ttmldownloader.ui.Tone(p.successContainer, p.success)
+            synced -> com.vidal.ttmldownloader.ui.Tone(p.infoContainer, p.info)
+            else -> com.vidal.ttmldownloader.ui.Tone(p.warningContainer, p.warning)
+        }
+        val texts = ui.vertical().apply {
+            addView(titleView)
+            val album = intent.getStringExtra("album") ?: ""
+            if (album.isNotEmpty()) addView(ui.text(album, 14f, p.onSurfaceVariant).apply {
+                maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+            }, ui.lp().apply { topMargin = ui.dp(4) })
+            addView(ui.pill("$format  ·  $kind", syncTone), ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(8) })
+        }
+        val cover = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            // Capa sempre num quadrado de cantos arredondados
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, ui.dp(20).toFloat())
+            }
+            clipToOutline = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        loadCover(cover)
         val top = ui.vertical().apply {
             addView(bar)
-            addView(ui.text("${intent.getStringExtra("album") ?: ""}\n$details", 13f, p.onSurfaceVariant).apply {
-                setPadding(ui.dp(72), 0, ui.dp(16), ui.dp(8))
+            addView(TitleBlock(context, cover, texts, titleView, ui.dp(16), ui.dp(88), ui.dp(148)), ui.lp().apply {
+                leftMargin = ui.dp(20); rightMargin = ui.dp(20); topMargin = ui.dp(6); bottomMargin = ui.dp(10)
             })
         }
         val root = android.widget.FrameLayout(this)
@@ -198,6 +241,22 @@ class LyricsPreviewActivity : Activity() {
         if (player == null) time.text = "Can't play this file"
     }
 
+    /** Capa do álbum (a mesma da lista, num tamanho maior); sem capa, o ícone de música. */
+    private fun loadCover(view: ImageView) {
+        val key = intent.getStringExtra("albumKey")
+        val placeholder = {
+            view.setImageDrawable(getDrawable(R.drawable.ic_music)!!.mutate().apply { setTint(p.onSurfaceVariant) })
+            view.scaleType = ImageView.ScaleType.CENTER
+            view.background = ui.rounded(p.surfaceVariant, 20)
+        }
+        if (key == null) { placeholder(); return }
+        com.vidal.ttmldownloader.ui.CoverLoader(this, ui.dp(148)).load(key, tree, intent.getStringExtra("coverId"), audioId, view, placeholder) { bmp ->
+            view.background = null
+            view.scaleType = ImageView.ScaleType.CENTER_CROP
+            view.setImageBitmap(bmp)
+        }
+    }
+
     /** Uma TextView por linha da letra (de novo depois de salvar o ajuste). */
     private fun buildLines() {
         body.removeAllViews()
@@ -219,21 +278,21 @@ class LyricsPreviewActivity : Activity() {
 
     /** Bloco do ajuste: valor, salvar, e o slider (até o Timing range para cada lado) com botões de 50 ms. */
     private fun timingBlock(): LinearLayout {
-        offsetText = ui.text("", 15f, p.onSurface, ui.medium).apply { fontFeatureSettings = "tnum" }
+        // Valor do ajuste em destaque (números "emphasized")
+        offsetText = ui.text("", 20f, p.onSurface, ui.numbers).apply { fontFeatureSettings = "tnum" }
         saveButton = ui.iconButton(R.drawable.ic_save, p.primary, "Save timing", 0x00000000, 44).apply {
             setOnClickListener { saveTiming() }
         }
-        // Slider em passos de 50 ms: 0 = −alcance, meio = sem ajuste, fim = +alcance
-        offsetSeek = SeekBar(this).apply {
+        // Slider do M3 Expressive, centrado (o meio é "sem ajuste"), em passos de 50 ms:
+        // 0 = −alcance, meio = sem ajuste, fim = +alcance
+        offsetSeek = com.vidal.ttmldownloader.ui.ExpressiveSlider(this).apply {
+            centered = true
             max = (2 * maxOffset / STEP).toInt()
             progress = (maxOffset / STEP).toInt()
-            progressTintList = android.content.res.ColorStateList.valueOf(p.primary)
-            thumbTintList = android.content.res.ColorStateList.valueOf(p.primary)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, v: Int, fromUser: Boolean) { if (fromUser) setOffset(v * STEP - maxOffset) }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
+            step = 2
+            contentDescription = "Lyrics timing"
+            setColors(p.primary, p.secondaryContainer)
+            onChange = { v, fromUser -> if (fromUser) setOffset(v * STEP - maxOffset) }
         }
         val block = ui.vertical().apply {
             background = ui.rounded(p.surface, 28)
@@ -377,6 +436,18 @@ class LyricsPreviewActivity : Activity() {
     private fun setPlayIcon(playing: Boolean) {
         playButton.setImageDrawable(getDrawable(if (playing) R.drawable.ic_pause else R.drawable.ic_play)!!.mutate().apply { setTint(p.onPrimary) })
         playButton.contentDescription = if (playing) "Pause" else "Play"
+        // Tocando: o círculo vira um quadrado arredondado (M3 Expressive), com uma mola
+        if (!::playShape.isInitialized) return
+        val target = ui.dp(if (playing) 16 else 28).toFloat()
+        val from = playShape.cornerRadius
+        if (from == target) return
+        playAnim?.cancel()
+        if (!playButton.isLaidOut) { playShape.cornerRadius = target; return }
+        playAnim = android.animation.ValueAnimator.ofFloat(from, target).apply {
+            duration = 400; interpolator = com.vidal.ttmldownloader.ui.Motion.bouncy(400)
+            addUpdateListener { playShape.cornerRadius = it.animatedValue as Float }
+            start()
+        }
     }
 
     private fun fmt(ms: Long): String {
@@ -480,6 +551,7 @@ class LyricsPreviewActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        playAnim?.cancel()
         player?.release(); player = null
     }
 

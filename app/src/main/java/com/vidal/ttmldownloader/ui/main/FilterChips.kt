@@ -1,9 +1,7 @@
 package com.vidal.ttmldownloader.ui.main
 
-import android.content.res.ColorStateList
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.info.InfoJob
@@ -59,9 +57,10 @@ internal class FilterChips(private val a: MainActivity) {
                     // Ainda lendo os arquivos: o que achou até agora, quanto da leitura já foi e um indicador
                     addView(ui.text("${f.label}  ${nf.format(n)}", 13.5f, tone.content, ui.medium).also { chipCount += i to it })
                     addView(ui.hgap(8))
-                    addView(ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
-                        indeterminateTintList = ColorStateList.valueOf(tone.content)
-                    }, LinearLayout.LayoutParams(ui.dp(14), ui.dp(14)))
+                    // Indicador de carregamento do M3 Expressive (forma de "sol")
+                    addView(android.widget.ImageView(context).apply {
+                        setImageDrawable(com.vidal.ttmldownloader.ui.LoadingDrawable(tone.content))
+                    }, LinearLayout.LayoutParams(ui.dp(16), ui.dp(16)))
                     addView(ui.hgap(6))
                     addView(ui.text(pct?.let { "$it%" } ?: "", 12.5f, ui.alpha(tone.content, 0.75f), ui.medium).also { chipPct += it })
                     contentDescription = "${f.label}, ${nf.format(n)} so far, checking files" + (pct?.let { ", $it percent" } ?: "")

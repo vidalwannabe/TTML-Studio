@@ -92,7 +92,10 @@ class RowAnimator {
         /** Abrir e fechar grupos: duração (fixa) e duração mínima de uma entrada. */
         const val ANIM_MS = 300L
         const val MIN_MS = 150L
-        /** Curva única para as linhas que entram e as que deslizam (terminam juntas). */
-        val EASE = android.view.animation.DecelerateInterpolator(1.5f)
+        /**
+         * Curva única para as linhas que entram e as que deslizam (terminam juntas): mola do M3
+         * Expressive, que passa um pouco do ponto e assenta nos mesmos 300 ms.
+         */
+        val EASE = com.vidal.ttmldownloader.ui.Motion.spatial(ANIM_MS)
     }
 }

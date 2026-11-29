@@ -558,7 +558,11 @@ class TrackAdapter(
         val row = outer.tag as LinearLayout
         val h = row.tag as SongHolder
         val (icon, tone, label) = look(t)
-        h.badge.setImageDrawable(ui.ctx.getDrawable(icon)!!.mutate().apply { setTint(tone.content) })
+        // Baixando: o indicador de carregamento do M3 Expressive (forma de "sol") no lugar do ícone
+        // (o mesmo indicador continua entre as atualizações, para a animação não recomeçar)
+        if (t.state == State.WORKING) {
+            if (h.badge.drawable !is com.vidal.ttmldownloader.ui.LoadingDrawable) h.badge.setImageDrawable(com.vidal.ttmldownloader.ui.LoadingDrawable(tone.content, 1.15f))
+        } else h.badge.setImageDrawable(ui.ctx.getDrawable(icon)!!.mutate().apply { setTint(tone.content) })
         (h.badge.background.mutate() as android.graphics.drawable.GradientDrawable).setColor(tone.container)
         h.badge.contentDescription = label
         // Animação curta quando o estado da música muda

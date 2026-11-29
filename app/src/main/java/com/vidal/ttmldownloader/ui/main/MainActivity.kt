@@ -14,7 +14,6 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import com.vidal.ttmldownloader.R
@@ -70,8 +69,11 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     internal lateinit var dock: LinearLayout
     internal lateinit var panel: LinearLayout
     internal lateinit var deleteButton: ImageView
-    /** Pausar / continuar, no lugar da lixeira durante o download. */
-    internal lateinit var pauseButton: ImageView
+    /** Pausar / continuar (com texto), ao lado do Stop durante o download. */
+    internal lateinit var pauseButton: LinearLayout
+    /** Seta do split button (abre o menu de download) e o botão de selecionar as músicas mostradas. */
+    internal lateinit var menuButton: ImageView
+    internal lateinit var selectButton: ImageView
     /** Botões Download e lixeira do cartão flutuante (somem com a lista de uma categoria aberta). */
     internal lateinit var buttonsRow: LinearLayout
     internal lateinit var covers: CoverLoader
@@ -92,11 +94,15 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     internal lateinit var progressView: LinearLayout
     internal lateinit var progressTitle: TextView
     internal lateinit var progressPercent: TextView
-    internal lateinit var progressBar: ProgressBar
+    internal lateinit var progressBar: com.vidal.ttmldownloader.ui.WavyProgress
     internal lateinit var progressDetail: TextView
     internal lateinit var librarySummary: TextView
     internal lateinit var scanCount: TextView
-    internal lateinit var scanSpinner: ProgressBar
+    internal lateinit var scanSpinner: ImageView
+    /** Campo de busca e barra fina do topo (aparece ao rolar; [LibraryHeader.onScrolled]). */
+    internal lateinit var searchBox: android.widget.EditText
+    internal lateinit var compactBar: LinearLayout
+    internal val compactReady get() = ::compactBar.isInitialized
     internal lateinit var chips: LinearLayout
     internal lateinit var empty: LinearLayout
     internal lateinit var emptyBadge: ImageView
@@ -142,23 +148,38 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(100))
             isVerticalScrollBarEnabled = false
         }
-        // O botão de download fica fixo embaixo (criado antes do cabeçalho, que o usa)
+        // Toolbar flutuante (M3 Expressive): o botão de download com texto, unido a uma seta que
+        // abre o menu (split button); seleção e lixeira como ícones. Criados antes do cabeçalho
         download = ui.primaryButton("Download lyrics", R.drawable.ic_download).apply {
+            setPadding(ui.dp(18), 0, ui.dp(18), 0)
             setOnClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 if (running) stopDownload() else startDownload()
             }
         }
+        menuButton = ui.iconButton(R.drawable.ic_arrow_down, p.onPrimary, "More download options", p.primary, 56).apply {
+            setTag(R.id.tone_now, com.vidal.ttmldownloader.ui.Tone(p.primary, p.onPrimary))
+            setPadding(ui.dp(12), ui.dp(16), ui.dp(12), ui.dp(16))
+            setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); dockCard.showDownloadMenu(it as ImageView) }
+        }
         list.addHeaderView(header.buildHeader(), null, false)
         list.addFooterView(header.buildFooter(), null, false)
         list.adapter = adapter
         adapter.listView = list
-        // Apagar todas as letras: botão pequeno, só o ícone, à direita do Download
-        deleteButton = ui.iconButton(R.drawable.ic_delete, p.error, "Delete all lyrics", p.errorContainer, 56, radiusDp = 20).apply {
+        // Selecionar todas as músicas mostradas (de novo: limpa a seleção)
+        selectButton = ui.iconButton(R.drawable.ic_check, p.onPrimaryContainer, "Select all songs shown", 0x00000000, 48).apply {
+            setOnClickListener {
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                if (adapter.selecting) adapter.clearSelection() else adapter.selectAllVisible()
+            }
+        }
+        // Apagar as letras: só o ícone, em vermelho
+        deleteButton = ui.iconButton(R.drawable.ic_delete, p.error, "Delete all lyrics", p.errorContainer, 48).apply {
             setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmDeleteLyrics() }
         }
-        // Durante o download: pausar (laranja) e, pausado, continuar (verde)
-        pauseButton = ui.iconButton(R.drawable.ic_pause, p.warning, "Pause", p.warningContainer, 56, radiusDp = 20).apply {
+        // Durante o download: pausar (laranja) e, pausado, continuar (verde), com texto
+        pauseButton = ui.button("Pause", R.drawable.ic_pause, com.vidal.ttmldownloader.ui.Tone(p.warningContainer, p.warning), 56, 15f).apply {
+            setPadding(ui.dp(16), 0, ui.dp(18), 0)
             visibility = View.GONE
             setOnClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
@@ -185,6 +206,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             setBackgroundColor(p.bg)
             addView(list, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(fabBox, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+            compactBar = header.buildCompactBar()
+            addView(compactBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
             addView(selBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
         }
         setContentView(root)
@@ -195,8 +218,14 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             root.setPadding(b.left, 0, b.right, 0)
             list.setPadding(list.paddingLeft, b.top, list.paddingRight, list.paddingBottom)
             selBar.setPadding(ui.dp(8), ui.dp(6) + b.top, ui.dp(12), ui.dp(6))
+            compactBar.setPadding(ui.dp(20), ui.dp(8) + b.top, ui.dp(12), ui.dp(8))
             fabBox.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12) + b.bottom)
         }
+        // App bar flexível: o "Songs" grande encolhe ao rolar e a barra fina aparece
+        list.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(v: android.widget.AbsListView?, state: Int) {}
+            override fun onScroll(v: android.widget.AbsListView?, first: Int, visible: Int, total: Int) { header.onScrolled() }
+        })
         renderLayout()
         // Ao abrir: mostra a lista guardada, sem procurar de novo (a procura completa é o botão Rescan)
         if (!running) {
@@ -266,8 +295,10 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     internal fun renderSelection() {
         val n = adapter.selected.size
         ui.fade(selBar, n > 0, slideDp = 12)
+        header.onScrolled() // a barra fina fica escondida atrás da barra de seleção
         selText.text = plural(n, "lyric selected", "lyrics selected")
         deleteButton.contentDescription = if (n > 0) "Delete the selected lyrics" else "Delete all lyrics"
+        dockCard.updateSelectButton()
         dockCard.setDownloadButton()
     }
 
@@ -291,7 +322,10 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             .putExtra("lyricsName", if (t.ttmlId != null) t.base + ".ttml" else t.base + ".lrc")
             .putExtra("dir", t.dirId)
             .putExtra("title", t.title)
-            .putExtra("album", t.folder))
+            .putExtra("album", t.folder)
+            // Capa do álbum, para o topo da tela de letra
+            .putExtra("albumKey", t.albumKey)
+            .putExtra("coverId", t.coverId))
     }
 
     // ---------------------------------------------------------------- tela
@@ -307,6 +341,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         dockCard.updateDockButtons()
         libraryHeader.visibility = if (none) View.GONE else View.VISIBLE
         rescanButton.visibility = if (none) View.GONE else View.VISIBLE
+        header.updateTopGroup()
+        if (none && compactReady) ui.fade(compactBar, false)
         dockCard.renderDock()
         header.updateRescanButton()
         if (::empty.isInitialized) header.renderLibrary()
@@ -431,7 +467,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
      * Antes de começar, confere as fontes. Com o lrc.red e o LRCLIB desligados, nada pode ser
      * baixado.
      */
-    internal fun startDownload() {
+    internal fun startDownload(all: Boolean = false) {
         val lrcredOn = prefs.getBoolean("lrcred", true)
         val lrclibOn = prefs.getBoolean("lrclib", true)
         if (!lrcredOn && !lrclibOn) {
@@ -443,20 +479,21 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
                 .show()
             return
         }
-        beginDownload()
+        beginDownload(all)
     }
 
     /** Começa o download no [DownloadService], que continua mesmo com o app em segundo plano. */
-    internal fun beginDownload() {
+    internal fun beginDownload(all: Boolean = false) {
         if (scanning) { toast("Wait for the song search to finish."); return }
         if (tracks.isEmpty()) { toast(if (folders.isEmpty()) "Add a music folder first." else "No songs in these folders."); return }
         // Com músicas selecionadas, só elas; sem seleção, as que aparecem na lista agora (com o
         // filtro e a busca de agora; sem filtro nem busca, todas). As que já têm letra (.ttml ou
         // .lrc) ficam de fora, a menos que "Download and replace" esteja ligado (aí a letra é trocada).
         val replace = prefs.getBoolean("force", false)
-        val sel = adapter.selecting
-        val shownOnly = !sel && adapter.narrowed
-        val base = if (sel) adapter.selectedTracks() else adapter.visibleTracks()
+        // [all] (menu do download): todas as músicas, sem filtro, busca nem seleção
+        val sel = !all && adapter.selecting
+        val shownOnly = !all && !sel && adapter.narrowed
+        val base = if (all) tracks.toList() else if (sel) adapter.selectedTracks() else adapter.visibleTracks()
         if (base.isEmpty()) { toast("No songs here."); return }
         val todo = if (replace) base else base.filter { !it.hasLyrics }
         if (todo.isEmpty()) {
