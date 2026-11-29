@@ -140,6 +140,10 @@ object TtmlStandard {
         }
     }
 
+    /** Todos os tempos (begin, end e dur) estão num formato que [secs] lê. */
+    fun allTimesReadable(text: String): Boolean =
+        ANY_TIME.findAll(text).all { runCatching { secs(it.groupValues[1]) }.isSuccess }
+
     /** Verdadeiro se algum tempo não está em hh:mm:ss.fff ou se o arquivo tem a marca do Apple. */
     fun needsFormat(text: String): Boolean =
         APPLE.containsMatchIn(text) ||

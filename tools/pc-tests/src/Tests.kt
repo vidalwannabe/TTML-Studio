@@ -513,12 +513,13 @@ private fun testCorpus() {
     if (!run.isDirectory) { println("  (pulado: $run não existe)"); return }
     for (dir in listOf("ttml_orig", "ttml", "illmatic_apple_backup")) {
         val files = File(run, dir).listFiles { f -> f.name.endsWith(".ttml") }?.toList() ?: continue
-        test("$dir: ${files.size} TTML do lrc.red convertidos e de volta, sem erro") {
+        test("$dir: ${files.size} TTML do lrc.red convertidos e de volta, sem erro e nenhum como formato desconhecido") {
             var bad = 0; val first = mutableListOf<String>()
             for (f in files) {
                 val raw = f.readText()
                 val s = String(TtmlStandard.standardize(raw.toByteArray()).data)
-                val ok = TtmlStandard.layout(s) != TtmlStandard.Layout.UNKNOWN && std(TtmlStandard.toApple(s)) == s
+                val ok = TtmlStandard.layout(s) != TtmlStandard.Layout.UNKNOWN && std(TtmlStandard.toApple(s)) == s &&
+                    !LyricsFormat.ttmlUnknown(raw) && !LyricsFormat.ttmlUnknown(s) && !LyricsFormat.ttmlUnknown(TtmlStandard.toApple(s))
                 if (!ok) { bad++; if (first.size < 3) first += f.name }
             }
             eq(bad, 0, "arquivos com problema ${first}")

@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Na próxima vez, só lê de novo os arquivos cuja data mudou. Arquivos com data desconhecida (0, como
  * uma letra que acabou de ser baixada) não entram no cache.
  *
- * Lê 4 músicas ao mesmo tempo: a maior parte do tempo é a espera para abrir cada arquivo. As músicas
+ * Lê 5 músicas ao mesmo tempo: a maior parte do tempo é a espera para abrir cada arquivo. As músicas
  * ficam numa fila; [prioritize] passa as de um álbum aberto para a frente.
  */
 class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean = false) {
@@ -51,7 +51,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
             if (t.lyricsRead) { remember(t); done.incrementAndGet() } else pending += t
         }
         synchronized(queue) { queue.clear(); queue.addAll(pending) }
-        val workers = (1..4).map {
+        val workers = (1..THREADS).map {
             Thread {
                 while (!cancelled()) {
                     val t: Track = synchronized(queue) { queue.pollFirst() } ?: break
@@ -90,6 +90,8 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
 
     companion object {
         private const val TAG = "TrackInfoReader"
+        /** Letras lidas ao mesmo tempo (a maior parte do tempo é a espera para abrir cada arquivo). */
+        private const val THREADS = 5
         private val LRC_MARKS = Regex("""\[[^\]]*]|<[^>]*>""")
 
         fun cacheFile(ctx: Context) = File(ctx.filesDir, "info_cache.json")
