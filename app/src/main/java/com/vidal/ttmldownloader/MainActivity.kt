@@ -61,8 +61,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
     private lateinit var selBar: LinearLayout
     private lateinit var selText: TextView
     private lateinit var root: android.widget.FrameLayout
-    /** Destaque da primeira abertura em volta do botão de Settings; nulo quando não aparece. */
-    private var spotlight: Spotlight? = null
 
     // Partes da tela que mudam
     private lateinit var libraryHeader: LinearLayout
@@ -185,7 +183,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
             if (tracks.isEmpty()) openFromCache()
             else { adapter.refresh(); renderLibrary(); readInfo() } // o app continuava aberto na memória: mantém a lista
         }
-        maybeSpotlight()
         maybeReleaseNotes()
         maybeCheckUpdate()
     }
@@ -295,25 +292,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener {
         if (adapter.selecting) adapter.clearSelection() else super.onBackPressed()
     }
 
-    /**
-     * Primeira abertura depois de instalar: escurece a tela com um recorte em volta do botão de
-     * Settings e o texto "Setup first". Tocar no botão abre Settings e o destaque não volta mais
-     * (preferência "welcomed"; quem já tinha visto o antigo aviso "Welcome" ou já tem pastas não vê).
-     */
-    private fun maybeSpotlight() {
-        if (prefs.getBoolean("welcomed", false) || MusicFolder.load(prefs).isNotEmpty()) return
-        val s = Spotlight(this, settingsButton, "Setup first") { openSettings() }
-        spotlight = s
-        root.addView(s, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        s.start()
-    }
-
     private fun openSettings() {
-        spotlight?.let { s ->
-            prefs.edit().putBoolean("welcomed", true).apply()
-            root.removeView(s)
-            spotlight = null
-        }
         startActivity(Intent(this, SettingsActivity::class.java))
     }
 

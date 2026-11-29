@@ -145,7 +145,8 @@ class TrackAdapter(
     private sealed class Row {
         /** Artista ou álbum. [parent]: chave do grupo de cima (null no primeiro nível). */
         class Group(val key: String, val tracks: List<Track>, val depth: Int, val artist: Boolean, val parent: String?) : Row()
-        class Song(val track: Track, val depth: Int, val parent: String) : Row()
+        /** [grand]: grupo acima do álbum (o artista, na lista por artista), ou null. */
+        class Song(val track: Track, val depth: Int, val parent: String, val grand: String? = null) : Row()
     }
 
     /** Filtro escolhido (só um por vez). */
@@ -175,6 +176,12 @@ class TrackAdapter(
     /** Grupo que acabou de abrir e quando: as linhas de dentro dele entram com animação. */
     private var openedKey: String? = null
     private var openedAt = 0L
+    /**
+     * Linhas que já entraram com a animação desde que [openedKey] abriu. A lista é redesenhada
+     * várias vezes por segundo enquanto a sincronia é lida em segundo plano; sem isto, cada
+     * redesenho recomeçava a animação do zero e as linhas novas piscavam ou ficavam em branco.
+     */
+    private val animated = HashSet<String>()
 
     // ---------------------------------------------------------------- seleção
     /** Músicas selecionadas (chave = pasta mãe + id da música). Vazio = nada selecionado. */
@@ -243,7 +250,7 @@ class TrackAdapter(
                 val shown = group.filter { matches(it) }
                 if (shown.isEmpty()) continue
                 out += Row.Group(key, group, depth, false, parent)
-                if (key in expanded || open) shown.forEach { out += Row.Song(it, depth + 1, key) }
+                if (key in expanded || open) shown.forEach { out += Row.Song(it, depth + 1, key, parent) }
             }
         }
         if (byArtist) {
@@ -269,11 +276,21 @@ class TrackAdapter(
             is Row.Group -> groupView(r, convertView)
             is Row.Song -> songView(r.track, r.depth, convertView)
         }
-        // Linhas do grupo que acabou de abrir: entram com fade e um deslize leve
-        val parentKey = when (r) { is Row.Group -> r.parent; is Row.Song -> r.parent }
-        if (parentKey != null && parentKey == openedKey && android.os.SystemClock.uptimeMillis() - openedAt < 350) {
+        // Linhas do grupo que acabou de abrir (inclusive as de um álbum já aberto dentro do artista):
+        // entram com fade e um deslize leve, uma vez só cada
+        val rowKey = when (r) { is Row.Group -> "g:" + r.key; is Row.Song -> "s:" + keyOf(r.track) }
+        val inside = openedKey != null && when (r) {
+            is Row.Group -> r.parent == openedKey
+            is Row.Song -> r.parent == openedKey || r.grand == openedKey
+        }
+        val showing = v.getTag(R.id.anim_row) == rowKey
+        v.setTag(R.id.anim_row, rowKey)
+        if (inside && android.os.SystemClock.uptimeMillis() - openedAt < 350 && animated.add(rowKey)) {
+            v.animate().cancel()
             v.alpha = 0f; v.translationY = -ui.dp(10).toFloat()
             v.animate().alpha(1f).translationY(0f).setDuration(200).start()
+        } else if (inside && rowKey in animated && showing) {
+            // A mesma linha, no mesmo lugar, ainda entrando: deixa a animação terminar
         } else if (v.alpha != 1f || v.translationY != 0f) {
             v.animate().cancel(); v.alpha = 1f; v.translationY = 0f
         }
@@ -361,6 +378,7 @@ class TrackAdapter(
                 if (!expanded.remove(r.key)) {
                     expanded += r.key
                     openedKey = r.key; openedAt = android.os.SystemClock.uptimeMillis()
+                    animated.clear()
                     onAlbumOpened(shown)
                 }
                 refresh()

@@ -36,6 +36,7 @@ class SettingsActivity : Activity() {
 
     private lateinit var folderCard: LinearLayout
     private var foldersExpanded = false
+    private lateinit var scroll: ScrollView
     private lateinit var fab: ImageView
 
     // Rascunho: o que está na tela, ainda não salvo
@@ -66,6 +67,7 @@ class SettingsActivity : Activity() {
         black = prefs.getBoolean("black", false)
         byArtist = prefs.getBoolean("byArtist", false)
         blackShown = black
+        foldersExpanded = intent.getBooleanExtra(EXTRA_FOLDERS_OPEN, false)
 
         // Espaço embaixo para o botão de salvar não cobrir o fim da tela
         val content = ui.vertical().apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(100)) }
@@ -188,7 +190,8 @@ class SettingsActivity : Activity() {
             setBackgroundColor(p.bg)
             addView(ui.vertical().apply {
                 addView(ui.topBar(R.drawable.ic_back, "Back", "Settings") { leave() })
-                addView(ScrollView(context).apply {
+                scroll = ScrollView(context)
+                addView(scroll.apply {
                     isVerticalScrollBarEnabled = false
                     addView(content)
                 }, ui.lp(h = 0, weight = 1f))
@@ -200,6 +203,8 @@ class SettingsActivity : Activity() {
         // Barras do sistema transparentes: o topo abaixo da barra de status; o fim da lista e o
         // botão de salvar acima da barra de navegação (e do teclado)
         ui.edgeToEdge(this)
+        // Aberta de novo pelo preto puro: volta ao mesmo ponto da rolagem
+        intent.getIntExtra(EXTRA_SCROLL, -1).takeIf { it > 0 }?.let { y -> scroll.post { scroll.scrollTo(0, y) } }
         ui.onInsets(root) { b ->
             root.setPadding(b.left, b.top, b.right, 0)
             content.setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(100) + b.bottom)
@@ -252,7 +257,17 @@ class SettingsActivity : Activity() {
             .putBoolean("black", black)
             .putBoolean("byArtist", byArtist)
             .apply()
-        if (black != blackShown) { recreate(); Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show(); return }
+        if (black != blackShown) {
+            // Preto puro mudou: abre a tela de novo com as cores novas, num fade rápido, no mesmo
+            // ponto da rolagem e com as pastas abertas ou fechadas como estavam
+            Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
+            startActivity(Intent(this, SettingsActivity::class.java)
+                .putExtra(EXTRA_SCROLL, scroll.scrollY)
+                .putExtra(EXTRA_FOLDERS_OPEN, foldersExpanded))
+            finish()
+            @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+            return
+        }
         updateFab()
         Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show()
     }
@@ -373,5 +388,11 @@ class SettingsActivity : Activity() {
         append("\nDesigned by ")
         clickable("vidalwannabe", "https://github.com/vidalwannabe")
         append("\nMade by Claude Opus 5.5")
+    }
+
+    companion object {
+        /** Posição da rolagem e pastas abertas, ao abrir a tela de novo depois de mudar o preto puro. */
+        private const val EXTRA_SCROLL = "scrollY"
+        private const val EXTRA_FOLDERS_OPEN = "foldersOpen"
     }
 }

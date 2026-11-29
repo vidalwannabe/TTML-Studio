@@ -292,17 +292,19 @@ class Ui(val ctx: Context, val p: Palette) {
                 })
             }
             // Contorno fino só na bolinha (o trilho fica como está): a bolinha branca da chave
-            // ligada não some sobre o cartão branco, nos dois estados e nos dois temas
-            fun knob(color: Int, inset: Int) = android.graphics.drawable.InsetDrawable(
+            // ligada não some sobre o cartão branco, nos dois estados e nos dois temas.
+            // A bolinha fica numa área de 26 x 32 dp nos dois estados (2 x 26 = 52, a largura do
+            // trilho) e sem "padding": com o InsetDrawable de antes, o Android descontava o inset
+            // da largura da bolinha, a medida mudava com o estado e a chave saía cortada.
+            fun knob(color: Int, size: Int) = android.graphics.drawable.LayerDrawable(arrayOf(
                 GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL; setColor(color); setSize(dp(32 - 2 * inset), dp(32 - 2 * inset))
+                    shape = GradientDrawable.OVAL; setColor(color); setSize(dp(size), dp(size))
                     setStroke(maxOf(1, dp(1.5)), alpha(p.onSurfaceVariant, 0.45f))
                 },
-                dp(inset),
-            )
+            )).apply { setLayerInset(0, dp((26 - size) / 2.0), dp((32 - size) / 2.0), dp((26 - size) / 2.0), dp((32 - size) / 2.0)) }
             thumbDrawable = android.graphics.drawable.StateListDrawable().apply {
-                addState(on, knob(p.onPrimary, 4))
-                addState(intArrayOf(), knob(p.onSurfaceVariant, 8))
+                addState(on, knob(p.onPrimary, 24))
+                addState(intArrayOf(), knob(p.onSurfaceVariant, 16))
             }
             thumbTintList = null
             trackTintList = null
