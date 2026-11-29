@@ -35,8 +35,6 @@ class Ui(val ctx: Context, val p: Palette) {
     val numbers: Typeface by lazy { Fonts.numbers(ctx) }
 
     companion object {
-        /** Raio do destaque de toque das linhas nos cartões de toggles: 28 (cartão) − 8 (margem). */
-        const val ROW_RADIUS = 20
         /** Cantos dos grupos (M3 Expressive): grandes nas pontas, pequenos entre os itens. */
         const val BIG = 24
         const val SMALL = 6
@@ -449,10 +447,7 @@ class Ui(val ctx: Context, val p: Palette) {
         }
         return horizontal().apply {
             isClickable = true
-            // Destaque de toque arredondado, com os cantos paralelos aos do cartão: o cartão de
-            // toggles ([toggleCard]) tem 8 dp de margem e raio 28, então a linha tem raio 20. O
-            // espaço interno (16 dp dos lados) deixa o texto e a chave alinhados como antes.
-            background = touchable(0x00000000, ROW_RADIUS)
+            // Sem destaque de toque (fundo cinza): a chave já mostra a mudança
             setPadding(dp(20), dp(14), dp(16), dp(14))
             setOnClickListener { sw.toggle() }
             addView(vertical().apply {
@@ -489,7 +484,12 @@ class Ui(val ctx: Context, val p: Palette) {
      */
     fun addRow(card: LinearLayout, row: View) {
         card.addView(row, lp().apply { if (card.childCount > 0) topMargin = dp(GROUP_GAP) })
-        segment((0 until card.childCount).map { card.getChildAt(it) }) { p.surface }
+        // Sem o destaque cinza de toque: a chave já mostra a mudança
+        val rows = (0 until card.childCount).map { card.getChildAt(it) }
+        rows.forEachIndexed { i, v ->
+            val r = if (rows.size == 1) FloatArray(8) { dp(BIG).toFloat() } else segmentRadii(i, rows.size, BIG, SMALL)
+            v.background = GradientDrawable().apply { setColor(p.surface); cornerRadii = r }
+        }
     }
 
     /** Linha só com o título e a chave liga/desliga (sem explicação). */

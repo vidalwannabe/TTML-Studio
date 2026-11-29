@@ -173,7 +173,27 @@ class TrackAdapter(
     /** As músicas mudaram (scan): os grupos são refeitos na próxima atualização. */
     fun invalidate() { version++ }
 
-    private fun albumsOf(tracks: List<Track>) = sorted(tracks.groupBy { it.albumKey }) { it.first().albumSort }
+    /**
+     * Grupos de álbum. Agrupando por tags, as músicas de cada álbum seguem a ordem das faixas da tag
+     * (disco e faixa); as sem número vão para o fim, pelo nome do arquivo.
+     */
+    private fun albumsOf(tracks: List<Track>): List<Map.Entry<String, List<Track>>> {
+        val groups = tracks.groupBy { it.albumKey }
+        val ordered = if (!byTags) groups else groups.mapValues { (_, g) ->
+            g.sortedWith(compareBy<Track>({ it.media?.disc ?: Int.MAX_VALUE }, { it.media?.number ?: Int.MAX_VALUE }, { it.name.lowercase() }))
+        }
+        return sorted(ordered) { it.first().albumSort }
+    }
+
+    /** Nome da música na lista: com tags, "1 • Título", com a bolinha menor que o texto. */
+    private fun titleText(t: Track): CharSequence {
+        val s = t.shownTitle
+        val dot = s.indexOf(" • ")
+        if (dot <= 0 || t.media?.number == null) return s
+        return android.text.SpannableString(s).apply {
+            setSpan(android.text.style.RelativeSizeSpan(0.6f), dot + 1, dot + 2, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
 
     private fun regroup() {
         val key = listOf(version, all.size, all.firstOrNull()?.let { System.identityHashCode(it) }, all.lastOrNull()?.let { System.identityHashCode(it) }, effectiveSort, ascending, byTags)
@@ -334,7 +354,7 @@ class TrackAdapter(
             r.tracks.any { it.state == State.ERROR } -> h.pill.addView(ui.pill("${r.tracks.count { it.state == State.ERROR }} errors", Tone(p.errorContainer, p.error)))
         }
         // Capa: a do álbum (no artista, a do primeiro álbum)
-        covers.load(first.albumKey, first.tree, first.coverId, first.docId, h.cover, placeholder = {
+        covers.load(first.albumKey, first.tree, first.coverId, first.docId, h.cover, mediaId = if (byTags) first.media?.id else null, placeholder = {
             // Sem capa (ou ainda carregando): nota musical num quadrado claro
             h.cover.setImageDrawable(ui.ctx.getDrawable(R.drawable.ic_music)!!.mutate().apply { setTint(p.onSurfaceVariant) })
             h.cover.background = ui.rounded(p.surfaceVariant, 12)
@@ -571,7 +591,7 @@ class TrackAdapter(
             h.badge.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(220).start()
         }
         h.lastKey = t.docId; h.lastState = t.state
-        h.title.text = t.title
+        h.title.text = titleText(t)
         h.status.visibility = if (t.status.isEmpty()) View.GONE else View.VISIBLE
         h.status.text = t.status
         h.status.setTextColor(if (t.state == State.PENDING) p.onSurfaceVariant else tone.content)
@@ -592,7 +612,7 @@ class TrackAdapter(
             h.badge.setImageDrawable(ui.ctx.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(p.onPrimary) })
             (h.badge.background.mutate() as android.graphics.drawable.GradientDrawable).setColor(p.primary)
         }
-        row.contentDescription = "${t.title}, $label" + (if (isSel) ", selected" else "") + ". Long press to select"
+        row.contentDescription = "${t.shownTitle}, $label" + (if (isSel) ", selected" else "") + ". Long press to select"
         row.isClickable = true
         // A letra abre pelo lápis (antes, pelo toque no card inteiro). Selecionando, o lápis some e
         // o toque no card marca a música. Toque longo: marca a música.
@@ -635,6 +655,7 @@ class TrackAdapter(
         private const val SPARE_GROUPS = 8
 
         /** Recuo à esquerda de cada nível aninhado (dp). */
-        private const val INDENT = 28
+        /** Recuo de cada nível da lista aninhada (artista → álbum → música), em dp. */
+        private const val INDENT = 14
     }
 }

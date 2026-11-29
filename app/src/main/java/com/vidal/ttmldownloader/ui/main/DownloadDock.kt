@@ -241,6 +241,6 @@ internal class DownloadDock(private val a: MainActivity) {
             Job.fixing -> "Fixing censored words…"
             else -> "Downloading lyrics…"
         }
-        progressDetail.text = "${nf.format(done)} of ${nf.format(total)}" + (current?.let { "  ·  ${it.title}" } ?: "")
+        progressDetail.text = "${nf.format(done)} of ${nf.format(total)}" + (current?.let { "  ·  ${it.shownTitle}" } ?: "")
     }
 }

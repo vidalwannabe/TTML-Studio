@@ -45,7 +45,7 @@ class LyricsPreviewActivity : Activity() {
     private val p get() = ui.p
     private var player: MediaPlayer? = null
     private var lines: List<LyricsTimeline.Line> = emptyList()
-    private val lineViews = mutableListOf<TextView>()
+    private val lineViews = mutableListOf<KaraokeLine>()
     private var current = -2
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var scroll: ScrollView
@@ -278,7 +278,8 @@ class LyricsPreviewActivity : Activity() {
             view.background = ui.rounded(p.surfaceVariant, 16)
         }
         if (key == null) { placeholder(); return }
-        com.vidal.ttmldownloader.ui.CoverLoader(this, ui.dp(120)).load(key, tree, intent.getStringExtra("coverId"), audioId, view, placeholder) { bmp ->
+        com.vidal.ttmldownloader.ui.CoverLoader(this, ui.dp(120)).load(key, tree, intent.getStringExtra("coverId"), audioId, view,
+            mediaId = intent.getLongExtra("mediaId", -1L).takeIf { it >= 0 && com.vidal.ttmldownloader.model.Track.useTags }, placeholder = placeholder) { bmp ->
             view.background = null
             view.scaleType = ImageView.ScaleType.CENTER_CROP
             view.setImageBitmap(bmp)
@@ -291,9 +292,18 @@ class LyricsPreviewActivity : Activity() {
         lineViews.clear()
         current = -2
         if (lines.isEmpty()) body.addView(ui.text("Couldn't read these lyrics.", 16f, p.onSurfaceVariant))
+        // Com a animação, a linha é quebrada já no tamanho com zoom: sobra à direita o que o zoom
+        // aumenta, e o fim da linha não sai da tela
+        val zoomRoom = if (animate) ((resources.displayMetrics.widthPixels - ui.dp(48)) * (1f - 1f / ZOOM)).toInt() + 1 else 0
         for (l in lines) {
-            val tv = ui.text(l.text, 22f, upcoming, ui.bold).apply {
-                setPadding(0, ui.dp(10), 0, ui.dp(10))
+            val tv = KaraokeLine(this).apply {
+                text = l.text
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 22f)
+                setTextColor(upcoming)
+                typeface = ui.bold
+                setLineSpacing(0f, 1.12f)
+                fillColor = p.primary
+                setPadding(0, ui.dp(10), zoomRoom, ui.dp(10))
                 val start = l.startMs
                 if (start != null) setOnClickListener { player?.seekTo(maxOf(0L, start + offsetMs).toInt()); update() }
             }
@@ -534,44 +544,35 @@ class LyricsPreviewActivity : Activity() {
         }
     }
 
-    /** Assinatura do último preenchimento (para não refazer o texto sem mudança). */
-    private var lastFill = -1L
-
-    /**
-     * Por palavra, com a animação: a cor de destaque corre por dentro de cada palavra do começo ao
-     * fim dela, letra por letra, com a letra da ponta numa cor intermediária (o preenchimento anda
-     * suave em vez de pular de letra em letra).
-     */
-    private fun fill(idx: Int, line: LyricsTimeline.Line, pos: Long) {
+    /** Texto da linha por palavra, sem cores (a animação pinta por cima); vocais de fundo mais fracos. */
+    private fun karaokeText(line: LyricsTimeline.Line): SpannableStringBuilder {
         val sb = SpannableStringBuilder()
-        var sig = idx.toLong() * 1_000_003L
         for ((i, w) in line.words.withIndex()) {
-            val text = w.text.trimEnd()
             val start = sb.length
-            sb.append(text)
-            // Fim da palavra: o dela; sem ele, o começo da próxima, o fim da linha ou 300 ms
-            val end = w.endMs ?: line.words.getOrNull(i + 1)?.startMs ?: line.endMs ?: (w.startMs + 300)
-            val f = when {
-                pos >= end -> 1f
-                pos <= w.startMs -> 0f
-                else -> (pos - w.startMs).toFloat() / maxOf(1L, end - w.startMs)
-            }
-            val dim = { c: Int -> if (w.background) ui.alpha(c, Color.alpha(c) / 255f * 0.6f) else c }
-            val x = f * text.length
-            val full = x.toInt().coerceAtMost(text.length)
-            val frac = x - full
-            if (full > 0) sb.setSpan(ForegroundColorSpan(dim(p.primary)), start, start + full, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            if (full < text.length) {
-                val edge = android.animation.ArgbEvaluator().evaluate(frac, upcoming, p.primary) as Int
-                sb.setSpan(ForegroundColorSpan(dim(edge)), start + full, start + full + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                if (full + 1 < text.length) sb.setSpan(ForegroundColorSpan(dim(upcoming)), start + full + 1, start + text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            sig = sig * 31 + full * 8 + (frac * 8).toInt()
+            sb.append(w.text.trimEnd())
+            if (w.background) sb.setSpan(KaraokeLine.Dim(), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             if (i < line.words.size - 1) sb.append(' ')
         }
-        if (sig == lastFill) return
-        lastFill = sig
-        lineViews[idx].text = sb
+        return sb
+    }
+
+    /**
+     * Por palavra, com a animação: a cor de destaque corre de forma contínua por dentro de cada
+     * palavra, do começo ao fim dela ([KaraokeLine] desenha por cima, sem refazer o texto).
+     */
+    private fun fill(idx: Int, line: LyricsTimeline.Line, pos: Long) {
+        var at = 0f
+        var offset = 0
+        for ((i, w) in line.words.withIndex()) {
+            val len = w.text.trimEnd().length
+            // Fim da palavra: o dela; sem ele, o começo da próxima, o fim da linha ou 300 ms
+            val end = w.endMs ?: line.words.getOrNull(i + 1)?.startMs ?: line.endMs ?: (w.startMs + 300)
+            if (pos <= w.startMs) break
+            if (pos >= end) { at = (offset + len).toFloat(); offset += len + 1; continue }
+            at = offset + len * (pos - w.startMs).toFloat() / maxOf(1L, end - w.startMs)
+            break
+        }
+        lineViews.getOrNull(idx)?.fillTo = at
     }
 
     /** Segundo mostrado no tempo, e a linha e o número de palavras já pintados (para não refazer à toa). */
@@ -582,6 +583,9 @@ class LyricsPreviewActivity : Activity() {
     /** Cinza das linhas que ainda vão ser cantadas (e das palavras ainda não cantadas da linha do momento). */
     private val upcoming get() = ui.alpha(p.onSurfaceVariant, 0.55f)
 
+    /** Linhas que já passaram: a cor de destaque da linha do momento, com opacidade menor. */
+    private val past get() = ui.alpha(p.primary, 0.6f)
+
     /**
      * Pinta cada linha conforme a posição dela em relação à do momento ([current]): as que já
      * passaram na cor de destaque, a do momento em cor normal (as palavras, em [update]) e as
@@ -589,14 +593,24 @@ class LyricsPreviewActivity : Activity() {
      */
     private fun restyle() {
         lastWordsLine = -1 // a linha do momento precisa ser pintada de novo
-        lastFill = -1L
         for ((i, tv) in lineViews.withIndex()) {
             val l = lines.getOrNull(i) ?: continue
             tv.alpha = 1f
             // Linha do momento: por palavra, cor normal (as palavras cantadas ganham o destaque em
             // [update]); por linha, já na cor de destaque, como as que passaram
-            val color = when { i < current -> p.primary; i == current -> if (l.words.isEmpty()) p.primary else p.onSurface; else -> upcoming }
-            tv.text = if (i < current && l.words.isNotEmpty()) wordSpans(l) { p.primary } else l.text
+            // As que passaram: o tom da linha do momento, um pouco mais apagado
+            val fillNow = animate && i == current && l.words.isNotEmpty()
+            val color = when {
+                i < current -> past
+                i == current -> if (l.words.isEmpty()) p.primary else if (fillNow) upcoming else p.onSurface
+                else -> upcoming
+            }
+            tv.text = when {
+                fillNow -> karaokeText(l)
+                i < current && l.words.isNotEmpty() -> wordSpans(l) { past }
+                else -> l.text
+            }
+            tv.fillTo = if (fillNow) 0f else -1f
             // Perto da linha atual (as que estão na tela), a cor muda com uma animação curta
             val near = current >= 0 && kotlin.math.abs(i - current) <= 2
             colorTo(tv, color, animate = near)

@@ -58,7 +58,7 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
             val loader = CoverLoader(ctx.applicationContext, listSize(ctx))
             val albums = tracks.groupBy { it.albumKey }.values.map { it.first() }
             val workers = Executors.newFixedThreadPool(4)
-            for (t in albums) workers.execute { try { loader.fetch(t.albumKey, t.tree, t.coverId, t.docId) } catch (_: Throwable) { } }
+            for (t in albums) workers.execute { try { loader.fetch(t.albumKey, t.tree, t.coverId, t.docId, if (Track.useTags) t.media?.id else null) } catch (_: Throwable) { } }
             workers.shutdown()
             workers.awaitTermination(2, java.util.concurrent.TimeUnit.MINUTES)
         }
@@ -70,8 +70,12 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
     /** Capa já carregada (na memória) para [key], ou null. */
     fun cached(key: String, coverId: String?): Bitmap? = cache.get(cacheKey(key, coverId))
 
-    /** Mostra a capa em [view] (o [key] fica na tag, para não trocar a capa de uma linha reaproveitada). */
-    fun load(key: String, tree: Uri, coverId: String?, firstTrackId: String, view: ImageView, placeholder: () -> Unit, show: (Bitmap) -> Unit) {
+    /**
+     * Mostra a capa em [view] (o [key] fica na tag, para não trocar a capa de uma linha
+     * reaproveitada). Com [mediaId] (id da música no MediaStore, com "Group using tags"), a capa
+     * embutida vem da miniatura que o Android já guarda, sem abrir o arquivo.
+     */
+    fun load(key: String, tree: Uri, coverId: String?, firstTrackId: String, view: ImageView, mediaId: Long? = null, placeholder: () -> Unit, show: (Bitmap) -> Unit) {
         val k = cacheKey(key, coverId)
         // Mesma capa já na linha: nada a fazer (evita o placeholder piscando a cada atualização)
         if (view.tag == k && view.getTag(R.id.cover_shown) == true) return
@@ -81,7 +85,7 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
         placeholder()
         if (k in missing) return
         pool.execute {
-            val bmp = try { fetch(key, tree, coverId, firstTrackId) } catch (_: Throwable) { null }
+            val bmp = try { fetch(key, tree, coverId, firstTrackId, mediaId) } catch (_: Throwable) { null }
             main.post {
                 if (bmp != null && view.tag == k) { show(bmp); view.setTag(R.id.cover_shown, true) }
             }
@@ -89,11 +93,11 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
     }
 
     /** Lê a capa (memória, disco ou arquivo) e guarda na memória; null sem capa. Fora da thread principal. */
-    private fun fetch(key: String, tree: Uri, coverId: String?, firstTrackId: String): Bitmap? {
+    private fun fetch(key: String, tree: Uri, coverId: String?, firstTrackId: String, mediaId: Long? = null): Bitmap? {
         val k = cacheKey(key, coverId)
         cache.get(k)?.let { return it }
         if (k in missing) return null
-        val bmp = fromDisk(k) ?: (fromFile(tree, coverId) ?: embedded(tree, firstTrackId))?.let { square(it) }?.also { toDisk(k, it) }?.let { compact(it) }
+        val bmp = fromDisk(k) ?: (fromFile(tree, coverId) ?: mediaThumb(mediaId) ?: embedded(tree, firstTrackId))?.let { square(it) }?.also { toDisk(k, it) }?.let { compact(it) }
         if (bmp == null) missing += k else cache.put(k, bmp)
         return bmp
     }
@@ -146,6 +150,26 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= sizePx && bounds.outHeight / (sample * 2) >= sizePx) sample *= 2
         return ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
+    }
+
+    /** Miniatura da capa guardada pelo Android (MediaStore, Android 10+), sem abrir a música. */
+    private fun mediaThumb(mediaId: Long?): Bitmap? {
+        if (mediaId == null || mediaId < 0 || android.os.Build.VERSION.SDK_INT < 29) return null
+        return try {
+            val uri = android.content.ContentUris.withAppendedId(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId)
+            ctx.contentResolver.loadThumbnail(uri, android.util.Size(sizePx, sizePx), null)
+        } catch (_: Exception) { null }
+    }
+
+    /**
+     * Esquece a capa de [key] (na memória e no disco), para ser lida de novo na próxima vez (o
+     * Android releu a música e a capa embutida pode ter mudado).
+     */
+    fun forget(key: String, coverId: String?) {
+        val k = cacheKey(key, coverId)
+        cache.remove(k)
+        missing.remove(k)
+        try { file(k).delete() } catch (_: Exception) { }
     }
 
     private fun embedded(tree: Uri, trackId: String): Bitmap? {

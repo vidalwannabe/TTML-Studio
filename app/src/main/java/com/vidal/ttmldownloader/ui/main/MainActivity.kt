@@ -122,6 +122,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         CrashLog.install(this)
         ui = Ui(this, Palette(this))
         reloadFolders()
+        // Quem já tinha pastas (versão anterior) não vê a pergunta de agrupamento da instalação nova
+        if (!prefs.contains("groupAsked") && folders.isNotEmpty()) prefs.edit().putBoolean("groupAsked", true).apply()
 
         blackAtCreate = prefs.getBoolean("black", false)
         dynamicAtCreate = prefs.getBoolean("dynamic", false)
@@ -315,7 +317,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             .putExtra("lyrics", lyricsId)
             .putExtra("lyricsName", if (t.ttmlId != null) t.base + ".ttml" else t.base + ".lrc")
             .putExtra("dir", t.dirId)
-            .putExtra("title", t.title)
+            .putExtra("title", t.shownTitle)
+            .putExtra("mediaId", t.media?.id ?: -1L)
             .putExtra("album", t.folder)
             // Capa do álbum, para o topo da tela de letra
             .putExtra("albumKey", t.albumKey)
@@ -406,7 +409,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             Job.needsRescan = false
             reloadFolders()
             renderLayout()
-            rescan()
+            askGroupingThen { rescan() }
         }
     }
 
@@ -448,15 +451,60 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
      */
     internal fun loadTags(refresh: Boolean) {
         if (!adapter.byTags || tracks.isEmpty()) return
-        val all = tracks.toList()
-        val app = applicationContext
-        Thread {
-            val ok = com.vidal.ttmldownloader.scan.TagIndex.load(app, all, refresh)
-            runOnUiThread {
-                if (isDestroyed || !ok) return@runOnUiThread
-                adapter.invalidate(); adapter.refresh(); header.renderLibrary()
+        com.vidal.ttmldownloader.scan.TagIndex.loadAsync(this, tracks.toList(), refresh) { r ->
+            if (isDestroyed || !r.ok) return@loadAsync
+            // Músicas relidas pelo Android: as capas embutidas dos álbuns delas (sem imagem na
+            // pasta) são lidas de novo, com a miniatura nova
+            for (t in r.reread.filter { it.coverId == null }.distinctBy { it.albumKey }) covers.forget(t.albumKey, null)
+            adapter.invalidate(); adapter.refresh(); header.renderLibrary()
+        }
+    }
+
+    // ---------------------------------------------------------------- primeira pasta
+
+    /**
+     * Instalação nova: depois de adicionar a primeira pasta e antes do primeiro scan, pergunta
+     * como agrupar a lista (pelas tags, com o MediaStore, ou pelas pastas). Depois roda [then].
+     * Quem já usava o app (com pastas antes desta versão) não vê a pergunta.
+     */
+    internal fun askGroupingThen(then: () -> Unit) {
+        if (prefs.getBoolean("groupAsked", false) || folders.isEmpty()) { then(); return }
+        prefs.edit().putBoolean("groupAsked", true).apply()
+        ui.dialog()
+            .setTitle("How should songs be grouped?")
+            .setMessage(
+                "By tags: songs are grouped by the artist and album tags of each file. The app reads them from Android's music index (MediaStore) and asks for access to your music.\n\n" +
+                    "By folders: each folder is one group. The app doesn't use MediaStore or ask for more access.\n\n" +
+                    "You can change this anytime in Settings › Music folders.",
+            )
+            .setCancelable(false)
+            .setPositiveButton("By tags") { _, _ ->
+                if (com.vidal.ttmldownloader.scan.TagIndex.granted(this)) setGrouping(true, then)
+                else { afterGroupingPermission = then; requestPermissions(arrayOf(com.vidal.ttmldownloader.scan.TagIndex.permission()), PERMISSION_TAGS) }
             }
-        }.start()
+            .setNegativeButton("By folders") { _, _ -> setGrouping(false, then) }
+            .show()
+    }
+
+    /** O que roda depois da resposta ao pedido de acesso às músicas (o primeiro scan). */
+    private var afterGroupingPermission: (() -> Unit)? = null
+
+    private fun setGrouping(tags: Boolean, then: () -> Unit) {
+        prefs.edit().putBoolean("byTags", tags).apply()
+        adapter.byTags = tags
+        header.updateSortButton()
+        then()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != PERMISSION_TAGS) return
+        val then = afterGroupingPermission ?: {}
+        afterGroupingPermission = null
+        val ok = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        // Negado: fica o agrupamento por pastas
+        if (!ok) toast("Without access to your music, songs are grouped by folders.")
+        setGrouping(ok, then)
     }
 
     /** A leitura da sincronia ([InfoJob]) avançou ou terminou: atualiza os chips e, com um filtro lento escolhido, a lista. */
@@ -590,7 +638,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         renderLayout()
         dockCard.setDownloadButton()
         // Pastas mudaram em Settings ou letras foram apagadas na prévia: relê as pastas
-        if (Job.needsRescan && !running && !scanning) { Job.needsRescan = false; rescan() }
+        if (Job.needsRescan && !running && !scanning) { Job.needsRescan = false; askGroupingThen { rescan() } }
         // Lê o que faltar (se nada estiver lendo, scan e download já pedem a leitura quando terminam)
         else if (!scanning && !running && InfoJob.reader == null) InfoJob.request(this)
         wasRunning = running
@@ -606,4 +654,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     }
 
     internal fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    companion object {
+        private const val PERMISSION_TAGS = 6
+    }
 }

@@ -115,7 +115,7 @@ class DownloadService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val title = if (Job.stop) "Stopping after this song…" else if (Job.paused) "Paused" else if (Job.fixing) "Fixing censored words" else "Downloading lyrics"
-        val text = "${nf.format(Job.done)} of ${nf.format(Job.total)}" + (Job.current?.let { "  ·  ${it.title}" } ?: "")
+        val text = "${nf.format(Job.done)} of ${nf.format(Job.total)}" + (Job.current?.let { "  ·  ${it.shownTitle}" } ?: "")
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_download)
             .setContentTitle(title)

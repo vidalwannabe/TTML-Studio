@@ -6,6 +6,31 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        // Release com as notas de todas as versões sem release desde a 2.53
+        "3.29" to listOf(
+            "New option Group using tags, in the Music folders card: groups songs by the artist and album tags of each file, read from Android's music index, instead of their folders.",
+            "The first time you add a folder, the app asks whether to group songs by tags or by folders.",
+            "With Group using tags on, songs show their track number and title from the tags, in track order.",
+            "With Group using tags on, downloads and album covers use Android's music index instead of opening each file, and Rescan asks Android to reread the tags of changed songs.",
+            "Without Group using tags, songs show their file name as it is.",
+            "Settings are saved as soon as you change them.",
+            "New option Animate lyrics: on the lyrics screen, the line being sung zooms in and word synced lyrics fill smoothly as they are sung.",
+            "The lyrics screen uses the song title from the file's tags; hold the title to see it in full.",
+            "New button to select all the songs shown; tap it again to clear the selection.",
+            "When you scroll, a bar at the top keeps search, Rescan and Settings at hand.",
+            "New Dynamic colors switch in Settings › Tweaks: on, the app follows your wallpaper colors; off, it uses its own colors.",
+            "New installs start with every option off except the lyrics sources.",
+            "Fixed the app closing by itself a few seconds after opening.",
+            "The list shows as soon as the scan ends; lyrics sync and covers load in the background, keeping their progress.",
+            "Rescan keeps the lyrics sync already read, so the tags show right away.",
+            "Faster song list and filters in big libraries.",
+            "Lyrics from LRCLIB that only hold the song details count as instrumental and aren't saved.",
+            "Instrumental songs get their own tag, kept after a rescan.",
+            "Lyrics open from the pencil button on each song.",
+            "Lyrics the app can't read show as Unknown format, with their own filter.",
+            "New option: Backup instead of replacing moves the replaced lyrics to an old_lyrics folder.",
+            "Auto update checks for a new version when you turn it on and every time you come back to the app.",
+        ),
         "3.18" to listOf(
             "New option Group using tags: groups the list by the artist and album tags of your songs instead of their folders.",
             "With Group using tags on, Rescan asks Android to reread the tags of songs changed since they were indexed.",

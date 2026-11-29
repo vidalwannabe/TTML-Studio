@@ -165,14 +165,14 @@ internal class RoundReport(private val a: MainActivity) {
                     clipToOutline = true
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 }
-                covers.load(t.albumKey, t.tree, t.coverId, t.docId, cover, placeholder = {
+                covers.load(t.albumKey, t.tree, t.coverId, t.docId, cover, mediaId = if (Track.useTags) t.media?.id else null, placeholder = {
                     cover.setImageDrawable(getDrawable(R.drawable.ic_music)!!.mutate().apply { setTint(p.onSurfaceVariant) })
                     cover.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
                 }) { bmp -> cover.setPadding(0, 0, 0, 0); cover.setImageBitmap(bmp) }
                 addView(cover, LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)))
                 addView(ui.hgap(10))
                 addView(ui.vertical().apply {
-                    addView(ui.text(t.title, 14f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                    addView(ui.text(t.shownTitle, 14f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
                     addView(ui.text(t.folder, 12f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
                 }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 setOnClickListener { if (t.hasLyrics) openPreview(t) }

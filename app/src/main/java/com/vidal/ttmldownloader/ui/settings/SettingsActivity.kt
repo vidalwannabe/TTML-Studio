@@ -147,13 +147,6 @@ class SettingsActivity : Activity() {
         // Ajustes finos
         content.addView(ui.sectionHeader("Tweaks"))
         content.addView(ui.toggleCard().apply {
-            // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar
-            tagsRow = ui.switchRow("Group using tags", "Group the list by the artist and album tags of your songs instead of their folders.", byTags) { on ->
-                if (on && !com.vidal.ttmldownloader.scan.TagIndex.granted(this@SettingsActivity)) {
-                    requestPermissions(arrayOf(com.vidal.ttmldownloader.scan.TagIndex.permission()), PERMISSION_TAGS)
-                } else { byTags = on; commit() }
-            }
-            ui.addRow(this, tagsRow)
             // Alcance do slider de ajuste de tempo da prévia: −, o número e + em grupo (button
             // group do M3 Expressive), de 5 em 5 segundos; o número em destaque ("emphasized")
             val value = ui.text("", 18f, p.onSurface, ui.numbers).apply {
@@ -375,6 +368,13 @@ class SettingsActivity : Activity() {
         folderCard.addView(ui.horizontal().apply {
             addView(ui.tonalButton("Add folders", R.drawable.ic_add).apply { setOnClickListener { pickFolders() } })
         }, ui.lp().apply { topMargin = ui.dp(10) })
+        // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar
+        tagsRow = ui.switchRow("Group using tags", "Group the list by the artist and album tags of your songs, read from Android's music index (MediaStore). Off: one group per folder.", byTags) { on ->
+            if (on && !com.vidal.ttmldownloader.scan.TagIndex.granted(this)) {
+                requestPermissions(arrayOf(com.vidal.ttmldownloader.scan.TagIndex.permission()), PERMISSION_TAGS)
+            } else { byTags = on; commit() }
+        }.apply { setPadding(0, ui.dp(14), 0, 0) }
+        folderCard.addView(tagsRow, ui.lp().apply { topMargin = ui.dp(6) })
     }
 
     /** Anima a próxima mudança do cartão das pastas (abrir, fechar, tirar ou pôr pastas). */

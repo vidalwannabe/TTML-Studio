@@ -418,8 +418,18 @@ class Downloader(private val ctx: Context) {
 
     private class Meta(val title: String?, val artist: String?, val album: String?, val durationSec: Double?)
 
-    /** Título, artista, álbum e duração, lidos pelo próprio Android. */
+    /**
+     * Título, artista, álbum e duração. Com "Group using tags", vêm do MediaStore (sem abrir o
+     * arquivo; se a leitura dele estiver em andamento, espera ela terminar); sem a opção, ou com a
+     * música fora do índice, são lidos do arquivo pelo próprio Android.
+     */
     private fun meta(t: Track): Meta {
+        if (Track.useTags) {
+            com.vidal.ttmldownloader.scan.TagIndex.awaitIdle()
+            val m = t.media
+            val artist = m?.artist ?: m?.albumArtist
+            if (m?.title != null && artist != null) return Meta(m.title, artist, m.album, m.durationMs?.let { it / 1000.0 })
+        }
         val r = MediaMetadataRetriever()
         try {
             r.setDataSource(ctx, doc(t, t.docId))

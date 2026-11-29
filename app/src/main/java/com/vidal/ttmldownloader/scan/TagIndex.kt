@@ -11,7 +11,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Tags de artista e álbum das músicas, lidas do MediaStore (o índice de músicas do Android) para
+ * Dados das músicas lidos do MediaStore (tags, duração e id no índice) (o índice de músicas do Android) para
  * o "Group using tags". Uma consulta só traz as tags da biblioteca inteira, sem abrir os arquivos.
  *
  * Cada música do app (achada pelas pastas escolhidas) é ligada à linha do MediaStore pelo caminho
@@ -37,7 +37,7 @@ object TagIndex {
         return if (volume.equals("primary", ignoreCase = true)) "/storage/emulated/0/$rest" else "/storage/$volume/$rest"
     }
 
-    private class Row(val artist: String?, val albumArtist: String?, val album: String?, val modifiedSec: Long)
+    private class Row(val media: Track.Media, val modifiedSec: Long)
 
     /** Tag de verdade (o MediaStore põe "<unknown>" quando falta). */
     private fun tag(s: String?) = s?.trim()?.takeIf { it.isNotEmpty() && it != MediaStore.UNKNOWN_STRING }
@@ -46,7 +46,10 @@ object TagIndex {
     @Suppress("DEPRECATION")
     private fun query(ctx: Context): Map<String, Row> {
         val out = HashMap<String, Row>()
-        val base = arrayOf(MediaStore.Audio.Media.DATA, MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DATE_MODIFIED)
+        val base = arrayOf(
+            MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DATA, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.TRACK, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.DATE_MODIFIED,
+        )
         // A coluna do artista do álbum nem sempre existe nos Androids antigos: sem ela, consulta sem
         val cursor = try {
             ctx.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, base + "album_artist", null, null, null)
@@ -54,17 +57,29 @@ object TagIndex {
             ctx.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, base, null, null, null)
         } ?: return out
         cursor.use { c ->
+            val id = c.getColumnIndex(MediaStore.Audio.Media._ID)
             val data = c.getColumnIndex(MediaStore.Audio.Media.DATA)
+            val title = c.getColumnIndex(MediaStore.Audio.Media.TITLE)
             val artist = c.getColumnIndex(MediaStore.Audio.Media.ARTIST)
             val album = c.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+            val track = c.getColumnIndex(MediaStore.Audio.Media.TRACK)
+            val duration = c.getColumnIndex(MediaStore.Audio.Media.DURATION)
             val modified = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
             val albumArtist = c.getColumnIndex("album_artist")
             while (c.moveToNext()) {
                 val path = c.getString(data) ?: continue
+                // Sem a tag de título, o MediaStore usa o nome do arquivo: isso não conta como tag
+                val fileBase = path.substringAfterLast('/').substringBeforeLast('.')
                 out[path.lowercase()] = Row(
-                    c.getString(artist),
-                    if (albumArtist >= 0) c.getString(albumArtist) else null,
-                    c.getString(album),
+                    Track.Media(
+                        c.getLong(id),
+                        tag(c.getString(title))?.takeIf { it != fileBase },
+                        tag(c.getString(artist)),
+                        if (albumArtist >= 0) tag(c.getString(albumArtist)) else null,
+                        tag(c.getString(album)),
+                        if (c.isNull(track)) null else c.getInt(track).takeIf { it > 0 },
+                        if (c.isNull(duration)) null else c.getLong(duration).takeIf { it > 0 },
+                    ),
                     c.getLong(modified),
                 )
             }
@@ -83,30 +98,65 @@ object TagIndex {
         left.await(2, TimeUnit.MINUTES)
     }
 
+    /** Uma leitura em andamento: o download espera ela terminar ([awaitIdle]). */
+    private val lock = Object()
+    @Volatile private var running = 0
+
+    /** Espera a leitura em andamento terminar (até [timeoutMs]). Fora da thread principal. */
+    fun awaitIdle(timeoutMs: Long = 30_000) {
+        val until = System.currentTimeMillis() + timeoutMs
+        synchronized(lock) {
+            while (running > 0) {
+                val left = until - System.currentTimeMillis()
+                if (left <= 0) return
+                lock.wait(left)
+            }
+        }
+    }
+
+    /** Resultado de [load]: se leu, e as músicas que o Android releu (as capas delas são lidas de novo). */
+    class Result(val ok: Boolean, val reread: List<Track>)
+
     /**
-     * Põe em cada música de [tracks] o artista (do álbum; sem ele, o da faixa) e o álbum das tags.
-     * Com [refresh] (botão Rescan), antes pede ao Android que releia as músicas modificadas depois
-     * de indexadas e as que ainda não estão no índice. Fora da thread principal. Devolve false sem
-     * a permissão.
+     * Põe em cada música de [tracks] os dados do MediaStore (id, título, artista, artista do álbum,
+     * álbum, faixa e duração). Com [refresh] (botão Rescan), antes pede ao Android que releia as
+     * músicas modificadas depois de indexadas e as que ainda não estão no índice. Fora da thread
+     * principal. Sem a permissão, não lê nada.
      */
-    fun load(ctx: Context, tracks: List<Track>, refresh: Boolean): Boolean {
-        if (!granted(ctx)) return false
-        var rows = try { query(ctx) } catch (_: Exception) { return false }
-        if (refresh) {
-            val stale = tracks.mapNotNull { t ->
-                val p = path(t) ?: return@mapNotNull null
-                val r = rows[p.lowercase()]
-                // Datas do MediaStore em segundos; 2 s de folga para arredondamentos
-                if (r == null || t.mtime / 1000 > r.modifiedSec + 2) p else null
+    private fun load(ctx: Context, tracks: List<Track>, refresh: Boolean): Result {
+        try {
+            if (!granted(ctx)) return Result(false, emptyList())
+            var rows = try { query(ctx) } catch (_: Exception) { return Result(false, emptyList()) }
+            val reread = ArrayList<Track>()
+            if (refresh) {
+                val stale = tracks.mapNotNull { t ->
+                    val p = path(t) ?: return@mapNotNull null
+                    val r = rows[p.lowercase()]
+                    // Datas do MediaStore em segundos; 2 s de folga para arredondamentos
+                    if (r == null || t.mtime / 1000 > r.modifiedSec + 2) t to p else null
+                }
+                if (stale.isNotEmpty()) {
+                    try { rescanFiles(ctx, stale.map { it.second }); rows = query(ctx); stale.mapTo(reread) { it.first } } catch (_: Exception) { }
+                }
             }
-            if (stale.isNotEmpty()) {
-                try { rescanFiles(ctx, stale); rows = query(ctx) } catch (_: Exception) { }
-            }
+            for (t in tracks) t.setMedia(path(t)?.let { rows[it.lowercase()] }?.media)
+            return Result(true, reread)
+        } finally {
+            synchronized(lock) { running--; lock.notifyAll() }
         }
-        for (t in tracks) {
-            val r = path(t)?.let { rows[it.lowercase()] }
-            t.setTags(tag(r?.albumArtist) ?: tag(r?.artist), tag(r?.album))
-        }
-        return true
+    }
+
+    /**
+     * Lê em segundo plano ([load]) e chama [done] na thread principal. A leitura conta como "em
+     * andamento" desde já: um download que comece logo depois espera por ela.
+     */
+    fun loadAsync(ctx: Context, tracks: List<Track>, refresh: Boolean, done: (Result) -> Unit) {
+        synchronized(lock) { running++ }
+        val app = ctx.applicationContext
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        Thread {
+            val r = try { load(app, tracks, refresh) } catch (_: Exception) { Result(false, emptyList()) } // load() já descontou a leitura
+            main.post { done(r) }
+        }.start()
     }
 }

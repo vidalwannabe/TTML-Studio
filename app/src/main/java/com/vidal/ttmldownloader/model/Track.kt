@@ -74,15 +74,39 @@ class Track(
 
     // ---------------------------------------------------------------- artista e álbum
 
-    /** Artista (do álbum) e álbum das tags, do MediaStore ([com.vidal.ttmldownloader.scan.TagIndex]). */
-    @Volatile var tagArtist: String? = null
-        private set
-    @Volatile var tagAlbum: String? = null
+    /**
+     * Dados da música no MediaStore, o índice de músicas do Android ([com.vidal.ttmldownloader.scan.TagIndex]):
+     * id no índice, tags e duração. [track] vem como o MediaStore guarda: disco × 1000 + faixa.
+     */
+    data class Media(
+        val id: Long, val title: String?, val artist: String?, val albumArtist: String?,
+        val album: String?, val track: Int?, val durationMs: Long?,
+    ) {
+        val disc get() = track?.let { it / 1000 }
+        val number get() = track?.let { it % 1000 }?.takeIf { it > 0 }
+    }
+
+    @Volatile var media: Media? = null
         private set
 
-    fun setTags(artist: String?, album: String?) {
-        if (artist == tagArtist && album == tagAlbum) return
-        tagArtist = artist; tagAlbum = album; group = null
+    fun setMedia(m: Media?) {
+        if (m == media) return
+        media = m; group = null
+    }
+
+    /** Artista (do álbum; sem ele, o da faixa) e álbum das tags. */
+    val tagArtist get() = media?.let { it.albumArtist ?: it.artist }
+    val tagAlbum get() = media?.album
+
+    /**
+     * Nome mostrado na lista: com "Group using tags", o número da faixa e o título da tag
+     * ("1 • Título"); sem a opção, ou sem número ou título na tag, o nome cru do arquivo (sem a
+     * extensão). [title] continua sendo o nome usado nas buscas e decisões do download.
+     */
+    val shownTitle: String get() {
+        val m = media
+        val n = m?.number
+        return if (useTags && m?.title != null && n != null) "$n • ${m.title}" else base
     }
 
     /** A música é agrupada pelas tags agora ("Group using tags" ligado e tags lidas). */
