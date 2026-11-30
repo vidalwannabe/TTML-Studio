@@ -437,22 +437,9 @@ internal class LibraryHeader(private val a: MainActivity) {
         ui.iconButton(R.drawable.ic_settings, p.onTertiaryContainer, "Settings", p.tertiaryContainer, size).apply {
             setTag(R.id.tone_now, Tone(p.tertiaryContainer, p.onTertiaryContainer))
             layoutParams = LinearLayout.LayoutParams(ui.dp(size + 4), ui.dp(size))
-            val gear = android.graphics.drawable.RotateDrawable().apply {
-                drawable = getDrawable(R.drawable.ic_settings)!!.mutate()
-                fromDegrees = 0f; toDegrees = 360f
-                isPivotXRelative = true; pivotX = 0.5f; isPivotYRelative = true; pivotY = 0.5f
-                setTint(p.onTertiaryContainer)
-            }
-            setImageDrawable(gear)
-            // A engrenagem gira 90° no toque (250 ms, mola) enquanto a tela de Settings abre
-            setOnClickListener {
-                android.animation.ValueAnimator.ofInt(0, 2500).apply {
-                    duration = 250; interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(250)
-                    addUpdateListener { gear.level = it.animatedValue as Int }
-                    start()
-                }
-                openSettings()
-            }
+            // Engrenagem parada: sem giro no toque (o giro deixava a de cima a 90° e a da linha do
+            // "Songs" a 0°, e a troca entre as duas ao rolar parecia outro giro)
+            setOnClickListener { openSettings() }
         }
     }
 
