@@ -25,6 +25,7 @@ object LyricsMerge {
     private val ROLE = Regex("""\bttm:role="([^"]+)"""")
     private val AGENT = Regex("""\bttm:agent="([^"]+)"""")
     private val AGENT_DECL_ANY = Regex("""<ttm:agent\b[^>]*/>|<ttm:agent\b[^>]*>.*?</ttm:agent>""", RegexOption.DOT_MATCHES_ALL)
+    private val XML_ID = Regex("""\bxml:id="([^"]+)"""")
     private val GROUP_DECL = Regex("""<ttm:agent\b[^>]*\btype="group"[^>]*>""")
     private val TT_OPEN = Regex("""<tt\b[^>]*>""")
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
@@ -36,8 +37,8 @@ object LyricsMerge {
     private val LRC_BG = Regex("""^\[bg:""", RegexOption.IGNORE_CASE)
     private val NOT_WORD = Regex("[^\\p{L}\\p{N}*]")
 
-    /** Linha da letra nova: o texto principal e onde ela está no arquivo. */
-    private class NewLine(val text: String, val index: Int)
+    /** Linha da letra nova: o texto principal, onde ela está no arquivo e, no LRC, se já tem uma segunda linha no mesmo tempo. */
+    private class NewLine(val text: String, val index: Int, var paired: Boolean = false)
 
     /** Uma letra atual ([oldName], [old]); veja [mergeAll]. */
     fun merge(new: String, newTtml: Boolean, oldName: String, old: String, voices: Boolean): Result =
@@ -85,6 +86,10 @@ object LyricsMerge {
         val addRoman = !ttml.contains("ttm:role=\"x-roman\"") && !ttml.contains("<transliteration") && matched.any { !it.roman.isNullOrBlank() }
         if (!addSides && !addBg && !addTrans && !addRoman) return ttml
         val oldOf = pairs.associate { (ni, oi) -> lines[ni].index to old[oi] }
+        // O primeiro cantor fica com o id que a letra nova já usava (e o nome dele, se tiver)
+        val leftId = agents.firstOrNull() ?: "v1"
+        val rightId = listOf("v2", "v3", "v4").first { it != leftId }
+        val groupId = "v1000"
         val edits = mutableListOf<Pair<IntRange, String>>()
         for ((pi, m) in ps.withIndex()) {
             val o = oldOf[pi]
@@ -92,7 +97,7 @@ object LyricsMerge {
             if (addSides) {
                 // Todas as linhas ganham o cantor: as que bateram, o da letra atual; as outras, o
                 // primeiro (a letra nova tinha um cantor só, ou nenhum)
-                val id = when (o?.side) { LyricsTimeline.Side.RIGHT -> "v2"; LyricsTimeline.Side.CENTER -> "v1000"; else -> "v1" }
+                val id = when (o?.side) { LyricsTimeline.Side.RIGHT -> rightId; LyricsTimeline.Side.CENTER -> groupId; else -> leftId }
                 open = if (AGENT.containsMatchIn(open)) AGENT.replace(open, "ttm:agent=\"$id\"") else open.dropLast(1) + " ttm:agent=\"$id\">"
             }
             if (open != m.groupValues[1]) edits += m.groups[1]!!.range to open
@@ -108,7 +113,7 @@ object LyricsMerge {
         // Do fim para o começo: as posições de antes continuam valendo (inserção = faixa vazia)
         for ((r, s) in edits.sortedByDescending { it.first.first }) sb.replace(r.first, r.last + 1, s)
         var out = withTtmNamespace(sb.toString())
-        if (addSides) { out = declareAgents(out); added += "singers" }
+        if (addSides) { out = declareAgents(out, leftId, rightId, groupId); added += "singers" }
         if (addBg) added += "background vocals"
         if (addTrans) added += "translations"
         if (addRoman) added += "romanizations"
@@ -161,16 +166,22 @@ object LyricsMerge {
     }
 
     /**
-     * Troca os cantores declarados no <head> por v1 e v2 (pessoas, nesta ordem: a ordem decide o
-     * lado esquerdo e o direito) e v1000 (o grupo), quando usados. v1 sempre vem primeiro.
+     * Declara os cantores no <head>, nesta ordem: o primeiro ([left]), o segundo ([right]) e o grupo
+     * ([group]), quando usados; a ordem das pessoas decide o lado esquerdo e o direito. As
+     * declarações que já existiam ficam (com o nome do cantor, se tiverem), depois dessas.
      */
-    private fun declareAgents(ttml: String): String {
+    private fun declareAgents(ttml: String, left: String, right: String, group: String): String {
+        val existing = AGENT_DECL_ANY.scan(ttml).map { it.value }.toList()
+        fun idOf(decl: String) = XML_ID.find(decl)?.groupValues?.get(1)
+        fun declOf(id: String, type: String) = existing.firstOrNull { idOf(it) == id } ?: "<ttm:agent type=\"$type\" xml:id=\"$id\"/>"
         var out = AGENT_DECL_ANY.replace(ttml, "")
-        val decl = buildString {
-            append("<ttm:agent type=\"person\" xml:id=\"v1\"/>")
-            if (out.contains("ttm:agent=\"v2\"")) append("<ttm:agent type=\"person\" xml:id=\"v2\"/>")
-            if (out.contains("ttm:agent=\"v1000\"")) append("<ttm:agent type=\"group\" xml:id=\"v1000\"/>")
+        val first = buildList {
+            add(declOf(left, "person"))
+            if (out.contains("ttm:agent=\"$right\"")) add(declOf(right, "person"))
+            if (out.contains("ttm:agent=\"$group\"")) add(declOf(group, "group"))
         }
+        val ids = first.mapNotNull { idOf(it) }.toSet()
+        val decl = (first + existing.filter { idOf(it) !in ids }).joinToString("")
         out = when {
             out.contains("<metadata>") -> out.replaceFirst("<metadata>", "<metadata>$decl")
             out.contains("<metadata/>") -> out.replaceFirst("<metadata/>", "<metadata>$decl</metadata>")
@@ -193,14 +204,14 @@ object LyricsMerge {
         var prevTimes: String? = null
         var transLines = 0; var hasVoices = false; var hasBg = false
         for ((i, row) in rows.withIndex()) {
-            val r = row.trim().removePrefix("﻿")
+            val r = row.trim().removePrefix("\uFEFF")
             if (LRC_BG.containsMatchIn(r)) { hasBg = true; continue }
             val m = LRC_LINE.find(r) ?: continue
             val body = m.groupValues[2]
             if (LRC_VOICE.containsMatchIn(body)) hasVoices = true
             val text = body.replaceFirst(LRC_VOICE, "").replace(LRC_MARKS, " ").replace(SPACES, " ").trim()
             if (text.isEmpty()) { prevTimes = null; continue }
-            if (m.groupValues[1] == prevTimes) { transLines++; continue }
+            if (m.groupValues[1] == prevTimes) { transLines++; lines.lastOrNull()?.paired = true; continue }
             prevTimes = m.groupValues[1]
             lines += NewLine(text, i)
         }
@@ -218,12 +229,14 @@ object LyricsMerge {
         for ((ni, oi) in pairs.sortedByDescending { it.first }) {
             val i = lines[ni].index
             val o = old[oi]
-            val m = LRC_LINE.find(rows[i].trim().removePrefix("﻿")) ?: continue
+            val paired = lines[ni].paired
+            val m = LRC_LINE.find(rows[i].trim().removePrefix("\uFEFF")) ?: continue
             val times = m.groupValues[1]
             val after = mutableListOf<String>()
             // Fundo logo abaixo da linha e, depois dele, a tradução (no mesmo tempo da linha)
             if (addBg && o.bgText.isNotBlank()) after += "[bg: ${o.bgText}]"
-            if (addTrans && !o.translation.isNullOrBlank()) after += times + o.translation
+            // Linha que já tem uma segunda linha no mesmo tempo: uma terceira não seria lida como tradução
+            if (addTrans && !paired && !o.translation.isNullOrBlank()) after += times + o.translation
             if (addSides) {
                 val v = when (o.side) { LyricsTimeline.Side.LEFT -> "v1"; LyricsTimeline.Side.RIGHT -> "v2"; LyricsTimeline.Side.CENTER -> "D" }
                 rows[i] = times + v + ": " + m.groupValues[2].replaceFirst(LRC_VOICE, "").trimStart()
@@ -243,12 +256,14 @@ object LyricsMerge {
 
     private fun words(s: String) = s.lowercase().split(SPACES).map { it.replace(NOT_WORD, "") }.filter { it.isNotEmpty() }
 
-    /** Palavra da letra nova que bate com a da atual; "f***" bate com qualquer palavra que começa com "f". */
+    /** Palavras que batem; "f***" (de qualquer lado) bate com uma palavra sem censura que começa com "f". */
     private fun sameWord(a: String, b: String): Boolean {
         if (a == b) return true
-        if ('*' !in a) return false
-        val pre = a.substringBefore('*')
-        return b.length > pre.length && b.startsWith(pre) && '*' !in b
+        fun fits(censored: String, word: String): Boolean {
+            val pre = censored.substringBefore('*')
+            return word.length > pre.length && word.startsWith(pre) && '*' !in word
+        }
+        return ('*' in a && fits(a, b)) || ('*' in b && fits(b, a))
     }
 
     /**
