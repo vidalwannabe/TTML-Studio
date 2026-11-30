@@ -97,7 +97,17 @@ internal class LibraryHeader(private val a: MainActivity) {
                 addView(songsGroup, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = -ui.dp(2); bottomMargin = -ui.dp(2) })
             })
             // Resumo à esquerda e, durante o scan, a contagem de músicas subindo à direita
-            librarySummary = ui.text("", 13.5f, p.onSurfaceVariant)
+            // Altura fixa: a de uma linha com os números grandes do resumo ("4,410 songs…"). Durante o
+            // scan a linha só tinha texto menor, e no fim ela crescia e empurrava o cabeçalho
+            librarySummary = ui.text("", 13.5f, p.onSurfaceVariant).apply {
+                // Medida antes de entrar na linha: o TextView precisa de layoutParams para trocar o texto
+                layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                text = ui.emphNumbers("0", 1.25f)
+                measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+                minHeight = measuredHeight
+                text = ""
+                gravity = Gravity.CENTER_VERTICAL
+            }
             scanCount = ui.text("", 13.5f, p.primary, ui.bold).apply {
                 fontFeatureSettings = "tnum"   // números de largura fixa, para o texto não tremer ao subir
                 visibility = View.GONE
@@ -312,9 +322,11 @@ internal class LibraryHeader(private val a: MainActivity) {
     /** Contagem à direita do resumo: aparece só durante o scan, depois da primeira leitura. */
     fun showScanCount(): Unit = with(a) {
         val found = ScanJob.found
-        val show = ScanJob.running && found >= 0
+        // Fica até a lista aparecer (fim do scan esperando tags e capas)
+        val show = (ScanJob.running || settling) && found >= 0
         ui.fade(scanCount, show)
-        if (show) scanCount.text = plural(found, "song", "songs")
+        // Números grandes, como os do resumo
+        if (show) scanCount.text = ui.emphNumbers(plural(found, "song", "songs"), 1.25f)
     }
 
     /** Resumo da biblioteca, filtros e mensagem de lista vazia. */
@@ -322,10 +334,8 @@ internal class LibraryHeader(private val a: MainActivity) {
         npCard.render()
         val n = tracks.size
         val kind = if (scanning) 0 else if (n == 0) 1 else 2
-        // Saindo da procura: o contador some na hora (com o fade, ele ainda ocupava a linha e o
-        // resumo novo quebrava em duas linhas por um instante)
-        if (kind != 0 && summaryKind == 0) { scanCount.animate().cancel(); scanCount.setTag(R.id.fade_target, false); scanCount.visibility = View.GONE; scanCount.alpha = 1f }
-        showScanCount()
+        val leavingScan = summaryKind == 0 && kind != 0 && scanCount.visibility == View.VISIBLE && librarySummary.isShown
+        if (!leavingScan) showScanCount()
         val summary = when {
             scanning -> "Looking for songs in your folders…"
             n == 0 -> "No songs yet."
@@ -336,7 +346,32 @@ internal class LibraryHeader(private val a: MainActivity) {
         }
         // De "procurando" para os números (ou para "nenhuma música"): o texto troca com fade; os
         // números mudando durante o download trocam direto (piscaria a cada música)
-        if (kind != summaryKind) { summaryKind = kind; ui.setTextFade(librarySummary, summary) } else librarySummary.text = summary
+        latestSummary = summary
+        when {
+            // Fim da procura: o contador e o "Looking for songs…" somem juntos com fade e só depois o
+            // resumo novo entra com fade (trocando ao mesmo tempo, o resumo novo quebrava em duas
+            // linhas enquanto o contador ainda ocupava a linha)
+            leavingScan -> {
+                summaryKind = kind; summarySwapping = true
+                scanCount.setTag(R.id.fade_target, false)
+                scanCount.animate().cancel(); librarySummary.animate().cancel()
+                scanCount.animate().alpha(0f).setDuration(120).withEndAction {
+                    if (scanCount.getTag(R.id.fade_target) == false) { scanCount.visibility = View.GONE; scanCount.alpha = 1f }
+                }.start()
+                librarySummary.animate().alpha(0f).setDuration(120).withEndAction(null).start()
+                // Pelo post (e não pelo fim da animação, que pode não vir com a tela parada), para a troca sempre terminar
+                librarySummary.postDelayed({
+                    summarySwapping = false
+                    librarySummary.text = latestSummary
+                    librarySummary.animate().cancel()
+                    librarySummary.animate().alpha(1f).setDuration(200).withEndAction(null).start()
+                }, 120)
+            }
+            // Troca em andamento: ela põe o texto mais novo no fim
+            summarySwapping -> summaryKind = kind
+            kind != summaryKind -> { summaryKind = kind; ui.setTextFade(librarySummary, summary) }
+            else -> librarySummary.text = summary
+        }
         chipBar.renderChips()
         val noFolders = folders.isEmpty()
         val showEmpty = adapter.count == 0
@@ -373,6 +408,8 @@ internal class LibraryHeader(private val a: MainActivity) {
 
     private var spinAnim: android.animation.ValueAnimator? = null
     private var summaryKind = -1
+    private var summarySwapping = false
+    private var latestSummary: CharSequence = ""
     private var spinLevel = 0f
 
     /**

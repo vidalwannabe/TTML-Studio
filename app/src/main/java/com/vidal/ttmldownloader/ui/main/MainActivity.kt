@@ -483,6 +483,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         adapter.invalidate()
         adapter.refreshAnimated()
         adapter.prewarm()
+        chipBar.fadeCounts = true
         renderLayout()
         header.updateRescanButton()
         if (ScanJob.running) return // outra procura agendada já começou

@@ -116,6 +116,7 @@ internal class FilterChips(private val a: MainActivity) {
     fun renderChips(): Unit = with(a) {
         // Fim do scan esperando tags e capas: os chips também esperam (mudam junto com a lista)
         if (settling) return
+        val fadeText = fadeCounts; fadeCounts = false
         val all = filters()
         // O filtro escolhido sumiu (pasta removida): volta para All
         val keys = all.map { it.key }.toSet()
@@ -153,7 +154,8 @@ internal class FilterChips(private val a: MainActivity) {
             val load = loading(f)
             c.setSelected(sel, animate)
             c.setLoading(load)
-            c.label.text = "${f.label}  ${nf.format(counts[i])}"
+            val label = "${f.label}  ${nf.format(counts[i])}"
+            if (fadeText) ui.setTextFade(c.label, label) else c.label.text = label
             chipCount += i to c.label
             c.pct?.let { it.text = pct?.let { p -> "$p%" } ?: ""; chipPct += it }
             c.view.contentDescription = (if (load) "${f.label}, ${nf.format(counts[i])} so far, checking files" + (pct?.let { ", $it percent" } ?: "") else f.label) +
@@ -186,6 +188,9 @@ internal class FilterChips(private val a: MainActivity) {
         place(chips2, bottom)
         ui.expand(chips2Row, bottom.isNotEmpty())
     }
+
+    /** Próxima atualização (a do fim do scan): os números dos chips trocam com fade. */
+    var fadeCounts = false
 
     /** O que os chips mostram agora (quais chips em cada fileira); muda = os chips mudam de lugar. */
     var chipsSig = ""
