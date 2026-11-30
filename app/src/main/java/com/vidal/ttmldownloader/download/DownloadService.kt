@@ -92,7 +92,9 @@ class DownloadService : Service() {
         Job.paused = false
         Net.blocked = false
         Job.worker = null
-        Job.finished = true
+        // Rodada da tela de letra: ela mesma mostra o resultado (sem relatório nem aviso)
+        val quiet = Job.quiet
+        Job.finished = !quiet
         Job.onNotify = null
         Job.listener?.onProgress()
         Job.listener?.onTrackChanged()
@@ -100,7 +102,7 @@ class DownloadService : Service() {
         InfoJob.request(this)
         try { wake?.release() } catch (_: Exception) { }
         stopForeground(STOP_FOREGROUND_REMOVE)
-        nm.notify(ID_DONE, doneNotification())
+        if (!quiet) nm.notify(ID_DONE, doneNotification())
         stopSelf()
     }
 

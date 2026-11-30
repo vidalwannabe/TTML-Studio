@@ -26,6 +26,7 @@ internal class DownloadDock(private val a: MainActivity) {
      * brigava com a da fileira e deixava botões cortados e conteúdo flutuando.
      */
     fun updateDockButtons(): Unit = with(a) {
+        if (hold || deferWhileCollapsing()) return
         // Fora do download: Download, seleção e lixeira. Durante ele: Stop e
         // Pause/Resume, com texto. As trocas entram na animação do cartão quando ele anima
         val swap = (deleteButton.visibility == View.VISIBLE) == running
@@ -63,7 +64,31 @@ internal class DownloadDock(private val a: MainActivity) {
         progressBar.waving = !paused
     }
 
+    /**
+     * Começo do download: o toque faz trabalho pesado (limpa a seleção e redesenha a lista, inicia o
+     * serviço). Enquanto [hold], o cartão não muda; ele anima todo junto no quadro seguinte. Antes,
+     * as animações começavam durante a trava e apareciam quase no fim (botão já vermelho, Pause
+     * entrando de uma vez).
+     */
+    var hold = false
+
+    private val deferred = Runnable { setDownloadButton(); updateDockButtons() }
+
+    /**
+     * Fim do download: a fileira dos botões recolhe para o relatório. Enquanto ela recolhe, continua
+     * com Stop e Pause; a troca para Download e lixeira fica para quando ela sumir (antes, os botões
+     * novos apareciam de uma vez dentro do cartão que sumia).
+     */
+    private fun deferWhileCollapsing(): Boolean = with(a) {
+        // Recolhendo, ou o relatório chegando (antes de [renderDock] recolher a fileira)
+        val collapsing = (buttonsRow.getTag(R.id.fade_target) == false || (panelReady && dockMode() == Panel.REPORT)) && buttonsRow.visibility == View.VISIBLE
+        buttonsRow.removeCallbacks(deferred)
+        if (collapsing) buttonsRow.postDelayed(deferred, 360)
+        return collapsing
+    }
+
     fun setDownloadButton(): Unit = with(a) {
+        if (hold || deferWhileCollapsing()) return
         when {
             running && stop -> ui.setTone(download, Tone(p.surfaceVariant, p.onSurfaceVariant), "Stopping after this song…", R.drawable.ic_hourglass)
             running -> ui.setTone(download, Tone(p.errorContainer, p.error), "Stop", R.drawable.ic_stop)
@@ -154,7 +179,7 @@ internal class DownloadDock(private val a: MainActivity) {
 
     /** Atualiza o cartão flutuante: progresso, relatório da rodada ou o botão "Fix censored words". */
     fun renderDock(force: Boolean = false): Unit = with(a) {
-        if (!panelReady) return
+        if (!panelReady || hold) return
         val mode = dockMode()
         if (mode != Panel.REPORT) report.reportCat = null
         // Com o relatório na tela, os botões (Download e lixeira) recolhem até ele ser fechado: a

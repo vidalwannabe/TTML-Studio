@@ -6,6 +6,13 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.73" to listOf(
+            "The lyrics screen has a download button next to delete: it downloads the lyrics for that song again and replaces the current ones, even with Download and replace off. The button shows the download progress, and the new lyrics appear right away on the same screen. If nothing is found, the current lyrics stay.",
+            "The lyrics screen shows \"by app\" next to the lyrics format when the app downloaded those lyrics.",
+            "New option Sync preference, in Settings › Downloads: word synced (as before), line synced or plain lyrics. Lyrics with more sync are converted down; line synced falls back to plain lyrics.",
+            "New option Lyrics type, in Settings › Downloads: both (as before, TTML first), TTML or LRC. Lyrics in the other format are converted; converting to LRC leaves out background vocals and singers, and the song's status says so.",
+            "Converted lyrics say \"Converted to TTML\" or \"Converted to LRC\" in their lyrics pill.",
+        ),
         "3.66" to listOf(
             "The Now playing card shows up as soon as a song starts playing, without waiting for something to change in the app.",
             "The Now playing card shows the format of each lyrics file (TTML, LRC or another) with its sync, like the list does.",

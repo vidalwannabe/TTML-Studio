@@ -8,6 +8,9 @@ package com.vidal.ttmldownloader.lyrics
  * - .ttml: o comentário XML `<!-- TTML Downloader -->` logo depois da declaração `<?xml …?>` (ou no
  *   começo, sem declaração). Comentários não são elementos: os players, o [TtmlStandard], o
  *   [TtmlInfo], o [LyricsTimeline], o [Uncensor] e o [LyricsShift] passam por cima deles.
+ * - Letra convertida de outro formato (Settings › Lyrics type): no .lrc, a linha `[#:Converted from
+ *   TTML]` (comentário do LRC); no .ttml, o comentário `<!-- Converted from LRC -->`. A etiqueta da
+ *   letra mostra "Converted to …".
  */
 object AppMark {
     const val NAME = "TTML Downloader"
@@ -15,7 +18,29 @@ object AppMark {
     const val LRC_TAG = "[re:$NAME]"
     private val LRC_LINE = Regex("""(?m)^[ \t]*\[re:TTML Downloader]""")
 
+    const val TTML_CONVERTED = "<!-- Converted from LRC -->"
+    const val LRC_CONVERTED = "[#:Converted from TTML]"
+    private val LRC_CONVERTED_LINE = Regex("""(?m)^[ \t]*\[#:Converted from TTML]""")
+
     fun inTtml(text: String) = text.contains(TTML_COMMENT)
+
+    fun convertedTtml(text: String) = text.contains(TTML_CONVERTED)
+
+    fun convertedLrc(text: String) = LRC_CONVERTED_LINE.containsMatchIn(text)
+
+    /** Marca do app e, se a letra veio de um .lrc convertido, a marca da conversão. */
+    fun markTtml(text: String, converted: Boolean): String {
+        val marked = markTtml(text)
+        if (!converted || convertedTtml(marked)) return marked
+        return marked.replaceFirst(TTML_COMMENT, TTML_COMMENT + "\n" + TTML_CONVERTED)
+    }
+
+    /** Marca do app e, se a letra veio de um .ttml convertido, a marca da conversão. */
+    fun markLrc(text: String, converted: Boolean): String {
+        val marked = markLrc(text)
+        if (!converted || convertedLrc(marked)) return marked
+        return marked.replaceFirst(LRC_TAG, LRC_TAG + "\n" + LRC_CONVERTED)
+    }
 
     fun inLrc(text: String) = LRC_LINE.containsMatchIn(text)
 

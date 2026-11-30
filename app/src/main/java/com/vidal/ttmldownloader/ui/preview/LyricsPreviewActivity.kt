@@ -242,6 +242,26 @@ class LyricsPreviewActivity : Activity() {
                 ui.squish(this)
             })
             addView(View(context), ui.lp(0, 1, 1f))
+            // Baixar de novo e substituir a letra atual (à esquerda do apagar). Baixando, o botão vira
+            // uma barra de progresso ([downloadHere])
+            dlButton = ui.iconButton(R.drawable.ic_download, p.onPrimaryContainer, if (hasFile) "Download and replace lyrics" else "Download lyrics", p.primaryContainer).apply {
+                setOnClickListener { confirmReplace(hasFile) }
+                ui.squish(this)
+            }
+            dlBar = com.vidal.ttmldownloader.ui.WavyProgress(context).apply { setColors(p.primary, ui.alpha(p.onPrimaryContainer, 0.2f)) }
+            dlProgress = android.widget.FrameLayout(context).apply {
+                background = ui.rounded(p.primaryContainer, 50)
+                setPadding(ui.dp(16), 0, ui.dp(16), 0)
+                contentDescription = "Downloading lyrics"
+                alpha = 0f; visibility = View.GONE
+                addView(dlBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))
+            }
+            dlBox = android.widget.FrameLayout(context).apply {
+                addView(dlProgress, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                addView(dlButton, android.widget.FrameLayout.LayoutParams(ui.dp(48), ui.dp(48), Gravity.END))
+            }
+            addView(dlBox, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)))
+            if (hasFile) addView(ui.hgap(8))
             if (hasFile) addView(ui.iconButton(R.drawable.ic_delete, p.error, "Delete lyrics", p.errorContainer).apply {
                 setOnClickListener { confirmDelete() }
                 ui.squish(this)
@@ -268,14 +288,24 @@ class LyricsPreviewActivity : Activity() {
         val texts = ui.vertical().apply {
             addView(titleView)
             val album = intent.getStringExtra("album") ?: ""
-            // Textos proporcionais à capa (até 120 dp)
+            // Textos proporcionais à capa (até 160 dp)
             if (album.isNotEmpty()) addView(ui.text(album, 11.5f, p.onSurfaceVariant).apply {
                 maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
             }, ui.lp().apply { topMargin = ui.dp(3) })
             if (follow) addView(ui.text("Playing on " + (followed?.appLabel ?: "another app"), 11.5f, p.primary, ui.medium).apply {
                 maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
             }, ui.lp().apply { topMargin = ui.dp(2) })
-            if (text != null) addView(ui.pill("$format  ·  $kind", syncTone), ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
+            // Formato e sincronia e, ao lado, "by app" quando a letra foi baixada por este app
+            if (text != null) addView(ui.horizontal().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
+                val converted = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.convertedTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.convertedLrc(text)
+                addView(ui.pill("$format  ·  $kind" + if (converted) "  ·  Converted to $format" else "", syncTone))
+                val byApp = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.inTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.inLrc(text)
+                if (byApp) addView(ui.pill("by app", com.vidal.ttmldownloader.ui.Tone(ui.alpha(p.primary, 0.12f), p.primary)).apply {
+                    contentDescription = "Downloaded by TTML Downloader"
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(6) })
+            }, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
         }
         val cover = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -290,7 +320,7 @@ class LyricsPreviewActivity : Activity() {
         loadTagTitle(titleView, audio)
         val top = ui.vertical().apply {
             addView(bar)
-            addView(TitleBlock(context, cover, texts, titleView, ui.dp(13), ui.dp(72), ui.dp(120)), ui.lp().apply {
+            addView(TitleBlock(context, cover, texts, titleView, ui.dp(13), ui.dp(72), ui.dp(160)), ui.lp().apply {
                 leftMargin = ui.dp(20); rightMargin = ui.dp(20); topMargin = ui.dp(6); bottomMargin = ui.dp(10)
             })
         }
@@ -319,6 +349,9 @@ class LyricsPreviewActivity : Activity() {
             })
         } catch (_: Exception) { null }
         seek.max = (playback?.duration() ?: 0L).toInt()
+        // Reaberta com a letra nova ([reopenWith]): a música continua do mesmo ponto
+        if (!follow) intent.getLongExtra("startAt", -1L).takeIf { it > 0 }?.let { playback?.seekTo(it) }
+        if (!follow && intent.getBooleanExtra("autoPlay", false) && playback?.isPlaying() == false) togglePlay()
         if (playback == null) time.text = "Can't play this file"
         if (follow) {
             npStarted = NowPlaying.start(this)
@@ -366,7 +399,7 @@ class LyricsPreviewActivity : Activity() {
             view.background = ui.rounded(p.surfaceVariant, 16)
         }
         if (key == null) { placeholder(); return }
-        com.vidal.ttmldownloader.ui.CoverLoader(this, ui.dp(120)).load(key, tree, intent.getStringExtra("coverId"), audioId, view,
+        com.vidal.ttmldownloader.ui.CoverLoader(this, ui.dp(160)).load(key, tree, intent.getStringExtra("coverId"), audioId, view,
             mediaId = intent.getLongExtra("mediaId", -1L).takeIf { it >= 0 && Track.useTags }, placeholder = placeholder) { bmp ->
             view.background = null
             view.scaleType = ImageView.ScaleType.CENTER_CROP
@@ -628,6 +661,119 @@ class LyricsPreviewActivity : Activity() {
             .setPositiveButton("Delete") { _, _ -> deleteLyrics() }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /** Baixar a letra de novo e substituir a atual, nesta tela ([downloadHere]). */
+    private fun confirmReplace(hasFile: Boolean) {
+        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
+        val backup = getSharedPreferences("app", MODE_PRIVATE).getBoolean("backup", false)
+        ui.dialog()
+            .setTitle(if (hasFile) "Download and replace lyrics?" else "Download lyrics?")
+            .setMessage(
+                if (hasFile) "This downloads the lyrics for this song again and replaces $lyricsName" +
+                    (if (backup) ". The current lyrics go to the old_lyrics folder." else ". If nothing is found, the current lyrics stay.")
+                else "This downloads lyrics for this song.",
+            )
+            .setPositiveButton("Download") { _, _ -> downloadHere() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private lateinit var dlBox: android.widget.FrameLayout
+    private lateinit var dlButton: ImageView
+    private lateinit var dlProgress: android.widget.FrameLayout
+    private lateinit var dlBar: com.vidal.ttmldownloader.ui.WavyProgress
+    private var dlTrack: Track? = null
+    private var boxAnim: android.animation.ValueAnimator? = null
+
+    /**
+     * Baixa a letra desta música aqui mesmo ([Job.startReplace]): o botão de download vira uma barra
+     * de progresso que anda com cada etapa (procura no lrc.red, download, LRCLIB). Com a letra nova
+     * gravada, a tela troca para ela na hora (a música continua de onde estava); sem letra nova, a
+     * atual fica, um aviso diz o motivo e a barra volta a ser o botão.
+     */
+    private fun downloadHere() {
+        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
+        val prefs = getSharedPreferences("app", MODE_PRIVATE)
+        if (!prefs.getBoolean("lrcred", true) && !prefs.getBoolean("lrclib", true)) {
+            toast("lrc.red and LRCLIB are both off. Turn on at least one of them in Settings."); return
+        }
+        val key = (intent.getStringExtra("tree") ?: "") + "|" + audioId
+        val t = Job.tracks.firstOrNull { it.key == key } ?: run { toast("Couldn't find this song. Go back, tap Rescan and try again."); return }
+        dlTrack = t
+        Job.startReplace(this, t)
+        showDownloadBar(true)
+        dlBar.setProgress(0.06f, animate = false)
+        dlBar.waving = true
+        handler.post(dlPoll)
+    }
+
+    /** Etapa do download pelo texto de estado da música: a barra anda até ela. */
+    private fun stepOf(status: String): Float = when {
+        status.contains("LRCLIB") -> 0.75f
+        status.startsWith("Downloading from lrc.red") -> 0.5f
+        status.contains("lrc.red") -> 0.25f
+        else -> 0.06f
+    }
+
+    private val dlPoll: Runnable = object : Runnable {
+        override fun run() {
+            val t = dlTrack ?: return
+            if (isDestroyed) return
+            if (Job.running) {
+                dlBar.setProgress(maxOf(stepOf(t.status), 0.06f), animate = true)
+                handler.postDelayed(this, 100)
+                return
+            }
+            dlTrack = null
+            if (t.state == com.vidal.ttmldownloader.model.State.TTML || t.state == com.vidal.ttmldownloader.model.State.LRC) {
+                dlBar.setProgress(1f, animate = true)
+                dlBar.waving = false
+                // A barra chega ao fim e a tela troca para a letra nova
+                handler.postDelayed({ if (!isDestroyed) reopenWith(t) }, 350)
+            } else {
+                toast(t.status.ifEmpty { "Couldn't download lyrics for this song." })
+                showDownloadBar(false)
+            }
+        }
+    }
+
+    /**
+     * Abre a tela de novo com a letra nova (fade, sem passar pela tela inicial). No player do app,
+     * a música continua do mesmo ponto; no Now playing, o player é o do outro app.
+     */
+    private fun reopenWith(t: Track) {
+        val next = intent(this, t, follow)
+        if (!follow) playback?.let { pb ->
+            next.putExtra("startAt", pb.position()).putExtra("autoPlay", pb.isPlaying())
+            pb.pause()
+        }
+        startActivity(next)
+        finish()
+        @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+    }
+
+    /**
+     * Botão ↔ barra: a caixa cresce de 48 para 128 dp (ou volta) com a mola espacial, enquanto o
+     * botão some e a barra aparece (ou o contrário).
+     */
+    private fun showDownloadBar(show: Boolean) {
+        val lp = dlBox.layoutParams
+        val from = dlBox.width.takeIf { it > 0 } ?: lp.width
+        val to = ui.dp(if (show) 128 else 48)
+        boxAnim?.cancel()
+        boxAnim = android.animation.ValueAnimator.ofInt(from, to).apply {
+            duration = 320
+            interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(320)
+            addUpdateListener { lp.width = it.animatedValue as Int; dlBox.layoutParams = lp }
+            start()
+        }
+        val (out, inn) = if (show) dlButton to dlProgress else dlProgress to dlButton
+        out.animate().cancel(); inn.animate().cancel()
+        out.animate().alpha(0f).setDuration(120).withEndAction { out.visibility = View.GONE }.start()
+        inn.visibility = View.VISIBLE
+        inn.animate().alpha(1f).setStartDelay(80).setDuration(200).withEndAction(null).start()
+        dlButton.isEnabled = !show
     }
 
     private fun deleteLyrics() {
@@ -940,6 +1086,8 @@ class LyricsPreviewActivity : Activity() {
         super.onDestroy()
         playAnim?.cancel()
         scrollAnim?.cancel()
+        boxAnim?.cancel()
+        handler.removeCallbacks(dlPoll)
         playback?.release(); playback = null
         if (follow) {
             NowPlaying.removeListener(npListener)

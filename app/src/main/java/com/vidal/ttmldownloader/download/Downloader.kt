@@ -10,6 +10,8 @@ import com.vidal.ttmldownloader.info.Instrumentals
 import com.vidal.ttmldownloader.info.TrackInfoReader
 import com.vidal.ttmldownloader.lyrics.AppMark
 import com.vidal.ttmldownloader.lyrics.LrcInfo
+import com.vidal.ttmldownloader.lyrics.LyricsConvert
+import com.vidal.ttmldownloader.lyrics.Sync
 import com.vidal.ttmldownloader.lyrics.TtmlInfo
 import com.vidal.ttmldownloader.lyrics.TtmlStandard
 import com.vidal.ttmldownloader.lyrics.Uncensor
@@ -30,6 +32,8 @@ class Downloader(private val ctx: Context) {
     companion object {
         /** Pasta de backup das letras substituídas ("Backup instead of replacing"), ao lado delas. */
         const val BACKUP_DIR = "old_lyrics"
+        const val SYNC_PREF = "syncPref"
+        const val TYPE_PREF = "lyricsType"
         const val LRCLIB_UA = "TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader)"
         /** User-Agent fixo do lrc.red: identificação do app e um endereço de exemplo, igual para todos. */
         const val LRCRED_UA = "TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader; your_email@example.com)"
@@ -45,7 +49,7 @@ class Downloader(private val ctx: Context) {
      * As decisões ignoram o .lrc antigo, e a letra nova toma o lugar das antigas (.ttml e .lrc)
      * depois de gravada. Desligado, a tela só manda músicas sem letra ([Job.only]).
      */
-    private val force = prefs.getBoolean("force", false)
+    private val force = Job.forceReplace || prefs.getBoolean("force", false)
     /**
      * "Backup instead of replacing" (só com [force]): antes de gravar a letra nova, as letras antigas
      * da música (.ttml e .lrc) vão para a pasta "old_lyrics" ao lado delas, em vez de serem apagadas.
@@ -53,6 +57,10 @@ class Downloader(private val ctx: Context) {
     private val backup = force && prefs.getBoolean("backup", false)
     /** Pasta old_lyrics já achada ou criada, por pasta de música (chave = pasta mãe + id). */
     private val backupDirs = mutableMapOf<String, String>()
+    /** Sync preference (Settings › Downloads): "word" (padrão), "line" ou "plain". */
+    private val syncPref = prefs.getString(SYNC_PREF, "word") ?: "word"
+    /** Lyrics type (Settings › Downloads): "both" (padrão), "ttml" ou "lrc". */
+    private val typePref = prefs.getString(TYPE_PREF, "both") ?: "both"
     /** Grava o TTML no formato do Apple Music (tempos absolutos), que o Symfonium entende. */
     private val apple = prefs.getBoolean("apple", false)
     // O LRCLIB pede só a identificação do app (nome, versão e endereço do projeto).
@@ -355,32 +363,74 @@ class Downloader(private val ctx: Context) {
         return (lrclib?.find(m.title, m.artist, m.album, m.durationSec) as? Lrclib.Outcome.Found)?.lyrics
     }
 
-    private fun writeTtml(t: Track, ttml: String, how: String) {
-        // As decisões usam o padrão TTML; o formato Apple é aplicado só na hora de gravar.
-        // Marca do app ([AppMark]), para a lista mostrar que a letra foi baixada por ele
-        val out = AppMark.markTtml(if (apple) TtmlStandard.toApple(ttml) else ttml)
-        backupOld(t)
-        t.ttmlId = writeSafely(t, t.base + ".ttml", out.toByteArray(Charsets.UTF_8), t.ttmlId.takeIf { t.ttmlName == null })
-        // A sincronia da letra gravada já é conhecida: marca sem ler o arquivo de novo
-        t.ttmlFacts = TrackInfoReader.ttmlFacts(out)
-        changed += t
-        if (force) t.lrcId = deleteOld(t, t.lrcId) // a letra nova substitui o .lrc antigo
-        c.ttml++
-        // Mostra só o formato final do arquivo, sem a conversão intermediária para o padrão
-        update(t, State.TTML, "Downloaded from lrc.red, saved in " + (if (apple) "Apple Music format" else "standard TTML format") + how)
+    private fun writeTtml(t: Track, ttml: String, how: String) =
+        save(t, ttml, isTtml = true, "Downloaded from lrc.red", how)
+
+    private fun writeLrc(t: Track, lrc: String, how: String) =
+        save(t, lrc, isTtml = false, "Downloaded from LRCLIB", if (how.isEmpty()) "" else ", $how")
+
+    /**
+     * Grava a letra escolhida no formato e na sincronia de Settings › Downloads:
+     * 1. Sync preference: com "line", a letra por palavra vira por linha (no TTML, as vozes ficam);
+     *    com "plain", os tempos saem. Uma letra com menos sincronia que a pedida fica como está.
+     * 2. Lyrics type: com "ttml", um .lrc vira .ttml; com "lrc", um .ttml vira .lrc (vozes de fundo
+     *    e a separação entre cantores saem, e a mensagem da música diz). "both": como veio.
+     * [text]: o TTML no padrão do app ou o texto do .lrc. Uma letra que a música já tem no formato
+     * final só é trocada no "Download and replace".
+     */
+    private fun save(t: Track, text: String, isTtml: Boolean, from: String, how: String) {
+        var body = text
+        var ttml = isTtml
+        val before = syncOf(body, ttml)
+        when (syncPref) {
+            "line" -> if (before == Sync.WORD) body = if (ttml) LyricsConvert.ttmlToLine(body) else LyricsConvert.lrcToLine(body)
+            "plain" -> if (before != Sync.NONE) body = if (ttml) LyricsConvert.ttmlToPlain(body) else LyricsConvert.lrcToPlain(body)
+        }
+        val after = syncOf(body, ttml)
+        var note = ""
+        if (after != before) note += ", converted to " + (if (after == Sync.LINE) "line synced" else "plain lyrics")
+        var converted = false
+        if (typePref == "ttml" && !ttml) {
+            body = LyricsConvert.lrcToTtml(body); ttml = true; converted = true
+            note += ", converted to TTML"
+        } else if (typePref == "lrc" && ttml) {
+            val r = LyricsConvert.ttmlToLrc(body, words = after == Sync.WORD)
+            body = r.text; ttml = false; converted = true
+            note += ", converted to LRC" + if (r.lost.isEmpty()) "" else " (${r.lost} left out)"
+        }
+        // A música já tem uma letra no formato final: só o "Download and replace" troca
+        if (!force && (if (ttml) t.ttmlId != null && converted else t.lrcId != null)) {
+            c.keptLrc++
+            update(t, if (ttml) State.TTML else State.HAS_LRC, "Kept the existing " + (if (ttml) "TTML" else "LRC") + " (it would be replaced$note)")
+            return
+        }
+        if (ttml) {
+            // As decisões usam o padrão TTML; o formato Apple é aplicado só na hora de gravar.
+            // Marca do app ([AppMark]), para a lista mostrar que a letra foi baixada por ele
+            val out = AppMark.markTtml(if (apple) TtmlStandard.toApple(body) else body, converted)
+            backupOld(t)
+            t.ttmlId = writeSafely(t, t.base + ".ttml", out.toByteArray(Charsets.UTF_8), t.ttmlId.takeIf { t.ttmlName == null })
+            // A sincronia da letra gravada já é conhecida: marca sem ler o arquivo de novo
+            t.ttmlFacts = TrackInfoReader.ttmlFacts(out)
+            changed += t
+            if (force) t.lrcId = deleteOld(t, t.lrcId) // a letra nova substitui o .lrc antigo
+            c.ttml++
+            // Mostra só o formato final do arquivo, sem a conversão intermediária para o padrão
+            update(t, State.TTML, "$from, saved in " + (if (apple) "Apple Music format" else "standard TTML format") + how + note)
+        } else {
+            val out = AppMark.markLrc(if (body.endsWith("\n")) body else body + "\n", converted)
+            backupOld(t)
+            t.lrcId = writeSafely(t, t.base + ".lrc", out.toByteArray(Charsets.UTF_8), t.lrcId.takeIf { t.lrcName == null })
+            t.lrcFacts = TrackInfoReader.lrcFacts(out)
+            changed += t
+            if (force) t.ttmlId = deleteOld(t, t.ttmlId) // a letra nova substitui o .ttml antigo
+            if (after == Sync.NONE) c.lrcPlain++ else c.lrcSynced++
+            update(t, State.LRC, from + how + note)
+        }
     }
 
-    private fun writeLrc(t: Track, lrc: String, how: String) {
-        check(t.lrcId == null || force) { "an .lrc already exists" }
-        val text = AppMark.markLrc(if (lrc.endsWith("\n")) lrc else lrc + "\n")
-        backupOld(t)
-        t.lrcId = writeSafely(t, t.base + ".lrc", text.toByteArray(Charsets.UTF_8), t.lrcId.takeIf { t.lrcName == null })
-        t.lrcFacts = TrackInfoReader.lrcFacts(text)
-        changed += t
-        if (force) t.ttmlId = deleteOld(t, t.ttmlId) // a letra nova substitui o .ttml antigo
-        c.lrcSynced++
-        update(t, State.LRC, "Downloaded from LRCLIB" + if (how.isEmpty()) "" else ", $how")
-    }
+    private fun syncOf(text: String, isTtml: Boolean): Sync =
+        if (isTtml) TtmlInfo.of(text).sync else LrcInfo.of(text).sync
 
     /**
      * Quando o lrc.red não tem a letra (ou a música não tem ISRC), procura no LRCLIB e grava
@@ -401,14 +451,7 @@ class Downloader(private val ctx: Context) {
                 if (l.synced) {
                     writeLrc(t, Decision.bestLrc(l, WordLrc.lrcLineStarts(l.text), t.title).first, "")
                 } else {
-                    val plain = AppMark.markLrc(l.text.trimEnd() + "\n")
-                    backupOld(t)
-                    t.lrcId = writeSafely(t, t.base + ".lrc", plain.toByteArray(Charsets.UTF_8), t.lrcId.takeIf { t.lrcName == null })
-                    t.lrcFacts = TrackInfoReader.lrcFacts(plain)
-                    changed += t
-                    if (force) t.ttmlId = deleteOld(t, t.ttmlId)
-                    c.lrcPlain++
-                    update(t, State.LRC, "Downloaded from LRCLIB")
+                    writeLrc(t, l.text.trimEnd() + "\n", "")
                 }
             }
             Lrclib.Outcome.Instrumental -> { c.instrumental++; Instrumentals.mark(ctx, t, true); update(t, State.INSTRUMENTAL, "$reason; instrumental on LRCLIB") }

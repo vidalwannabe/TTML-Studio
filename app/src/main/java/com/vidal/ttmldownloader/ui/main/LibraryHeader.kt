@@ -92,10 +92,12 @@ internal class LibraryHeader(private val a: MainActivity) {
                 }
                 addView(scanSpinner, LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)))
                 // Rescan e Settings que aparecem nesta linha quando a do nome do app sai ao rolar
-                songsRescan = rescanIcon(44)
-                songsGroup = ui.buttonGroup(listOf(songsRescan!!, settingsIcon(44))).apply { alpha = 0f; visibility = View.INVISIBLE }
+                // Mesmo tamanho dos de cima (48 dp): o grupo desce sem mudar de tamanho. As margens
+                // negativas mantêm a altura da linha do "Songs"
+                songsRescan = rescanIcon(48)
+                songsGroup = ui.buttonGroup(listOf(songsRescan!!, settingsIcon(48))).apply { alpha = 0f; visibility = View.INVISIBLE }
                 addView(ui.hgap(8))
-                addView(songsGroup)
+                addView(songsGroup, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = -ui.dp(2); bottomMargin = -ui.dp(2) })
             })
             // Resumo à esquerda e, durante o scan, a contagem de músicas subindo à direita
             librarySummary = ui.text("", 13.5f, p.onSurfaceVariant)
@@ -449,7 +451,7 @@ internal class LibraryHeader(private val a: MainActivity) {
     /**
      * A lista rolou: a linha do nome do app sobe junto com o dedo (o cabeçalho anda para cima a
      * altura dela) e o logo e o nome ficam transparentes. O grupo Rescan + Settings não some: desce,
-     * na mesma medida, até o lugar dele na linha do "Songs" (e encolhe de 48 para 44 dp). No fim do
+     * na mesma medida, até o lugar dele na linha do "Songs", sem mudar de tamanho. No fim do
      * caminho, o grupo da linha do "Songs" (no mesmo lugar e do mesmo tamanho) passa a ser o
      * mostrado e o que recebe os toques. Voltando ao topo, tudo volta.
      */
@@ -467,16 +469,13 @@ internal class LibraryHeader(private val a: MainActivity) {
             // Caminho do grupo de cima até o lugar do de baixo, em coordenadas do cabeçalho
             val dx = offsetIn(songsGroup, pinned, true) - offsetIn(topGroup, pinned, true)
             val dy = offsetIn(songsGroup, pinned, false) - offsetIn(topGroup, pinned, false)
-            val s = 1f + (songsGroup.height.toFloat() / topGroup.height - 1f) * f
-            topGroup.pivotX = 0f; topGroup.pivotY = 0f
             topGroup.translationX = dx * f; topGroup.translationY = dy * f
-            topGroup.scaleX = s; topGroup.scaleY = s
             topGroup.alpha = if (arrived) 0f else 1f
             songsGroup.alpha = if (arrived) 1f else 0f
             // Visível (mesmo transparente) para receber os toques depois da metade do caminho
             songsGroup.visibility = if (f > 0.5f) View.VISIBLE else View.INVISIBLE
         } else {
-            topGroup.translationX = 0f; topGroup.translationY = 0f; topGroup.scaleX = 1f; topGroup.scaleY = 1f
+            topGroup.translationX = 0f; topGroup.translationY = 0f
             topGroup.alpha = 1f - f
             songsGroup.alpha = 0f; songsGroup.visibility = View.INVISIBLE
         }

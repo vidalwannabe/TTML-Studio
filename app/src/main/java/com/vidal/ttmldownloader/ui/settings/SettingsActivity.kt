@@ -51,6 +51,9 @@ class SettingsActivity : Activity() {
     private var lrclib = true
     private var apple = false
     private var force = false
+    /** Sync preference ("word", "line", "plain") e Lyrics type ("both", "ttml", "lrc"). */
+    private var syncPref = "word"
+    private var lyricsType = "both"
     /** Backup instead of replacing: só vale com "Download and replace" ligado. */
     private var backup = false
     private var folders: List<MusicFolder> = emptyList()
@@ -82,6 +85,8 @@ class SettingsActivity : Activity() {
         lrclib = prefs.getBoolean("lrclib", true)
         apple = prefs.getBoolean("apple", false)
         force = prefs.getBoolean("force", false)
+        syncPref = prefs.getString(com.vidal.ttmldownloader.download.Downloader.SYNC_PREF, "word") ?: "word"
+        lyricsType = prefs.getString(com.vidal.ttmldownloader.download.Downloader.TYPE_PREF, "both") ?: "both"
         backup = prefs.getBoolean("backup", false)
         folders = MusicFolder.load(prefs)
         autoUpdate = prefs.getBoolean("autoUpdate", false)
@@ -134,6 +139,21 @@ class SettingsActivity : Activity() {
         // O que fazer com as letras que já existem
         content.addView(ui.sectionHeader("Downloads"))
         content.addView(ui.toggleCard().apply {
+            // Sincronia e formato das letras baixadas (o download converte o que vier)
+            val syncValues = listOf("word", "line", "plain")
+            ui.addRow(this, ui.choiceRow(
+                "Sync preference",
+                "Lyrics with more sync than this are converted down. Line synced falls back to plain lyrics.",
+                listOf("Word synced", "Line synced", "Plain lyrics"),
+                syncValues.indexOf(syncPref).coerceAtLeast(0),
+            ) { syncPref = syncValues[it]; commit() })
+            val typeValues = listOf("both", "ttml", "lrc")
+            ui.addRow(this, ui.choiceRow(
+                "Lyrics type",
+                "TTML comes first. With TTML or LRC, lyrics in the other format are converted. Converting to LRC leaves out background vocals and singers.",
+                listOf("Both", "TTML", "LRC"),
+                typeValues.indexOf(lyricsType).coerceAtLeast(0),
+            ) { lyricsType = typeValues[it]; commit() })
             // Backup só pode ser ligado com "Download and replace" ligado (sem ele, nada é substituído)
             lateinit var backupRow: LinearLayout
             ui.addRow(this, ui.switchRow(
@@ -280,6 +300,8 @@ class SettingsActivity : Activity() {
             .putBoolean("lrclib", lrclib)
             .putBoolean("apple", apple)
             .putBoolean("force", force)
+            .putString(com.vidal.ttmldownloader.download.Downloader.SYNC_PREF, syncPref)
+            .putString(com.vidal.ttmldownloader.download.Downloader.TYPE_PREF, lyricsType)
             .putBoolean("backup", backup)
             .putBoolean("autoUpdate", autoUpdate)
             .putInt("shiftRange", shiftRange)

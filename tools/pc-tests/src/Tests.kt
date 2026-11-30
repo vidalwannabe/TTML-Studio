@@ -733,9 +733,92 @@ private fun testFormat() {
     }
 }
 
+private fun mainTexts(lines: List<LyricsTimeline.Line>) = lines.map { it.text.trim() }.filter { it.isNotEmpty() }
+
+private fun testConvert() {
+    section("Conversões de Sync preference e Lyrics type (LyricsConvert, 3.73)")
+    val word = std(RAW_WORD)
+    val wordLrc = "[00:01.00]<00:01.00>Hello <00:01.50>world<00:02.00>\n[00:03.00]<00:03.00>Second <00:03.40>line<00:04.00>\n"
+    test("TTML por palavra → por linha: só os tempos das palavras saem; texto e vozes ficam") {
+        val line = LyricsConvert.ttmlToLine(word)
+        eq(TtmlInfo.of(line).sync, Sync.LINE)
+        eq(mainTexts(LyricsTimeline.parseText("x.ttml", line)), mainTexts(LyricsTimeline.parseText("x.ttml", word)))
+        eq(LyricsTimeline.parseText("x.ttml", line).map { it.side }, LyricsTimeline.parseText("x.ttml", word).map { it.side }, "vozes")
+        yes(!LyricsFormat.ttmlUnknown(line) && !LyricsFormat.ttmlUnknown(TtmlStandard.toApple(line)), "o app lê (padrão e Apple)")
+    }
+    test("TTML → sem tempos: continua TTML, com o mesmo texto") {
+        val plain = LyricsConvert.ttmlToPlain(word)
+        eq(TtmlInfo.of(plain).sync, Sync.NONE)
+        eq(mainTexts(LyricsTimeline.parseText("x.ttml", plain)), mainTexts(LyricsTimeline.parseText("x.ttml", word)))
+        yes(!LyricsFormat.ttmlUnknown(plain), "o app lê")
+    }
+    test("TTML → LRC por palavra, por linha e sem tempos") {
+        val w = LyricsConvert.ttmlToLrc(word, words = true).text
+        eq(LrcInfo.of(w).sync, Sync.WORD)
+        eq(mainTexts(LyricsTimeline.parseText("x.lrc", w)), mainTexts(LyricsTimeline.parseText("x.ttml", word)))
+        eq(LrcInfo.of(LyricsConvert.ttmlToLrc(word, words = false).text).sync, Sync.LINE)
+        eq(LrcInfo.of(LyricsConvert.ttmlToLrc(LyricsConvert.ttmlToPlain(word), words = false).text).sync, Sync.NONE)
+    }
+    test("LRC → TTML por linha e por palavra, nos mesmos tempos") {
+        val line = LyricsConvert.lrcToTtml(LINE_LRC)
+        eq(TtmlInfo.of(line).sync, Sync.LINE)
+        val a = LyricsTimeline.parseText("x.lrc", LINE_LRC).filter { it.text.isNotBlank() }
+        val b = LyricsTimeline.parseText("x.ttml", line)
+        eq(mainTexts(b), mainTexts(a))
+        yes(a.zip(b).all { (x, y) -> kotlin.math.abs((x.startMs ?: 0) - (y.startMs ?: 0)) <= 10 }, "tempos das linhas")
+        val w = LyricsConvert.lrcToTtml(wordLrc)
+        eq(TtmlInfo.of(w).sync, Sync.WORD)
+        eq(mainTexts(LyricsTimeline.parseText("x.ttml", w)), listOf("Hello world", "Second line"))
+        yes(!LyricsFormat.ttmlUnknown(w) && !LyricsFormat.ttmlUnknown(TtmlStandard.toApple(w)), "o app lê (padrão e Apple)")
+        eq(TtmlInfo.of(LyricsConvert.lrcToTtml("Hello\nworld\n")).sync, Sync.NONE)
+    }
+    test("LRC por palavra → por linha → sem tempos") {
+        eq(LrcInfo.of(LyricsConvert.lrcToLine(wordLrc)).sync, Sync.LINE)
+        eq(LyricsConvert.lrcToLine(wordLrc).lines().first(), "[00:01.00]Hello world")
+        val plain = LyricsConvert.lrcToPlain("[ar:Someone]\n" + wordLrc)
+        eq(plain, "Hello world\nSecond line\n")
+        eq(LrcInfo.of(plain).sync, Sync.NONE)
+    }
+    // Casos diferentes entre si (poucos, cada um cobrindo uma situação)
+    val head = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\" xmlns:lrc=\"http://lrc.red/lyric-ttml-internal\" lrc:timing=\"Line\"><head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/><ttm:agent type=\"person\" xml:id=\"v2\"/></metadata></head><body dur=\"30.000\">"
+    test("Caso 1, dueto com voz de fundo: linha e sem tempos mantêm cantores e fundo; o LRC diz o que saiu") {
+        val line = LyricsConvert.ttmlToLine(word)
+        yes(line.contains("ttm:agent=\"v2\"") && line.contains("x-bg"), "linha mantém v2 e fundo")
+        val plain = LyricsConvert.ttmlToPlain(word)
+        yes(plain.contains("ttm:agent=\"v2\"") && plain.contains("x-bg"), "sem tempos mantém v2 e fundo")
+        val r = LyricsConvert.ttmlToLrc(word, words = true)
+        yes(r.lostBackground && r.lostSingers && r.lost == "background vocals and singers", "o que saiu: ${r.lost}")
+        yes(!r.text.contains("(yeah)"), "fundo fora do LRC")
+    }
+    test("Caso 2, linhas que se cruzam fora de ordem no arquivo: sem tempos fica na ordem de tempo") {
+        val raw = head + "<div begin=\"50.000\" end=\"70.000\"><p begin=\"60.000\" end=\"64.000\" ttm:agent=\"v1\">Line A</p><p begin=\"59.000\" end=\"61.000\" ttm:agent=\"v2\">Line B</p></div></body></tt>"
+        val s = std(raw)
+        eq(mainTexts(LyricsTimeline.parseText("x.ttml", s)), listOf("Line B", "Line A"), "com tempos")
+        eq(mainTexts(LyricsTimeline.parseText("x.ttml", LyricsConvert.ttmlToPlain(s))), listOf("Line B", "Line A"), "sem tempos")
+    }
+    test("Caso 3, duas linhas no mesmo instante: o LRC mantém as duas (não vira tradução)") {
+        val raw = head + "<div begin=\"20.000\" end=\"25.000\"><p begin=\"20.000\" end=\"22.000\" ttm:agent=\"v1\">Main line</p><p begin=\"20.000\" end=\"21.000\" ttm:agent=\"v2\">Echo line</p></div></body></tt>"
+        val lrc = LyricsConvert.ttmlToLrc(std(raw), words = false).text
+        eq(mainTexts(LyricsTimeline.parseText("x.lrc", lrc)), listOf("Main line", "Echo line"))
+    }
+    test("Caso 4, LRC com segundo cantor (v2:): no TTML vira a voz v2") {
+        val t = LyricsConvert.lrcToTtml("[00:05.00]First singer\n[00:08.00]v2: Second singer\n")
+        yes(t.contains("ttm:agent=\"v2\""), "agente v2")
+        eq(LyricsTimeline.parseText("x.ttml", t).map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT))
+    }
+    test("Marca de convertida: TTML e LRC, junto com a do app") {
+        val t = AppMark.markTtml(word, converted = true)
+        yes(AppMark.inTtml(t) && AppMark.convertedTtml(t) && !AppMark.convertedTtml(AppMark.markTtml(word)), "TTML")
+        eq(TtmlInfo.of(t).sync, Sync.WORD)
+        val l = AppMark.markLrc(LINE_LRC, converted = true)
+        yes(AppMark.inLrc(l) && AppMark.convertedLrc(l) && !AppMark.convertedLrc(AppMark.markLrc(LINE_LRC)), "LRC")
+        eq(mainTexts(LyricsTimeline.parseText("x.lrc", l)), mainTexts(LyricsTimeline.parseText("x.lrc", LINE_LRC)))
+    }
+}
+
 fun main(args: Array<String>) {
     println("Testes do TTML Downloader no computador (código do app, sem o Android)")
-    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testNewFormats(); testShift(); testAppMark(); testFormat()
+    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testNewFormats(); testShift(); testAppMark(); testFormat(); testConvert()
     if ("--online" in args) { testLrclibOnline(); testLrcRedSearchOnline() } else println("\n(sem --online: pulei os pedidos reais ao LRCLIB e ao lrc.red)")
     if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
     println("\nResultado: $pass ok, $fail com falha")

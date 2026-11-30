@@ -596,6 +596,56 @@ class Ui(val ctx: Context, val p: Palette) {
         }
     }
 
+    /**
+     * Linha com título, explicação e um botão seletor (tonal) que mostra a opção escolhida. Tocar na
+     * linha ou no botão abre o menu com as [options]; a escolhida tem o visto.
+     */
+    fun choiceRow(title: String, subtitle: CharSequence, options: List<String>, selected: Int, onChange: (Int) -> Unit): LinearLayout {
+        var current = selected.coerceIn(0, options.lastIndex)
+        val label = text(options[current], 14f, p.onSecondaryContainer, medium).apply { maxLines = 1 }
+        val button = horizontal().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = touchable(p.secondaryContainer, 50, p.onSecondaryContainer)
+            setPadding(dp(14), 0, dp(8), 0)
+            minimumHeight = dp(40)
+            isClickable = true; isFocusable = true
+            addView(label)
+            addView(icon(R.drawable.ic_arrow_down, p.onSecondaryContainer, 20), LinearLayout.LayoutParams(dp(20), dp(20)).apply { leftMargin = dp(4) })
+            contentDescription = "$title: ${options[current]}"
+        }
+        squish(button)
+        val open = { _: View ->
+            android.widget.PopupMenu(ctx, button, Gravity.END).apply {
+                options.forEachIndexed { i, o -> menu.add(0, i, i, o).apply { isCheckable = true; isChecked = i == current } }
+                menu.setGroupCheckable(0, true, true)
+                setOnMenuItemClickListener { item ->
+                    if (item.itemId != current) {
+                        current = item.itemId
+                        setTextFade(label, options[current])
+                        button.contentDescription = "$title: ${options[current]}"
+                        onChange(current)
+                    }
+                    true
+                }
+                show()
+            }
+            Unit
+        }
+        button.setOnClickListener(open)
+        return horizontal().apply {
+            isClickable = true
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(14), dp(16), dp(14))
+            setOnClickListener(open)
+            addView(vertical().apply {
+                addView(text(title, 15.5f, p.onSurface, medium))
+                addView(text(subtitle, 13.5f, p.onSurfaceVariant))
+            }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(hgap(12))
+            addView(button)
+        }
+    }
+
     /** Deixa uma linha de [switchRow] cinza e sem resposta ao toque (ou volta ao normal). */
     fun setRowEnabled(row: LinearLayout, enabled: Boolean) {
         val target = if (enabled) 1f else 0.38f

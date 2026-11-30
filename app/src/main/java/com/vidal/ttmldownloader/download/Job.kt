@@ -39,6 +39,33 @@ object Job {
     fun resume() { paused = false; Net.blocked = false }
     /** Só estas músicas (chave = pasta mãe + id); null = todas. */
     @Volatile var only: Set<String>? = null
+    /**
+     * Esta rodada baixa de novo e troca a letra que a música já tem, mesmo com "Download and
+     * replace" desligado em Settings (o botão de download da tela de letra).
+     */
+    @Volatile var forceReplace = false
+    /**
+     * Rodada pedida pela tela de letra (uma música só): ela mesma mostra o andamento e a letra nova.
+     * Sem relatório na tela inicial e sem o aviso de "terminou".
+     */
+    @Volatile var quiet = false
+
+    /**
+     * Baixa de novo a letra de [t] e troca a que ela tem (o botão de download da tela de letra),
+     * mesmo com "Download and replace" desligado; o backup segue a opção de Settings.
+     */
+    fun startReplace(ctx: android.content.Context, t: Track) {
+        only = setOf(t.key)
+        fixing = false; forceReplace = true; quiet = true
+        skippedHasLyrics = 0; skippedTracks = emptyList()
+        roundTracks = listOf(t)
+        uncensoredTracks.clear()
+        com.vidal.ttmldownloader.info.InfoJob.cancel() // recomeça quando o download terminar
+        ctx.startForegroundService(android.content.Intent(ctx, DownloadService::class.java))
+        running = true
+        paused = false; Net.blocked = false
+        finished = false; done = 0; total = 1; counts = Counts()
+    }
     /** A rodada é o "Fix censored words" (troca os asteriscos), não um download. */
     @Volatile var fixing = false
     /** Músicas puladas no download por já terem letra (para o relatório). */

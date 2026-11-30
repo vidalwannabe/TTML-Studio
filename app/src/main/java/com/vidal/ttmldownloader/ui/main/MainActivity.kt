@@ -535,6 +535,12 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
      * baixado.
      */
     internal fun startDownload() {
+        if (sourcesOff()) return
+        beginDownload()
+    }
+
+    /** lrc.red e LRCLIB desligados: avisa (com o atalho para Settings) e devolve true. */
+    private fun sourcesOff(): Boolean {
         val lrcredOn = prefs.getBoolean("lrcred", true)
         val lrclibOn = prefs.getBoolean("lrclib", true)
         if (!lrcredOn && !lrclibOn) {
@@ -544,10 +550,11 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
                 .setPositiveButton("Settings") { _, _ -> openSettings() }
                 .setNegativeButton("Cancel", null)
                 .show()
-            return
+            return true
         }
-        beginDownload()
+        return false
     }
+
 
     /** Baixa só a letra de uma música (o botão do cartão do Now playing). */
     internal fun downloadOne(t: Track) {
@@ -589,8 +596,11 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 3)
         }
+        // O cartão só anima depois do trabalho pesado deste toque ([DownloadDock.hold])
+        dockCard.hold = true
         Job.only = todo.map { adapter.keyOf(it) }.toSet()
         Job.fixing = fix
+        Job.forceReplace = false; Job.quiet = false
         if (fix) { Job.skippedHasLyrics = 0; Job.skippedTracks = emptyList() }
         Job.roundTracks = todo
         Job.uncensoredTracks.clear()
@@ -601,10 +611,14 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         Job.running = true // a tela já mostra "Stop" antes de o serviço começar
         Job.paused = false; Net.blocked = false
         Job.finished = false; Job.done = 0; Job.total = todo.size; Job.counts = Counts()
-        // O cartão começa a animar primeiro; os botões trocam dentro da mesma animação
-        dockCard.renderDock()
-        dockCard.setDownloadButton()
-        dockCard.updateDockButtons()
+        // No quadro seguinte (depois de a lista ser redesenhada), o cartão anima todo junto: o
+        // conteúdo e a altura primeiro, os botões dentro da mesma animação
+        dock.post {
+            dockCard.hold = false
+            dockCard.renderDock()
+            dockCard.setDownloadButton()
+            dockCard.updateDockButtons()
+        }
     }
 
     internal fun stopDownload() {

@@ -54,7 +54,8 @@ class Track(
      * O que se sabe de um arquivo de letra: a sincronia, se tem palavras com asteriscos, se foi
      * gravado por este app ([AppMark]) e se o app não consegue ler o formato ([LyricsFormat]).
      */
-    class Facts(val sync: Sync, val censored: Boolean, val byApp: Boolean = false, val unknown: Boolean = false)
+    /** [converted]: o app gravou esta letra convertida do outro formato (Settings › Lyrics type). */
+    class Facts(val sync: Sync, val censored: Boolean, val byApp: Boolean = false, val unknown: Boolean = false, val converted: Boolean = false)
 
     // Informações lidas em segundo plano por [TrackInfoReader] (ou marcadas pelo download), para as
     // etiquetas de sincronia e os filtros mais lentos. Nulo = ainda não se sabe (ou não há o arquivo).

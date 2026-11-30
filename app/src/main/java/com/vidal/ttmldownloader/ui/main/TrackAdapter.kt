@@ -562,7 +562,8 @@ class TrackAdapter(
             if (!present) { box.visibility = View.GONE; pulse.cancel(); key = trackKey; shown = null; return }
             box.visibility = View.VISIBLE
             val value = facts?.sync
-            val text = facts?.let { if (it.unknown) "Unknown format" else label(it.sync) }
+            // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
+            val text = facts?.let { if (it.unknown) "Unknown format" else label(it.sync) + if (it.converted) "  ·  Converted to $defaultLabel" else "" }
             val tone = if (facts?.unknown == true) syncTone(null) else syncTone(value)
             // As cores só são trocadas quando mudam (a lista é redesenhada várias vezes por segundo)
             if (tone != lastTone) {

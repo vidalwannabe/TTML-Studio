@@ -177,7 +177,7 @@ internal class NowPlayingCard(private val a: MainActivity) {
         // O estado só é refeito quando muda (o cartão é atualizado a cada mudança da lista)
         val sKey = when {
             t == null -> "out"
-            t.hasLyrics -> listOf(t.ttmlId != null, t.ttmlName, t.ttmlFacts?.sync, t.ttmlFacts?.unknown, t.lrcId != null, t.lrcName, t.lrcFacts?.sync, t.lrcFacts?.unknown).joinToString("|")
+            t.hasLyrics -> listOf(t.ttmlId != null, t.ttmlName, t.ttmlFacts?.sync, t.ttmlFacts?.unknown, t.ttmlFacts?.converted, t.lrcId != null, t.lrcName, t.lrcFacts?.sync, t.lrcFacts?.unknown, t.lrcFacts?.converted).joinToString("|")
             else -> "dl"
         }
         if (sKey == statusKey) return
@@ -191,8 +191,8 @@ internal class NowPlayingCard(private val a: MainActivity) {
                     // As mesmas etiquetas das linhas da lista: o formato do arquivo e a sincronia,
                     // na cor da sincronia; uma para cada arquivo (TTML e LRC)
                     val pills = com.vidal.ttmldownloader.ui.FlowRow(this, ui.dp(6), ui.dp(6))
-                    if (t.ttmlId != null) pills.addView(lyricPill(formatOf(t.ttmlName, "TTML"), t.ttmlFacts))
-                    if (t.lrcId != null) pills.addView(lyricPill(formatOf(t.lrcName, "LRC"), t.lrcFacts))
+                    if (t.ttmlId != null) pills.addView(lyricPill(formatOf(t.ttmlName, "TTML"), t.ttmlFacts, "TTML"))
+                    if (t.lrcId != null) pills.addView(lyricPill(formatOf(t.lrcName, "LRC"), t.lrcFacts, "LRC"))
                     status.addView(pills, ui.lp())
                 }
                 else -> status.addView(ui.button("Download", R.drawable.ic_download, Tone(p.primary, p.onPrimary), 40, 14f).apply {
@@ -235,7 +235,7 @@ internal class NowPlayingCard(private val a: MainActivity) {
     }
 
     /** Etiqueta de uma letra igual à das linhas da lista: "TTML · Word synced", na cor da sincronia. */
-    private fun lyricPill(format: String, facts: Track.Facts?): View = with(a) {
+    private fun lyricPill(format: String, facts: Track.Facts?, kind: String): View = with(a) {
         val tone = when {
             facts == null || facts.unknown -> Tone(p.surfaceVariant, p.onSurfaceVariant)
             facts.sync == Sync.WORD -> Tone(p.successContainer, p.success)
@@ -248,7 +248,7 @@ internal class NowPlayingCard(private val a: MainActivity) {
             facts.sync == Sync.WORD -> "Word synced"
             facts.sync == Sync.LINE -> "Line synced"
             else -> "Plain lyrics"
-        }
+        }?.let { if (facts?.converted == true && !facts.unknown) "$it  ·  Converted to $kind" else it }
         ui.horizontal().apply {
             gravity = android.view.Gravity.CENTER_VERTICAL
             background = ui.rounded(tone.container, 50)

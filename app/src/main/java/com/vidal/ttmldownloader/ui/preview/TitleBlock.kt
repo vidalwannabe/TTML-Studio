@@ -30,6 +30,8 @@ internal class TitleBlock(
         addView(cover)
         addView(text)
         title.maxLines = MAX_LINES
+        // Sem o espaço extra da fonte em cima: o topo das letras fica na altura do topo da capa
+        title.includeFontPadding = false
         title.ellipsize = android.text.TextUtils.TruncateAt.END
     }
 
@@ -56,13 +58,16 @@ internal class TitleBlock(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val unbounded = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-        // A capa depende da altura do texto, e a largura do texto depende da capa: duas passadas bastam
+        // A capa tem a altura do texto (em cima alinhada ao título, embaixo à pill, como no cartão do
+        // Now playing), e a largura do texto depende da capa: repete até a medida parar de mudar
         var side = maxCover
-        repeat(2) {
+        for (i in 0 until 6) {
             val w = maxOf(0, width - gap - side)
             fitTitle(w)
             text.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), unbounded)
-            side = text.measuredHeight.coerceIn(minCover, maxCover)
+            val next = text.measuredHeight.coerceIn(minCover, maxCover)
+            if (next == side) break
+            side = next
         }
         val w = maxOf(0, width - gap - side)
         fitTitle(w)
