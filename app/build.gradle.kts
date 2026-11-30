@@ -11,8 +11,8 @@ android {
         applicationId = "com.vidal.ttmldownloader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 56
-        versionName = "3.80"
+        versionCode = 57
+        versionName = "3.88"
     }
 
     buildTypes {

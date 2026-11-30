@@ -6,6 +6,11 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.88" to listOf(
+            "While you drag the song position on the lyrics screen, the lyrics scroll along with it.",
+            "With a filter on, each artist and album in the list shows how many of its lyrics (or songs) match the filter.",
+            "Fixed the download progress on the lyrics screen pushing the delete button off the screen.",
+        ),
         "3.80" to listOf(
             "Now playing only follows songs playing from files on your device. Streaming apps and streamed tracks (Spotify, YouTube, Apple Music and others) are ignored.",
         ),

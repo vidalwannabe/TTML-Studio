@@ -82,6 +82,11 @@ class LyricsPreviewActivity : Activity() {
     private var scrollAnim: android.animation.ValueAnimator? = null
     private lateinit var time: TextView
     private var dragging = false
+    /** Posição do slider enquanto ele é arrastado. */
+    private var dragPos = 0L
+    /** Ponto escolhido no slider até o player chegar nele (ou até [seekUntil]). */
+    private var seekTarget: Long? = null
+    private var seekUntil = 0L
     private var shownPlaying: Boolean? = null
 
     // Arquivo de letra aberto
@@ -203,9 +208,23 @@ class LyricsPreviewActivity : Activity() {
             setColors(p.primary, p.secondaryContainer)
             step = 5000
             contentDescription = "Song position"
-            onChange = { v, fromUser -> if (fromUser) time.text = fmt(v.toLong()) + " / " + fmt(playback?.duration() ?: 0L) }
-            onStart = { dragging = true }
-            onStop = { dragging = false; playback?.seekTo(progress.toLong()); update() }
+            // Arrastando, a letra acompanha a posição do slider ([update] usa [dragPos])
+            onChange = { v, fromUser ->
+                if (fromUser) {
+                    time.text = fmt(v.toLong()) + " / " + fmt(playback?.duration() ?: 0L)
+                    if (dragging) { dragPos = v.toLong(); update() }
+                }
+            }
+            onStart = { dragPos = progress.toLong(); dragging = true }
+            onStop = {
+                dragging = false
+                // O player leva um instante para chegar ao ponto novo: até lá, a letra fica nele
+                // (sem voltar para a linha antiga por um momento)
+                seekTarget = progress.toLong(); seekUntil = SystemClock.uptimeMillis() + 1000
+                playback?.seekTo(progress.toLong()); update()
+                // A letra já está perto: só assenta na linha do momento
+                lineViews.getOrNull(current)?.let { scrollTo(it) }
+            }
         }
         time = ui.text("0:00", 13f, p.onSurfaceVariant).apply { fontFeatureSettings = "tnum" }
         val controls = ui.horizontal().apply {
@@ -258,20 +277,21 @@ class LyricsPreviewActivity : Activity() {
                 alpha = 0f; visibility = View.GONE
                 addView(dlBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))
             }
-            // A caixa vai do tamanho do botão ([dlGrow] = 0) a todo o espaço entre o voltar e o apagar
-            // ([dlGrow] = 1). A barra (que ocupa toda a largura que recebe) é medida na largura da
-            // caixa, então nunca empurra o apagar para fora da tela
+            // A caixa vai do tamanho do botão ([dlGrow] = 0) até a margem direita ([dlGrow] = 1): baixando,
+            // ela ocupa o espaço entre o voltar e a borda, e o apagar some (o lugar dele encolhe junto,
+            // [delSlot]). A barra (que ocupa toda a largura que recebe) é medida na largura da caixa.
+            // Numa linha com espaço flexível, o Android passa a largura inteira da linha (sem descontar
+            // o voltar), então o voltar e a folga entram na conta aqui
             dlBox = object : android.widget.FrameLayout(context) {
                 override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                     val h = ui.dp(48)
                     dlButton.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
                     val btn = dlButton.measuredWidth
-                    // Espaço livre: o que sobra depois do voltar, menos a folga dele e o apagar
-                    val room = MeasureSpec.getSize(widthMeasureSpec) - ui.dp(8) - if (hasFile) ui.dp(48 + 8) else 0
-                    // A mola passa um pouco do alvo: limitada, a caixa não cobre o apagar nem fica menor que o botão
-                    val w = btn + (maxOf(room, btn) - btn) * dlGrow.coerceIn(0f, 1f)
-                    dlProgress.measure(MeasureSpec.makeMeasureSpec(w.toInt(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
-                    setMeasuredDimension(w.toInt(), h)
+                    val full = MeasureSpec.getSize(widthMeasureSpec) - ui.dp(48 + 8)
+                    // A mola passa um pouco do alvo: limitada, a caixa não passa da margem nem fica menor que o botão
+                    val w = (btn + (maxOf(full, btn) - btn) * dlGrow.coerceIn(0f, 1f)).toInt()
+                    dlProgress.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+                    setMeasuredDimension(w, h)
                 }
             }.apply {
                 addView(dlProgress, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -279,11 +299,25 @@ class LyricsPreviewActivity : Activity() {
                 addView(dlButton, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(48), Gravity.END))
             }
             addView(dlBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(48)))
-            if (hasFile) addView(ui.hgap(8))
-            if (hasFile) addView(ui.iconButton(R.drawable.ic_delete, p.error, "Delete lyrics", p.errorContainer).apply {
-                setOnClickListener { confirmDelete() }
-                ui.squish(this)
-            })
+            // Folga + apagar, num espaço que encolhe enquanto a caixa cresce (o apagar some com fade
+            // antes de o espaço acabar, encostado à direita)
+            if (hasFile) {
+                deleteButton = ui.iconButton(R.drawable.ic_delete, p.error, "Delete lyrics", p.errorContainer).apply {
+                    setOnClickListener { confirmDelete() }
+                    ui.squish(this)
+                }
+                delSlot = object : android.widget.FrameLayout(context) {
+                    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                        val h = ui.dp(48)
+                        deleteButton!!.measure(MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+                        setMeasuredDimension((ui.dp(48 + 8) * (1f - dlGrow.coerceIn(0f, 1f))).toInt(), h)
+                    }
+                }.apply {
+                    clipChildren = true
+                    addView(deleteButton, android.widget.FrameLayout.LayoutParams(ui.dp(48), ui.dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
+                }
+                addView(delSlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(48)))
+            }
         }
         // Capa e título lado a lado; embaixo do título, o álbum e a pill da sincronia
         // Título do nome do arquivo até a tag chegar ([loadTagTitle])
@@ -322,7 +356,7 @@ class LyricsPreviewActivity : Activity() {
             if (text != null) addView(com.vidal.ttmldownloader.ui.FlowRow(context, ui.dp(6), ui.dp(6)).apply {
                 // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
                 val converted = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.convertedTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.convertedLrc(text)
-                syncPill = ui.pill("$format  ·  $kind" + if (converted) "  ·  Converted to $format" else "", syncTone)
+                syncPill = ui.lyricPill(format, kind + if (converted) "  ·  Converted to $format" else "", syncTone)
                 addView(syncPill)
                 val byApp = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.inTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.inLrc(text)
                 if (byApp) addView(ui.pill("by app", com.vidal.ttmldownloader.ui.Tone(ui.alpha(p.primary, 0.12f), p.primary)).apply {
@@ -775,8 +809,10 @@ class LyricsPreviewActivity : Activity() {
         @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
 
-    /** Quanto a caixa do download cresceu: 0 = tamanho do botão; 1 = todo o espaço livre da barra. */
+    /** Quanto a caixa do download cresceu: 0 = tamanho do botão; 1 = até a margem direita (sem o apagar). */
     private var dlGrow = 0f
+    private var deleteButton: View? = null
+    private var delSlot: View? = null
     private var dlGrowAnim: android.animation.ValueAnimator? = null
 
     /**
@@ -792,11 +828,17 @@ class LyricsPreviewActivity : Activity() {
         // Encolhendo, o botão só volta perto do fim, quando a caixa já está quase no tamanho dele
         inn.animate().alpha(1f).setStartDelay(if (show) 80 else 260).setDuration(200).withEndAction(null).start()
         dlButton.isEnabled = !show
+        deleteButton?.isEnabled = !show
         dlGrowAnim?.cancel()
         dlGrowAnim = android.animation.ValueAnimator.ofFloat(dlGrow, if (show) 1f else 0f).apply {
             duration = 500
             interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(500)
-            addUpdateListener { dlGrow = it.animatedValue as Float; dlBox.requestLayout() }
+            addUpdateListener {
+                dlGrow = it.animatedValue as Float
+                // O apagar some na primeira metade do caminho (e volta na última, encolhendo)
+                deleteButton?.alpha = (1f - dlGrow * 2f).coerceIn(0f, 1f)
+                dlBox.requestLayout(); delSlot?.requestLayout()
+            }
             start()
         }
     }
@@ -922,7 +964,13 @@ class LyricsPreviewActivity : Activity() {
     /** Destaca a linha e as palavras do momento (com o ajuste de tempo) e rola a letra até ela. */
     private fun update() {
         val pb = playback ?: return
-        val real = pb.position()
+        // Arrastando o slider, a letra segue a posição dele, e não a da música
+        val real = if (dragging) dragPos else {
+            val now = pb.position()
+            val target = seekTarget
+            if (target != null && abs(now - target) > 1500 && SystemClock.uptimeMillis() < seekUntil) target
+            else { seekTarget = null; now }
+        }
         // O player de outro app pode tocar e pausar sozinho: o botão acompanha
         if (follow) { val now = pb.isPlaying(); if (now != shownPlaying) setPlayIcon(now) }
         if (!dragging) {
@@ -941,8 +989,9 @@ class LyricsPreviewActivity : Activity() {
             // Pulos para trás ou para frente: repinta todas (as que passaram, a do momento e as próximas)
             restyle()
             if (animate) zoom()
-            lineViews.getOrNull(idx)?.let { scrollTo(it) }
+            if (!dragging) lineViews.getOrNull(idx)?.let { scrollTo(it) }
         }
+        if (dragging) dragScroll(pos)
         // Por palavra: as palavras já cantadas ficam na cor de destaque; as outras, no cinza das próximas linhas
         val line = lines.getOrNull(idx) ?: return
         if (line.words.isEmpty()) return
@@ -973,6 +1022,32 @@ class LyricsPreviewActivity : Activity() {
             addUpdateListener { scroll.scrollTo(0, it.animatedValue as Int) }
             start()
         }
+    }
+
+    /**
+     * Rolagem contínua enquanto o slider é arrastado: entre duas linhas, a letra fica no ponto do
+     * caminho que corresponde ao tempo (na metade do tempo entre a linha 5 e a 6, na metade da
+     * distância entre elas). Antes da primeira linha, vai do topo até ela.
+     */
+    private fun dragScroll(pos: Long) {
+        // Letra sem tempos: não há para onde rolar (a pessoa rola com o dedo)
+        if (lineViews.isEmpty() || lines.none { it.startMs != null }) return
+        val idx = LyricsTimeline.currentLine(lines, pos)
+        fun startOf(i: Int) = lines.getOrNull(i)?.startMs
+        fun topOf(i: Int) = lineViews.getOrNull(i)?.top?.toFloat()
+        val fromY: Float; val toY: Float; val fromT: Long; val toT: Long?
+        if (idx < 0) {
+            fromY = ui.dp(8).toFloat(); toY = topOf(0) ?: return; fromT = 0L; toT = startOf(0)
+        } else {
+            fromY = topOf(idx) ?: return; fromT = startOf(idx) ?: return
+            // Próxima linha com tempo (linhas sem tempo não entram na conta)
+            var j = idx + 1
+            while (j < lines.size && startOf(j) == null) j++
+            toY = topOf(j) ?: fromY; toT = startOf(j)
+        }
+        val frac = if (toT != null && toT > fromT) ((pos - fromT).toFloat() / (toT - fromT)).coerceIn(0f, 1f) else 0f
+        scrollAnim?.cancel()
+        scroll.scrollTo(0, maxOf(0, (fromY + (toY - fromY) * frac).toInt() - ui.dp(8)))
     }
 
     // ---------------------------------------------------------------- animação das letras

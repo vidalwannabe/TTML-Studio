@@ -366,7 +366,7 @@ class TrackAdapter(
 
     // ---------------------------------------------------------------- cabeçalho do grupo (artista ou álbum)
 
-    private class GroupHolder(val row: LinearLayout, val cover: ImageView, val title: TextView, val sub: TextView, val pill: LinearLayout, val chevron: ImageView) {
+    private class GroupHolder(val row: LinearLayout, val cover: ImageView, val title: TextView, val sub: TextView, val match: TextView, val pill: LinearLayout, val chevron: ImageView) {
         var lastPill = ""
         var lastKey: String? = null
     }
@@ -390,14 +390,16 @@ class TrackAdapter(
             }
             val title = ui.text("", 15.5f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
             val sub = ui.text("", 13f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+            // Terceira linha, só com um filtro escolhido: quantas do grupo batem com ele
+            val match = ui.text("", 13f, p.primary, ui.medium).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; visibility = View.GONE }
             val pill = ui.horizontal()
             // Seta num círculo tonal (M3 Expressive), da cor do fundo da tela
             val chevron = ui.iconButton(R.drawable.ic_chevron_right, p.onSurfaceVariant, "Open or close", p.bg, 40)
             row.addView(cover); row.addView(ui.hgap(14))
-            row.addView(ui.vertical().apply { addView(title); addView(sub) }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(ui.vertical().apply { addView(title); addView(sub); addView(match) }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(pill); row.addView(ui.hgap(6)); row.addView(chevron)
             addView(row, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            tag = GroupHolder(row, cover, title, sub, pill, chevron)
+            tag = GroupHolder(row, cover, title, sub, match, pill, chevron)
         }
         outer.setPadding(ui.dp(INDENT * r.depth), outer.paddingTop, 0, 0)
         val h = outer.tag as GroupHolder
@@ -449,6 +451,14 @@ class TrackAdapter(
         }
         // Seleção do grupo: todo marcado = fundo de destaque; parte marcada = etiqueta com o número
         val shown = r.tracks.filter { matches(it) }
+        // Com um filtro (chip) escolhido: "123 lyrics match filter"; quando alguma das músicas que
+        // batem não tem letra (Missing, Errors, pastas), conta músicas
+        if (filter != Filter.ALL || multi.isNotEmpty()) {
+            val n = shown.size
+            val word = if (shown.all { it.hasLyrics }) (if (n == 1) "lyric" else "lyrics") else (if (n == 1) "song" else "songs")
+            h.match.text = "$n $word ${if (n == 1) "matches" else "match"} filter"
+            h.match.visibility = View.VISIBLE
+        } else h.match.visibility = View.GONE
         val sel = shown.count { keyOf(it) in selected }
         val allSel = sel > 0 && sel == shown.size
         fillSegment(row, if (allSel) p.primaryContainer else p.surface, segment, Ui.BIG, animate = sameGroup, rowKey = "g:" + r.key)
@@ -493,7 +503,7 @@ class TrackAdapter(
 
     // ---------------------------------------------------------------- música
 
-    private class SongHolder(val badge: ImageView, val byApp: TextView, val title: TextView, val status: TextView, val tags: LinearLayout, val ttml: LyricTag, val lrc: LyricTag, val instr: TextView, val edit: ImageView) {
+    private class SongHolder(val badge: ImageView, val byApp: TextView, val title: TextView, val status: TextView, val tags: ViewGroup, val ttml: LyricTag, val lrc: LyricTag, val instr: TextView, val edit: ImageView) {
         var lastKey: String? = null
         var lastState: State? = null
         var lastSelKey: String? = null
@@ -694,27 +704,24 @@ class TrackAdapter(
             val badge = ui.badge(R.drawable.ic_music, Tone(p.surfaceVariant, p.onSurfaceVariant), 34, 18)
             val title = ui.text("", 15f, p.onSurface, ui.medium).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
             val status = ui.text("", 13f, p.onSurfaceVariant, ui.medium).apply { maxLines = 3 }
-            val tags = ui.horizontal()
+            // Pills numa fileira que quebra para a linha de baixo quando não cabem
+            val tags = com.vidal.ttmldownloader.ui.FlowRow(ui.ctx, ui.dp(6), ui.dp(6))
             val ttmlTag = LyricTag("TTML")
             val lrcTag = LyricTag("LRC")
             tags.addView(ttmlTag.box)
-            tags.addView(lrcTag.box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(6) })
+            tags.addView(lrcTag.box)
             // Sem letra e instrumental no LRCLIB: pill rosa
             val instr = ui.pill("Instrumental", Tone(p.pinkContainer, p.pink)).apply { visibility = View.GONE }
             tags.addView(instr)
-            // Embaixo do ícone de estado: "by app" quando a letra foi baixada por este app
-            val byApp = ui.text("by app", 10f, p.primary, ui.medium).apply {
-                background = ui.rounded(ui.alpha(p.primary, 0.12f), 50)
-                setPadding(ui.dp(6), ui.dp(1), ui.dp(6), ui.dp(2))
+            // Depois das pills de formato: "by app" quando a letra foi baixada por este app (igual à
+            // da tela de letra)
+            val byApp = ui.pill("by app", Tone(ui.alpha(p.primary, 0.12f), p.primary)).apply {
                 maxLines = 1
                 contentDescription = "Downloaded by TTML Downloader"
                 visibility = View.GONE
             }
-            addView(ui.vertical().apply {
-                gravity = android.view.Gravity.CENTER_HORIZONTAL
-                addView(badge)
-                addView(byApp, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
-            })
+            tags.addView(byApp)
+            addView(badge)
             addView(ui.hgap(12))
             addView(ui.vertical().apply {
                 addView(title); addView(status)
@@ -758,7 +765,6 @@ class TrackAdapter(
         h.ttml.bind(k, t.ttmlId != null, t.ttmlFacts)
         h.lrc.label(t.lrcName)
         h.lrc.bind(k, t.lrcId != null, t.lrcFacts)
-        (h.lrc.box.layoutParams as? LinearLayout.LayoutParams)?.leftMargin = if (t.ttmlId != null) ui.dp(6) else 0
         val instrumental = !t.hasLyrics && (t.instrumental || t.state == State.INSTRUMENTAL)
         h.instr.visibility = if (instrumental) View.VISIBLE else View.GONE
         h.tags.visibility = if (t.hasLyrics || instrumental) View.VISIBLE else View.GONE

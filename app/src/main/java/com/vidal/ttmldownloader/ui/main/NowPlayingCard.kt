@@ -249,16 +249,7 @@ internal class NowPlayingCard(private val a: MainActivity) {
             facts.sync == Sync.LINE -> "Line synced"
             else -> "Plain lyrics"
         }?.let { if (facts?.converted == true && !facts.unknown) "$it  ·  Converted to $kind" else it }
-        ui.horizontal().apply {
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            background = ui.rounded(tone.container, 50)
-            setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4))
-            addView(ui.text(format, 12.5f, tone.content, ui.medium))
-            if (sync != null) {
-                addView(ui.text("·", 12.5f, ui.alpha(tone.content, 0.6f), ui.medium), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(5); rightMargin = ui.dp(5) })
-                addView(ui.text(sync, 12.5f, ui.alpha(tone.content, 0.85f)))
-            }
-        }
+        ui.lyricPill(format, sync, tone)
     }
 
     private fun open() = with(a) {

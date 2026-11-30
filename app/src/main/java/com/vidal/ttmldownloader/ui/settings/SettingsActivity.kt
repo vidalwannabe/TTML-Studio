@@ -143,14 +143,14 @@ class SettingsActivity : Activity() {
             val syncValues = listOf("word", "line", "plain")
             ui.addRow(this, ui.choiceRow(
                 "Sync preference",
-                "Lyrics with more sync than this are converted down. Line synced falls back to plain lyrics.",
+                "",
                 listOf("Word synced", "Line synced", "Plain lyrics"),
                 syncValues.indexOf(syncPref).coerceAtLeast(0),
             ) { syncPref = syncValues[it]; commit() })
             val typeValues = listOf("both", "ttml", "lrc")
             ui.addRow(this, ui.choiceRow(
                 "Lyrics type",
-                "TTML comes first. With TTML or LRC, lyrics in the other format are converted. Converting to LRC leaves out background vocals and singers.",
+                "In both, TTML is preferred.",
                 listOf("Both", "TTML", "LRC"),
                 typeValues.indexOf(lyricsType).coerceAtLeast(0),
             ) { lyricsType = typeValues[it]; commit() })
@@ -211,7 +211,7 @@ class SettingsActivity : Activity() {
                 )))
             })
             // Now playing: o que outro app está tocando, no topo da lista e na tela de letra (pede o acesso a notificações)
-            npRow = ui.switchRow("Now playing", "Show the song playing in other apps at the top of the list, and follow it on the lyrics screen. Needs notification access.", nowPlaying) { on ->
+            npRow = ui.switchRow("Now playing", "Show the song playing in other apps at the top of the list. Needs notification access.", nowPlaying) { on ->
                 if (on && !com.vidal.ttmldownloader.nowplaying.NowPlaying.isGranted(this@SettingsActivity)) askNotificationAccess()
                 else { nowPlaying = on; commit() }
             }

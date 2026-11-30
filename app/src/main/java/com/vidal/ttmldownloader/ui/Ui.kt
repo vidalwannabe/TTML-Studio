@@ -301,6 +301,22 @@ class Ui(val ctx: Context, val p: Palette) {
         setPadding(dp(10), dp(4), dp(10), dp(4))
     }
 
+    /**
+     * Etiqueta de uma letra: o formato em negrito e, depois de um "·", a sincronia sem negrito e um
+     * pouco mais clara ("TTML · Word synced"). Usada no cartão Now playing e na tela de letra.
+     */
+    fun lyricPill(format: String, sync: String?, tone: Tone): LinearLayout = horizontal().apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = rounded(tone.container, 50)
+        setPadding(dp(10), dp(4), dp(10), dp(4))
+        addView(text(format, 12.5f, tone.content, medium))
+        if (sync != null) {
+            addView(text("·", 12.5f, alpha(tone.content, 0.6f), medium), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(5); rightMargin = dp(5) })
+            addView(text(sync, 12.5f, alpha(tone.content, 0.85f)))
+        }
+        contentDescription = if (sync != null) "$format, $sync" else format
+    }
+
     /** Botão grande, cheio, em formato de pílula. */
     fun primaryButton(label: String, res: Int): LinearLayout = button(label, res, Tone(p.primary, p.onPrimary), 56, 17f)
 
@@ -632,7 +648,8 @@ class Ui(val ctx: Context, val p: Palette) {
             setOnClickListener(open)
             addView(vertical().apply {
                 addView(text(title, 15.5f, p.onSurface, medium))
-                addView(text(subtitle, 13.5f, p.onSurfaceVariant))
+                // Sem subtítulo, só o título (sem uma linha em branco embaixo)
+                if (subtitle.isNotEmpty()) addView(text(subtitle, 13.5f, p.onSurfaceVariant))
             }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(hgap(12))
             addView(button)
