@@ -129,6 +129,14 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // O ícone pediu uma tela nova, mas o app já está aberto (aberto antes pelo botão "Abrir" do
+        // instalador ou pelo adb, que não marcam a abertura como do ícone): fecha esta e volta para
+        // a que já existe. Sem isso, cada toque no ícone empilhava outra tela principal, que começava
+        // do zero (a lista pulava ao montar). Com finish() no onCreate, o Android pula onStart/onStop.
+        if (!isTaskRoot && intent?.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            finish()
+            return
+        }
         CrashLog.install(this)
         ui = Ui(this, Palette(this))
         reloadFolders()

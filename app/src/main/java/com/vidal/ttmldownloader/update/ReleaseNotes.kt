@@ -6,6 +6,9 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.124" to listOf(
+            "Opening the app from its icon goes back to the screen that was already open, instead of opening another copy on top.",
+        ),
         "3.123" to listOf(
             "The list stays at the top when you come back to the app.",
         ),
