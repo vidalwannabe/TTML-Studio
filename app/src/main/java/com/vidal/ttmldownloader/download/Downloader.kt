@@ -496,23 +496,18 @@ class Downloader(private val ctx: Context) {
      * e ela não ([LyricsMerge]). Devolve a letra e o que entrou.
      */
     private fun mergeExisting(t: Track, text: String, ttml: Boolean, voices: Boolean): Pair<String, List<String>> {
-        var out = text
-        val kept = linkedSetOf<String>()
-        var uncensored = 0
         val olds = listOfNotNull(
             t.ttmlId?.let { id -> readDecoded(t, id)?.let { t.ttmlFile to it } },
             t.lrcId?.let { id -> readDecoded(t, id)?.let { t.lrcFile to it } },
         )
-        for ((name, old) in olds) {
-            val r = try { LyricsMerge.merge(out, ttml, name, old, voices) } catch (_: Exception) { continue }
-            out = r.text; uncensored += r.uncensored
-            kept += r.added.filter { !it.endsWith("censored word") && !it.endsWith("censored words") }
+        if (olds.isEmpty()) return text to emptyList()
+        val r = try { LyricsMerge.mergeAll(text, ttml, olds, voices) } catch (_: Exception) { return text to emptyList() }
+        val kept = r.added.toMutableList()
+        if (r.uncensored > 0) {
+            c.uncensored += r.uncensored; Job.uncensoredTracks += t
+            kept += "${r.uncensored} uncensored " + if (r.uncensored == 1) "word" else "words"
         }
-        if (uncensored > 0) {
-            c.uncensored += uncensored; Job.uncensoredTracks += t
-            kept += "$uncensored uncensored " + if (uncensored == 1) "word" else "words"
-        }
-        return out to kept.toList()
+        return r.text to kept
     }
 
     private fun syncOf(text: String, isTtml: Boolean): Sync =
