@@ -116,7 +116,10 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     /** Apagando letras (a tela fica ocupada como numa procura). */
     internal var deleting = false
     /** Procurando músicas ([ScanJob], fora da tela) ou apagando letras. */
-    internal val scanning get() = ScanJob.running || deleting
+    internal val scanning get() = ScanJob.running || deleting || settling
+    /** Fim do scan, esperando as tags e as capas das primeiras linhas ([onScanDone]): a tela continua em "Looking for songs…". */
+    internal var settling = false
+    private var settleToken: Any? = null
     internal var wasRunning = false
     internal val running get() = labRunning ?: Job.running
     /** Cena de teste do laboratório de movimento ([MotionLab]): finge um download rodando ou parado. */
@@ -458,14 +461,30 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     /** A procura terminou ([ScanJob] já pôs as músicas em [Job.tracks]). */
     override fun onScanDone(r: Scanner.Result, full: Boolean) {
         adapter.invalidate()
-        // A lista nova entra animada (as linhas que continuam deslizam, as novas sobem com fade)
-        adapter.refreshAnimated()
+        r.errors.firstOrNull()?.let { toast("Can't open $it") }
+        // A tela continua em "Looking for songs…" (e a lista como estava) até as tags e as capas das
+        // primeiras linhas chegarem; depois a lista aparece uma vez só, já com os nomes e as capas
+        // certos. Antes, ela entrava agrupada pelas pastas e se refazia logo depois.
+        val token = Any(); settleToken = token
+        settling = true; adapter.holding = true
         // Agrupando por tags: lê as tags das músicas novas (no Rescan, pedindo ao Android que releia as que mudaram)
-        loadTags(refresh = full)
+        loadTags(refresh = full) {
+            // Os grupos são refeitos com as tags lidas antes de escolher as capas a esperar
+            if (settleToken === token) { adapter.invalidate(); covers.preload(adapter.leadTracks(LEAD_ROWS)) { if (settleToken === token) settle() } }
+        }
+        // Nada segura a lista por mais de 5 s
+        list.postDelayed({ if (settleToken === token) settle() }, 5000)
+    }
+
+    /** Tudo pronto depois do scan: a lista nova entra animada (as linhas que continuam deslizam, as novas sobem com fade). */
+    private fun settle() {
+        settleToken = null; settling = false; adapter.holding = false
+        if (isDestroyed) return
+        adapter.invalidate()
+        adapter.refreshAnimated()
         adapter.prewarm()
         renderLayout()
         header.updateRescanButton()
-        r.errors.firstOrNull()?.let { toast("Can't open $it") }
         if (ScanJob.running) return // outra procura agendada já começou
         // Pastas mudaram em Settings durante a procura: procura de novo
         if (Job.needsRescan) { Job.needsRescan = false; rescan() }
@@ -476,14 +495,17 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
      * thread principal e regrupa a lista. Com [refresh] (Rescan), o Android relê antes as músicas
      * modificadas depois de indexadas.
      */
-    internal fun loadTags(refresh: Boolean) {
-        if (!adapter.byTags || tracks.isEmpty()) return
+    internal fun loadTags(refresh: Boolean, done: () -> Unit = {}) {
+        if (!adapter.byTags || tracks.isEmpty()) { done(); return }
         com.vidal.ttmldownloader.scan.TagIndex.loadAsync(this, tracks.toList(), refresh) { r ->
-            if (isDestroyed || !r.ok) return@loadAsync
+            if (isDestroyed) return@loadAsync
+            if (!r.ok) { done(); return@loadAsync }
             // Músicas relidas pelo Android: as capas embutidas dos álbuns delas (sem imagem na
             // pasta) são lidas de novo, com a miniatura nova
             for (t in r.reread.filter { it.coverId == null }.distinctBy { it.albumKey }) covers.forget(t.albumKey, null)
-            adapter.invalidate(); adapter.refreshAnimated(); header.renderLibrary()
+            // No fim do scan, quem mostra a lista é o [settle], depois das capas
+            if (!settling) { adapter.invalidate(); adapter.refreshAnimated(); header.renderLibrary() }
+            done()
             // Com as tags, os álbuns ganham outras chaves (a pré-carga do scan usou as das pastas):
             // carrega de novo as capas de todos, por trás, para nenhuma aparecer depois ao rolar
             val all = tracks.toList()
@@ -729,6 +751,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     internal fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     companion object {
+        /** Grupos do topo da lista cujas capas o fim do scan espera (mais que os que cabem na tela). */
+        private const val LEAD_ROWS = 16
         private const val PERMISSION_TAGS = 6
     }
 }

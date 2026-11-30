@@ -16,7 +16,7 @@ import com.vidal.ttmldownloader.ui.preview.LyricsPreviewActivity
 /**
  * Cartão do Now playing no topo da home (Settings › Tweaks › Now playing): a capa (quadrado de
  * cantos arredondados), o título, o artista, o player e o estado da letra. Tocar abre a letra
- * seguindo o player; sem letra, um botão baixa só aquela música; fora da biblioteca, avisa.
+ * seguindo o player; sem letra, um botão baixa só aquela música; fora da biblioteca, não aparece.
  */
 internal class NowPlayingCard(private val a: MainActivity) {
 
@@ -124,6 +124,8 @@ internal class NowPlayingCard(private val a: MainActivity) {
         val key = np.key + "|" + tracks.size
         if (key != matchKey) { matchKey = key; matched = if (demo != null) demoMatch else NowPlaying.match(np, tracks.toList()) }
         val t = matched
+        // Fora da biblioteca: o cartão não aparece (o exemplo do laboratório de movimento continua)
+        if (t == null && demo == null) { view.removeCallbacks(hideLater); ui.expand(frame, false); shownSong = null; return }
         // Outra música no mesmo cartão: a antiga sai (capa, textos e etiqueta somem deslizando 12 dp
         // para a esquerda em 100 ms) e a nova entra da direita (240 ms, mola), sem trocar de uma vez
         val songChanged = shownSong != null && shownSong != np.key && frame.visibility == View.VISIBLE

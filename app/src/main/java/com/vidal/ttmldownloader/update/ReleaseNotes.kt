@@ -6,6 +6,10 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.115" to listOf(
+            "The Now playing card no longer shows up for songs that aren't in your library.",
+            "After a scan, the song list shows up once, with names and covers already loaded, instead of changing right after appearing.",
+        ),
         "3.111" to listOf(
             "New Appearance section in Settings: choose Light, Dark or Follow system, and Pure black moved there.",
             "While searching, artists and albums can be closed again; changing the search opens them all.",

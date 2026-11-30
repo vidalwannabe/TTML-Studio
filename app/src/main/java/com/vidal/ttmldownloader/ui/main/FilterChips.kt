@@ -114,6 +114,8 @@ internal class FilterChips(private val a: MainActivity) {
      * escolhidos). Tocar num chip escolhido desmarca; sem nenhum, o All volta.
      */
     fun renderChips(): Unit = with(a) {
+        // Fim do scan esperando tags e capas: os chips também esperam (mudam junto com a lista)
+        if (settling) return
         val all = filters()
         // O filtro escolhido sumiu (pasta removida): volta para All
         val keys = all.map { it.key }.toSet()

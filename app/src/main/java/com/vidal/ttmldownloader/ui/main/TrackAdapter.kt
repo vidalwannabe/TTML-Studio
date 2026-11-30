@@ -262,6 +262,7 @@ class TrackAdapter(
      * lugar novo e as que chegam entram com fade, em vez de a lista trocar de uma vez.
      */
     private fun changed() {
+        if (holding) return
         val lv = listView
         if (lv == null || !lv.isLaidOut || !lv.isShown) { rebuild(); return }
         lastFlipAt = android.os.SystemClock.uptimeMillis()
@@ -269,6 +270,7 @@ class TrackAdapter(
     }
 
     fun refresh() {
+        if (holding) { notifyDataSetChanged(); return }
         // Lista vazia ganhando músicas (fim do scan, pastas novas): as linhas entram com fade e um
         // deslize curto, uma depois da outra, em vez de surgirem de uma vez
         val lv = listView
@@ -286,9 +288,27 @@ class TrackAdapter(
     /** Atualiza a lista animando a mudança (fim do scan, tags lidas): as linhas deslizam e as novas entram. */
     fun refreshAnimated() = changed()
 
+    /**
+     * Fim do scan, esperando as tags e as capas: as linhas ficam como estão (vazias, na primeira
+     * abertura) e nada as refaz, nem a leitura da sincronia em segundo plano. Sem isso, a lista
+     * aparecia agrupada pelas pastas e se refazia logo depois com as tags e as capas novas.
+     */
+    var holding = false
+
+    /**
+     * Primeira música de cada um dos [n] primeiros grupos, na ordem que a lista vai mostrar: as
+     * capas das linhas que aparecem primeiro (no artista, a do primeiro álbum).
+     */
+    fun leadTracks(n: Int): List<Track> {
+        regroup()
+        val groups = if (byTags) artistGroups.map { it.first.value } else albumGroups.map { it.value }
+        return groups.asSequence().filter { g -> g.any { matches(it) } }.take(n).map { it.first() }.toList()
+    }
+
     private var refreshing = false
 
     private fun rebuild() {
+        if (holding) { notifyDataSetChanged(); return }
         regroup()
         val out = mutableListOf<Row>()
         fun albums(groups: List<Map.Entry<String, List<Track>>>, depth: Int, parent: String?) {
@@ -509,7 +529,7 @@ class TrackAdapter(
             (if (allSel) ", selected" else if (sel > 0) ", $sel selected" else "") + ". Long press to select"
         // Toque: abre/fecha (ou, selecionando, marca o grupo). Toque longo: marca o grupo inteiro.
         row.setOnClickListener { if (selecting) toggleGroup(r.tracks) else expand() }
-        row.setOnLongClickListener { if (!canSelect()) return@setOnLongClickListener false; it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); toggleGroup(r.tracks); true }
+        row.setOnLongClickListener { if (!canSelect()) return@setOnLongClickListener false; toggleGroup(r.tracks); true }
         return outer
     }
 
@@ -817,7 +837,7 @@ class TrackAdapter(
         h.edit.setOnClickListener { if (selecting) toggle(t) else onSongClick(t) }
         // Toque no card: só marca durante a seleção (música sem letra não abre nada)
         row.setOnClickListener { if (selecting) toggle(t) }
-        row.setOnLongClickListener { if (!canSelect()) return@setOnLongClickListener false; it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); toggle(t); true }
+        row.setOnLongClickListener { if (!canSelect()) return@setOnLongClickListener false; toggle(t); true }
         return outer
     }
 

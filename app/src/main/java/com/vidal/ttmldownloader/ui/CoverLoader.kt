@@ -97,6 +97,22 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
         }
     }
 
+    /**
+     * Carrega na memória, por trás, a capa do álbum de cada música de [tracks] e chama [done] na
+     * thread principal quando todas chegarem (ou depois de 3 s, no máximo).
+     */
+    fun preload(tracks: List<Track>, done: () -> Unit) {
+        val albums = tracks.distinctBy { it.albumKey }
+        val tags = Track.useTags
+        Thread {
+            val workers = Executors.newFixedThreadPool(4)
+            for (t in albums) workers.execute { try { fetch(t.albumKey, t.tree, t.coverId, t.docId, if (tags) t.media?.id else null) } catch (_: Throwable) { } }
+            workers.shutdown()
+            try { workers.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS) } catch (_: InterruptedException) { }
+            main.post(done)
+        }.start()
+    }
+
     /** Lê a capa (memória, disco ou arquivo) e guarda na memória; null sem capa. Fora da thread principal. */
     private fun fetch(key: String, tree: Uri, coverId: String?, firstTrackId: String, mediaId: Long? = null): Bitmap? {
         val k = cacheKey(key, coverId)

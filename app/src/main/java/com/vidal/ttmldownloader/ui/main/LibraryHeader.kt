@@ -321,8 +321,11 @@ internal class LibraryHeader(private val a: MainActivity) {
     fun renderLibrary(): Unit = with(a) {
         npCard.render()
         val n = tracks.size
-        showScanCount()
         val kind = if (scanning) 0 else if (n == 0) 1 else 2
+        // Saindo da procura: o contador some na hora (com o fade, ele ainda ocupava a linha e o
+        // resumo novo quebrava em duas linhas por um instante)
+        if (kind != 0 && summaryKind == 0) { scanCount.animate().cancel(); scanCount.setTag(R.id.fade_target, false); scanCount.visibility = View.GONE; scanCount.alpha = 1f }
+        showScanCount()
         val summary = when {
             scanning -> "Looking for songs in your folders…"
             n == 0 -> "No songs yet."
