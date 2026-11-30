@@ -35,9 +35,12 @@ internal class DownloadDock(private val a: MainActivity) {
         // mola). Quando o botão de download cresce (volta a "Download lyrics"), ele já fica do
         // tamanho final e é revelado por um recorte que cresce: o texto nunca aparece cortado ("Do…").
         // Com o relatório na tela (fileira escondida), troca sem animar
+        // A transição roda em [buttonsInner], que não muda de lugar quando o cartão cresce: com a
+        // fileira como raiz, o ChangeBounds animava a própria fileira e travava o layout do cartão
+        // inteiro (suppressLayout) por 300 ms, e o progresso entrava de uma vez no fim
         if (swap && buttonsRow.isLaidOut && buttonsRow.visibility == View.VISIBLE && buttonsRow.getTag(R.id.fade_target) != false) {
-            android.transition.TransitionManager.endTransitions(buttonsRow)
-            android.transition.TransitionManager.beginDelayedTransition(buttonsRow, android.transition.TransitionSet().apply {
+            android.transition.TransitionManager.endTransitions(buttonsInner)
+            android.transition.TransitionManager.beginDelayedTransition(buttonsInner, android.transition.TransitionSet().apply {
                 ordering = android.transition.TransitionSet.ORDERING_TOGETHER
                 addTransition(android.transition.Fade(android.transition.Fade.OUT).setDuration(120))
                 addTransition(android.transition.ChangeBounds().apply { resizeClip = !running }.setDuration(300).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(300)))
@@ -53,7 +56,13 @@ internal class DownloadDock(private val a: MainActivity) {
         val r = if (partner) ui.segmentRadiiH(0, 2) else ui.segmentRadiiH(0, 1)
         if (!(download.getTag(R.id.shape_radii) as? FloatArray).contentEquals(r)) {
             ui.shape(download, r)
-            (download.getTag(R.id.tone_now) as? Tone)?.let { t -> download.background = ui.touchableShape(t.container, r, t.content) }
+            // Com a cor trocando (Download → Stop), só os cantos do fundo que está animando mudam:
+            // trocar o fundo inteiro aqui pulava direto para a cor final
+            val ripple = download.background as? android.graphics.drawable.RippleDrawable
+            val animating = (download.getTag(R.id.tone_anim) as? android.animation.Animator)?.isRunning == true
+            val inner = ripple?.takeIf { it.numberOfLayers > 0 }?.getDrawable(0) as? android.graphics.drawable.GradientDrawable
+            if (animating && inner != null) inner.cornerRadii = r
+            else (download.getTag(R.id.tone_now) as? Tone)?.let { t -> download.background = ui.touchableShape(t.container, r, t.content) }
         }
         val paused = Job.paused
         val tone = if (paused) Tone(p.successContainer, p.success) else Tone(p.warningContainer, p.warning)
@@ -141,12 +150,13 @@ internal class DownloadDock(private val a: MainActivity) {
             }
             ui.shape(pauseButton, ui.segmentRadiiH(1, 2))
             for (v in listOf(download, pauseButton, deleteButton)) ui.squish(v)
-            addView(buttonsRow.apply {
+            buttonsInner = ui.horizontal().apply {
                 addView(split, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 // Sem o botão de seleção: seleciona-se com o toque longo e o "Select all" da barra de cima
                 addView(ui.hgap(6))
                 addView(deleteButton)
-            })
+            }
+            addView(buttonsRow.apply { addView(buttonsInner, ui.lp()) })
         }
         fabBox = ui.vertical().apply {
             setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
@@ -162,7 +172,44 @@ internal class DownloadDock(private val a: MainActivity) {
         }
     }
 
-    /** O que o espaço de cima do cartão flutuante mostra agora. */
+    /**
+     * O cartão só aparece com músicas selecionadas, durante o download, com o relatório ou com o
+     * botão "Fix censored words" (sem seleção não dá para baixar). Entra subindo de baixo com fade
+     * e sai descendo; a lista ganha (ou perde) o espaço dele embaixo.
+     */
+    private var dockWanted: Boolean? = null
+
+    fun updateVisibility(): Unit = with(a) {
+        if (hold) return
+        val want = folders.isNotEmpty() && (running || adapter.selecting || dockMode() != Panel.NONE)
+        if (want == dockWanted) return
+        val first = dockWanted == null
+        dockWanted = want
+        fabBox.animate().cancel()
+        fun listRoom() = list.post {
+            val h = if (dockWanted == true) fabBox.height + ui.dp(4) else fabBox.paddingBottom + ui.dp(4)
+            list.setPadding(list.paddingLeft, list.paddingTop, list.paddingRight, h)
+        }
+        if (first || !fabBox.isAttachedToWindow || !(fabBox.parent as View).isLaidOut) {
+            fabBox.visibility = if (want) View.VISIBLE else View.GONE
+            fabBox.translationY = 0f; fabBox.alpha = 1f
+            fabBox.post { listRoom() }
+            return
+        }
+        if (want) {
+            fabBox.visibility = View.VISIBLE
+            fabBox.alpha = 0f
+            fabBox.translationY = ui.dp(96).toFloat()
+            fabBox.animate().translationY(0f).alpha(1f).setStartDelay(0).setDuration(400)
+                .setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(400)).withEndAction(null).start()
+            fabBox.post { listRoom() }
+        } else {
+            fabBox.animate().translationY(ui.dp(96).toFloat()).alpha(0f).setStartDelay(0).setDuration(220)
+                .setInterpolator(com.vidal.ttmldownloader.ui.Motion.effects(220))
+                .withEndAction { if (dockWanted == false) { fabBox.visibility = View.GONE; fabBox.translationY = 0f; listRoom() } }.start()
+        }
+    }
+
     /** Cena de teste do laboratório de movimento ([MotionLab]): o painel a mostrar. */
     var labPanel: Panel? = null
 
@@ -198,7 +245,11 @@ internal class DownloadDock(private val a: MainActivity) {
         } else report.applyReportOpen()
         if (mode == Panel.PROGRESS) updateProgress()
         paintDock(if (mode == Panel.REPORT || mode == Panel.FIX) p.surfaceLow else p.primaryContainer)
+        updateVisibility()
     }
+
+    /** Botões dentro da fileira ([buttonsRow]): a raiz da transição da troca deles. */
+    private lateinit var buttonsInner: LinearLayout
 
     /** Fundo do cartão flutuante; a troca de cor anima com a curva de efeito. */
     lateinit var dockBg: android.graphics.drawable.GradientDrawable

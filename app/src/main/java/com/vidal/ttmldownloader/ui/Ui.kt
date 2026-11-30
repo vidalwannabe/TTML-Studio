@@ -489,7 +489,7 @@ class Ui(val ctx: Context, val p: Palette) {
     /**
      * Troca o conteúdo de [box] (cartão do download, lista do relatório) sem sair dele:
      * 1. o conteúdo antigo some com fade em 90 ms, com a altura parada;
-     * 2. o novo entra (fade de 180 ms, depois de 60 ms) enquanto a altura vai da antiga para a nova
+     * 2. o novo entra (fade de 180 ms, logo em seguida) enquanto a altura vai da antiga para a nova
      *    em 300 ms com a mola espacial; sem conteúdo novo, a altura vai a zero e o [box] some.
      * Tudo acontece dentro do [box] (e do cartão, que corta pelos cantos): nada fica desenhado por
      * cima da tela. Antes, a transição automática do Android deixava o conteúdo que saía
@@ -522,7 +522,8 @@ class Ui(val ctx: Context, val p: Palette) {
             val w = if (box.width > 0) box.width else parent!!.width - parent.paddingLeft - parent.paddingRight
             box.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
             val to = if (content == null) 0 else box.measuredHeight
-            content?.let { c -> c.alpha = 0f; c.animate().alpha(1f).setStartDelay(60).setDuration(180).start() }
+            // Sem espera: o antigo já sumiu nos 90 ms antes (com a espera, o cartão ficava um instante vazio)
+            content?.let { c -> c.alpha = 0f; c.animate().alpha(1f).setStartDelay(0).setDuration(180).start() }
             val anim = android.animation.ValueAnimator.ofInt(from, to).apply {
                 duration = 300
                 interpolator = Motion.spatial(300)

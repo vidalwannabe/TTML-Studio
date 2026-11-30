@@ -309,6 +309,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         selText.text = plural(n, "lyric selected", "lyrics selected")
         deleteButton.contentDescription = if (n > 0) "Delete the selected lyrics" else "Delete all lyrics"
         dockCard.setDownloadButton()
+        // O cartão de download aparece com a primeira música selecionada e some sem nenhuma
+        dockCard.updateVisibility()
     }
 
     /** Voltar com músicas selecionadas: limpa a seleção em vez de sair. */
@@ -338,7 +340,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
      */
     internal fun renderLayout() {
         val none = folders.isEmpty()
-        fabBox.visibility = if (none) View.GONE else View.VISIBLE
         dockCard.updateDockButtons()
         libraryHeader.visibility = if (none) View.GONE else View.VISIBLE
         rescanButton.visibility = if (none) View.GONE else View.VISIBLE

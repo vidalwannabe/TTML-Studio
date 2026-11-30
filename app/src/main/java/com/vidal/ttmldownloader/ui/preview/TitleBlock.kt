@@ -26,8 +26,12 @@ internal class TitleBlock(
     private val title: TextView,
     private val gap: Int,
     private val coverSize: Int,
-    private val anchor: View? = null,
+    anchor: View? = null,
 ) : ViewGroup(ctx) {
+
+    /** Pill de formato: a base da capa fica na altura da base dela. Trocada com a letra nova. */
+    var anchor: View? = anchor
+        set(v) { field = v; requestLayout() }
 
     init {
         addView(cover)

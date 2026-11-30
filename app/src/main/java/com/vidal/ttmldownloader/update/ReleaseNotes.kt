@@ -6,6 +6,11 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.92" to listOf(
+            "Lyrics downloaded on the lyrics screen replace the old ones on the same screen, without reopening it.",
+            "The download card on the home screen only shows up when songs are selected. To download lyrics, select the songs first.",
+            "The download summary shows one pill per lyrics format and sync, like \"TTML · Word synced 3\".",
+        ),
         "3.88" to listOf(
             "While you drag the song position on the lyrics screen, the lyrics scroll along with it.",
             "With a filter on, each artist and album in the list shows how many of its lyrics (or songs) match the filter.",

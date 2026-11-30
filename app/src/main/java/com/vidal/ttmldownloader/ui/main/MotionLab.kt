@@ -13,7 +13,7 @@ import com.vidal.ttmldownloader.nowplaying.NowPlayingTrack
  *   adb shell am broadcast -a com.vidal.ttmldownloader.MOTION_LAB --es do <cena> [--es arg <valor>]
  *
  * Cenas: np_show, np_next, np_lyrics, np_download, np_hide (cartão Now playing com música de
- * exemplo); progress, report, report_cat <nome>, idle (cartão do download, sem baixar nada);
+ * exemplo); progress, report, report_cat <nome>, idle, dl_start, dl_finish (cartão do download, sem baixar nada);
  * select <n>, clear (seleção); chip <chave>; sort; sort_menu, sort_toggle, sort_close (menu de
  * ordenação); expand <n> (abre ou fecha o grupo n da tela);
  * scroll <dp>, top (rolagem); reset (volta tudo ao normal).
@@ -35,6 +35,17 @@ internal object MotionLab {
             "np_download" -> { npCard.demoMatch = tracks.firstOrNull { !it.hasLyrics }; npCard.demo = demoTrack("Song Without Lyrics"); npCard.render() }
             "np_hide" -> { npCard.demo = null; npCard.demoMatch = null; npCard.render() }
             "progress" -> dock(a, true, Panel.PROGRESS)
+            // Começo e fim do download na ordem real ([MainActivity.startJob] e [MainActivity.onProgress])
+            "dl_start" -> {
+                dockCard.hold = true
+                adapter.clearSelection()
+                labRunning = true; dockCard.labPanel = Panel.PROGRESS
+                dock.post { dockCard.hold = false; dockCard.renderDock(); dockCard.setDownloadButton(); dockCard.updateDockButtons() }
+            }
+            "dl_finish" -> {
+                labRunning = false; dockCard.labPanel = Panel.REPORT
+                dockCard.renderDock(force = true); dockCard.setDownloadButton(); dockCard.updateDockButtons()
+            }
             "report" -> dock(a, false, Panel.REPORT)
             "idle" -> dock(a, null, null)
             "report_cat" -> report.showReportCat(arg?.takeIf { it.isNotEmpty() && it != "none" })

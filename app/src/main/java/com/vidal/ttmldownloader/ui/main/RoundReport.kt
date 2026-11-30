@@ -94,9 +94,7 @@ internal class RoundReport(private val a: MainActivity) {
     private fun pillSig(): String = with(a) {
         val c = Job.counts
         val all = if (Job.fixing) listOf("fully fixed" to 1, "words fixed" to c.uncensored, "couldn't fix" to c.notFixed)
-        else listOf("TTML" to 1, "LRC" to 1, "missing" to c.none, "instrumental" to c.instrumental, "kept LRC" to c.hasLrc + c.keptLrc,
-            "word synced" to syncCount(com.vidal.ttmldownloader.lyrics.Sync.WORD), "line synced" to syncCount(com.vidal.ttmldownloader.lyrics.Sync.LINE),
-            "plain lyrics" to syncCount(com.vidal.ttmldownloader.lyrics.Sync.NONE),
+        else combos().map { it.first to it.third.size } + listOf("missing" to c.none, "instrumental" to c.instrumental, "kept LRC" to c.hasLrc + c.keptLrc,
             "words fixed" to c.uncensored, "skipped, had lyrics" to Job.skippedHasLyrics)
         return (all + ("errors" to c.errors)).filter { it.second > 0 }.joinToString("|") { it.first }
     }
@@ -145,15 +143,17 @@ internal class RoundReport(private val a: MainActivity) {
             add(c.uncensored, "words fixed", okTone)
             add(c.notFixed, "couldn't fix", Tone(p.warningContainer, p.warning))
         } else {
-            add(c.ttml, "TTML", okTone, always = true)
-            add(c.lrcSynced + c.lrcPlain, "LRC", Tone(p.infoContainer, p.info), always = true)
+            // Letras baixadas nesta rodada, uma pill por formato e sincronia ("TTML · Word synced 3"),
+            // na cor da sincronia, como as da lista
+            for ((label, sync, items) in combos()) add(items.size, label, when (sync) {
+                com.vidal.ttmldownloader.lyrics.Sync.WORD -> okTone
+                com.vidal.ttmldownloader.lyrics.Sync.LINE -> Tone(p.infoContainer, p.info)
+                com.vidal.ttmldownloader.lyrics.Sync.NONE -> Tone(p.warningContainer, p.warning)
+                null -> neutral
+            })
             add(c.none, "missing", Tone(p.warningContainer, p.warning))
             add(c.instrumental, "instrumental", Tone(p.pinkContainer, p.pink))
             add(c.hasLrc + c.keptLrc, "kept LRC", neutral)
-            // Como ficaram as letras baixadas nesta rodada
-            add(syncCount(com.vidal.ttmldownloader.lyrics.Sync.WORD), "word synced", okTone)
-            add(syncCount(com.vidal.ttmldownloader.lyrics.Sync.LINE), "line synced", Tone(p.infoContainer, p.info))
-            add(syncCount(com.vidal.ttmldownloader.lyrics.Sync.NONE), "plain lyrics", Tone(p.warningContainer, p.warning))
             add(c.uncensored, "words fixed", okTone)
             add(Job.skippedHasLyrics, "skipped, had lyrics", neutral)
         }
@@ -161,18 +161,36 @@ internal class RoundReport(private val a: MainActivity) {
         lastOpenPill = reportCat
     }
 
-    /** Letras baixadas nesta rodada com a sincronia [s]. */
-    private fun downloaded(s: com.vidal.ttmldownloader.lyrics.Sync): List<Track> =
-        Job.roundTracks.filter { (it.state == State.TTML || it.state == State.LRC) && it.lyricSync == s }
-
-    private fun syncCount(s: com.vidal.ttmldownloader.lyrics.Sync) = downloaded(s).size
+    /**
+     * Letras baixadas nesta rodada por formato e sincronia: ("TTML · Word synced", sincronia,
+     * músicas), na ordem TTML e LRC, de mais para menos sincronia. A sincronia é a do arquivo
+     * baixado; sem ela (ainda não lida ou formato desconhecido), a pill diz só o formato. Só as
+     * combinações que têm alguma música.
+     */
+    private fun combos(): List<Triple<String, com.vidal.ttmldownloader.lyrics.Sync?, List<Track>>> {
+        val syncs = listOf(
+            com.vidal.ttmldownloader.lyrics.Sync.WORD to "Word synced",
+            com.vidal.ttmldownloader.lyrics.Sync.LINE to "Line synced",
+            com.vidal.ttmldownloader.lyrics.Sync.NONE to "Plain lyrics",
+            null to null,
+        )
+        val out = ArrayList<Triple<String, com.vidal.ttmldownloader.lyrics.Sync?, List<Track>>>()
+        for ((state, format) in listOf(State.TTML to "TTML", State.LRC to "LRC")) {
+            fun syncOf(t: Track) = (if (state == State.TTML) t.ttmlFacts else t.lrcFacts)?.takeIf { !it.unknown }?.sync
+            val round = Job.roundTracks.filter { it.state == state }
+            for ((sync, name) in syncs) {
+                val items = round.filter { syncOf(it) == sync }
+                if (items.isNotEmpty()) out += Triple(if (name != null) "$format  ·  $name" else format, sync, items)
+            }
+        }
+        return out
+    }
 
     /** Músicas de uma categoria do relatório (pelo texto da pill). */
     fun categoryTracks(cat: String): List<Track> = with(a) {
         val round = Job.roundTracks
         return when (cat) {
-            "TTML", "fully fixed" -> round.filter { it.state == State.TTML }
-            "LRC" -> round.filter { it.state == State.LRC }
+            "fully fixed" -> round.filter { it.state == State.TTML }
             "missing" -> round.filter { it.state == State.NONE }
             "instrumental" -> round.filter { it.state == State.INSTRUMENTAL }
             "kept LRC" -> round.filter { it.state == State.HAS_LRC }
@@ -180,10 +198,7 @@ internal class RoundReport(private val a: MainActivity) {
             "couldn't fix" -> round.filter { it.state == State.NOT_FIXED }
             "skipped, had lyrics" -> Job.skippedTracks
             "errors" -> round.filter { it.state == State.ERROR }
-            "word synced" -> downloaded(com.vidal.ttmldownloader.lyrics.Sync.WORD)
-            "line synced" -> downloaded(com.vidal.ttmldownloader.lyrics.Sync.LINE)
-            "plain lyrics" -> downloaded(com.vidal.ttmldownloader.lyrics.Sync.NONE)
-            else -> emptyList()
+            else -> combos().firstOrNull { it.first == cat }?.third ?: emptyList()
         }
     }
 

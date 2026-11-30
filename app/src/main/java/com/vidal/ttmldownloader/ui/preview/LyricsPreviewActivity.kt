@@ -144,46 +144,12 @@ class LyricsPreviewActivity : Activity() {
             if (followed?.controller == null) { finish(); return }
         }
         val audio = DocumentsContract.buildDocumentUriUsingTree(tree, audioId)
-        val hasFile = lyricsId.isNotEmpty()
-
-        // Letra: o arquivo ao lado da música ou, sem ele, a embutida no arquivo de música
-        var unreadable = false
-        var parseName = lyricsName
-        if (hasFile) {
-            val bytes = try {
-                contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, lyricsId))!!.use { it.readBytes() }
-            } catch (_: Exception) { null }
-            rawText = bytes?.let { LyricsText.decode(it) }
-            unreadable = bytes == null
-        } else {
-            rawText = try {
-                contentResolver.openInputStream(audio)?.let { EmbeddedLyrics.read(intent.getStringExtra("audioName") ?: "", it) }
-            } catch (_: Exception) { null }
-            parseName = if (rawText?.let { EMBEDDED_LRC.containsMatchIn(it) } == true) "embedded.lrc" else "embedded.txt"
-        }
-        val ext = parseName.substringAfterLast('.', "").lowercase()
-        val text = rawText
-        lines = try { if (text != null) LyricsTimeline.parseText(parseName, text) else emptyList() } catch (_: Exception) { unreadable = true; emptyList() }
-        val isTtml = ext == "ttml" || ext == "xml"
-        val synced = lines.any { it.startMs != null }
-        // Tempos que o app não lê (TTML que não abre, LRC com tempos em outro formato): "Unknown format"
-        if (!unreadable && text != null && hasFile) unreadable = if (isTtml) LyricsFormat.ttmlUnknown(text) else !synced && LyricsFormat.lrcUnknown(text)
-        shiftName = when {
-            !hasFile || dirId == null -> null
-            isTtml -> "x.ttml"
-            ext == "lrc" || ext == "elrc" || (ext == "txt" && synced) -> "x.lrc"
-            else -> null
-        }
-
-        val words = lines.any { it.words.isNotEmpty() }
-        animate = synced && !unreadable && getSharedPreferences("app", MODE_PRIVATE).getBoolean("animateLyrics", false)
-        val kind = when {
-            unreadable -> "Unknown format"
-            words -> "Word synced"
-            synced -> "Line synced"
-            else -> "Plain lyrics"
-        }
-        val format = if (!hasFile) "Embedded" else when (ext) { "ttml", "xml" -> "TTML"; "lrc" -> "LRC"; else -> ext.uppercase() }
+        val info = loadLyrics(audio)
+        val hasFile = info.hasFile
+        val synced = info.synced
+        val unreadable = info.unreadable
+        hasFileNow = hasFile
+        hasTiming = synced && !unreadable
 
         // Letra: uma linha por TextView, dentro de uma área que rola
         body = ui.vertical().apply { setPadding(ui.dp(24), ui.dp(16), ui.dp(24), ui.dp(340)) }
@@ -266,7 +232,7 @@ class LyricsPreviewActivity : Activity() {
             dlButton = ui.button("Download", R.drawable.ic_download, com.vidal.ttmldownloader.ui.Tone(p.primary, p.onPrimary), 48, 14f).apply {
                 setPadding(ui.dp(14), 0, ui.dp(16), 0)
                 contentDescription = if (hasFile) "Download and replace lyrics" else "Download lyrics"
-                setOnClickListener { confirmReplace(hasFile) }
+                setOnClickListener { confirmReplace(hasFileNow) }
                 ui.squish(this)
             }
             dlBar = com.vidal.ttmldownloader.ui.WavyProgress(context).apply { setColors(p.primary, ui.alpha(p.onPrimaryContainer, 0.2f)) }
@@ -331,14 +297,6 @@ class LyricsPreviewActivity : Activity() {
                 true
             }
         }
-        val syncTone = when {
-            unreadable -> com.vidal.ttmldownloader.ui.Tone(p.surfaceVariant, p.onSurfaceVariant)
-            words -> com.vidal.ttmldownloader.ui.Tone(p.successContainer, p.success)
-            synced -> com.vidal.ttmldownloader.ui.Tone(p.infoContainer, p.info)
-            else -> com.vidal.ttmldownloader.ui.Tone(p.warningContainer, p.warning)
-        }
-        // Pill de formato e sincronia: a base da capa fica na altura da base dela ([TitleBlock])
-        var syncPill: View? = null
         val texts = ui.vertical().apply {
             addView(titleView)
             val album = intent.getStringExtra("album") ?: ""
@@ -350,20 +308,10 @@ class LyricsPreviewActivity : Activity() {
             if (follow) addView(ui.text("Playing on " + (followed?.appLabel ?: "another app"), 11.5f, p.primary, ui.medium).apply {
                 maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
             }, ui.lp().apply { topMargin = ui.dp(2) })
-            // Formato e sincronia e, embaixo, "by app" quando a letra foi baixada por este app
-            // Formato e sincronia e, ao lado, "by app" quando a letra foi baixada por este app (desce
-            // para a linha de baixo quando as duas não cabem)
-            if (text != null) addView(com.vidal.ttmldownloader.ui.FlowRow(context, ui.dp(6), ui.dp(6)).apply {
-                // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
-                val converted = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.convertedTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.convertedLrc(text)
-                syncPill = ui.lyricPill(format, kind + if (converted) "  ·  Converted to $format" else "", syncTone)
-                addView(syncPill)
-                val byApp = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.inTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.inLrc(text)
-                if (byApp) addView(ui.pill("by app", com.vidal.ttmldownloader.ui.Tone(ui.alpha(p.primary, 0.12f), p.primary)).apply {
-                    contentDescription = "Downloaded by TTML Downloader"
-                })
-            }, ui.lp().apply { topMargin = ui.dp(6) })
+            // Formato e sincronia e, ao lado, "by app" ([pillsRow])
+            pillsRow(info)?.let { pills = it; addView(it, ui.lp().apply { topMargin = ui.dp(6) }) }
         }
+        textsBox = texts
         val cover = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             // Capa sempre num quadrado de cantos arredondados
@@ -377,7 +325,7 @@ class LyricsPreviewActivity : Activity() {
         loadTagTitle(titleView, audio)
         val top = ui.vertical().apply {
             addView(bar)
-            addView(TitleBlock(context, cover, texts, titleView, ui.dp(13), ui.dp(COVER_DP), syncPill), ui.lp().apply {
+            addView(TitleBlock(context, cover, texts, titleView, ui.dp(13), ui.dp(COVER_DP), syncPill).also { titleBlock = it }, ui.lp().apply {
                 leftMargin = ui.dp(20); rightMargin = ui.dp(20); topMargin = ui.dp(6); bottomMargin = ui.dp(10)
             })
         }
@@ -517,8 +465,99 @@ class LyricsPreviewActivity : Activity() {
         return Rendered(sb, ranges, l.side)
     }
 
-    /** Uma TextView por linha da letra (de novo depois de salvar o ajuste). */
+    /** O que a tela precisa saber da letra aberta ([loadLyrics]). */
+    private class Loaded(
+        val hasFile: Boolean, val text: String?, val isTtml: Boolean, val synced: Boolean,
+        val words: Boolean, val unreadable: Boolean, val kind: String, val format: String,
+    )
+
+    /** A música tem um arquivo de letra (a lixeira aparece) e a letra aberta tem o bloco de ajuste de tempo. */
+    private var hasFileNow = false
+    private var hasTiming = false
+    private var textsBox: LinearLayout? = null
+    private var pills: View? = null
+    private var syncPill: View? = null
+    private var titleBlock: TitleBlock? = null
+    /**
+     * Letra nova entrando ([applyNew]): até as linhas da tela serem refeitas, [update] não mexe
+     * nelas (as linhas lidas já são as novas, as da tela ainda são as antigas).
+     */
+    private var swapping = false
+
+    /**
+     * Lê a letra de [lyricsId] (o arquivo ao lado da música) ou, sem ele, a embutida no arquivo de
+     * música: preenche [rawText], [lines], [shiftName] e [animate].
+     */
+    private fun loadLyrics(audio: Uri): Loaded {
+        val hasFile = lyricsId.isNotEmpty()
+        var unreadable = false
+        var parseName = lyricsName
+        if (hasFile) {
+            val bytes = try {
+                contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, lyricsId))!!.use { it.readBytes() }
+            } catch (_: Exception) { null }
+            rawText = bytes?.let { LyricsText.decode(it) }
+            unreadable = bytes == null
+        } else {
+            rawText = try {
+                contentResolver.openInputStream(audio)?.let { EmbeddedLyrics.read(intent.getStringExtra("audioName") ?: "", it) }
+            } catch (_: Exception) { null }
+            parseName = if (rawText?.let { EMBEDDED_LRC.containsMatchIn(it) } == true) "embedded.lrc" else "embedded.txt"
+        }
+        val ext = parseName.substringAfterLast('.', "").lowercase()
+        val text = rawText
+        lines = try { if (text != null) LyricsTimeline.parseText(parseName, text) else emptyList() } catch (_: Exception) { unreadable = true; emptyList() }
+        val isTtml = ext == "ttml" || ext == "xml"
+        val synced = lines.any { it.startMs != null }
+        // Tempos que o app não lê (TTML que não abre, LRC com tempos em outro formato): "Unknown format"
+        if (!unreadable && text != null && hasFile) unreadable = if (isTtml) LyricsFormat.ttmlUnknown(text) else !synced && LyricsFormat.lrcUnknown(text)
+        shiftName = when {
+            !hasFile || dirId == null -> null
+            isTtml -> "x.ttml"
+            ext == "lrc" || ext == "elrc" || (ext == "txt" && synced) -> "x.lrc"
+            else -> null
+        }
+        val words = lines.any { it.words.isNotEmpty() }
+        animate = synced && !unreadable && getSharedPreferences("app", MODE_PRIVATE).getBoolean("animateLyrics", false)
+        val kind = when {
+            unreadable -> "Unknown format"
+            words -> "Word synced"
+            synced -> "Line synced"
+            else -> "Plain lyrics"
+        }
+        val format = if (!hasFile) "Embedded" else when (ext) { "ttml", "xml" -> "TTML"; "lrc" -> "LRC"; else -> ext.uppercase() }
+        return Loaded(hasFile, text, isTtml, synced, words, unreadable, kind, format)
+    }
+
+    /**
+     * Formato e sincronia e, ao lado, "by app" quando a letra foi baixada por este app (desce para a
+     * linha de baixo quando as duas não cabem). Guarda a pill de formato em [syncPill]: a base da
+     * capa fica na altura da base dela ([TitleBlock]). Nulo sem letra.
+     */
+    private fun pillsRow(info: Loaded): View? {
+        val text = info.text ?: run { syncPill = null; return null }
+        val tone = when {
+            info.unreadable -> com.vidal.ttmldownloader.ui.Tone(p.surfaceVariant, p.onSurfaceVariant)
+            info.words -> com.vidal.ttmldownloader.ui.Tone(p.successContainer, p.success)
+            info.synced -> com.vidal.ttmldownloader.ui.Tone(p.infoContainer, p.info)
+            else -> com.vidal.ttmldownloader.ui.Tone(p.warningContainer, p.warning)
+        }
+        return com.vidal.ttmldownloader.ui.FlowRow(this, ui.dp(6), ui.dp(6)).apply {
+            // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
+            val converted = info.hasFile && if (info.isTtml) com.vidal.ttmldownloader.lyrics.AppMark.convertedTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.convertedLrc(text)
+            val pill = ui.lyricPill(info.format, info.kind + if (converted) "  ·  Converted to ${info.format}" else "", tone)
+            syncPill = pill
+            addView(pill)
+            val byApp = info.hasFile && if (info.isTtml) com.vidal.ttmldownloader.lyrics.AppMark.inTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.inLrc(text)
+            if (byApp) addView(ui.pill("by app", com.vidal.ttmldownloader.ui.Tone(ui.alpha(p.primary, 0.12f), p.primary)).apply {
+                contentDescription = "Downloaded by TTML Downloader"
+            })
+        }
+    }
+
+    /** Uma TextView por linha da letra (de novo depois de salvar o ajuste ou com a letra nova). */
     private fun buildLines() {
+        swapping = false
         body.removeAllViews()
         lineViews.clear()
         current = -2
@@ -785,13 +824,75 @@ class LyricsPreviewActivity : Activity() {
             if (t.state == com.vidal.ttmldownloader.model.State.TTML || t.state == com.vidal.ttmldownloader.model.State.LRC) {
                 dlBar.setProgress(1f, animate = true)
                 dlBar.waving = false
-                // A barra chega ao fim e a tela troca para a letra nova
-                handler.postDelayed({ if (!isDestroyed) reopenWith(t) }, 350)
+                // A barra chega ao fim e a letra nova entra na mesma tela
+                handler.postDelayed({ if (!isDestroyed) applyNew(t) }, 350)
             } else {
                 toast(t.status.ifEmpty { "Couldn't download lyrics for this song." })
                 showDownloadBar(false)
             }
         }
+    }
+
+    /**
+     * Letra nova recém-baixada aqui: troca só o que mudou, sem refazer a tela. A letra antiga sai com
+     * fade e a nova entra já na posição da música; as pills trocam com fade; a caixa do download
+     * volta a ser o botão e a lixeira volta. Capa, título, player e ajuste de tempo ficam (o ajuste
+     * volta a zero). Quando a tela muda de forma (a lixeira ou o bloco de ajuste de tempo passam a
+     * existir ou deixam de existir), ela é aberta de novo ([reopenWith]).
+     */
+    private fun applyNew(t: Track) {
+        val next = intent(this, t, follow)
+        val newLyricsId = next.getStringExtra("lyrics") ?: ""
+        if (newLyricsId.isEmpty() || deleteButton == null) { reopenWith(t); return }
+        // Lê a letra nova antes de mexer na tela (os campos só mudam se ela couber nesta tela)
+        val old = arrayOf(lyricsId, lyricsName, dirId, rawText, shiftName)
+        val oldLines = lines; val oldAnimate = animate
+        lyricsId = newLyricsId
+        lyricsName = next.getStringExtra("lyricsName") ?: ""
+        dirId = next.getStringExtra("dir")
+        val info = loadLyrics(DocumentsContract.buildDocumentUriUsingTree(tree, audioId))
+        if ((info.synced && !info.unreadable) != hasTiming) {
+            lyricsId = old[0] as String; lyricsName = old[1] as String; dirId = old[2] as String?
+            rawText = old[3] as String?; shiftName = old[4] as String?; lines = oldLines; animate = oldAnimate
+            reopenWith(t); return
+        }
+        swapping = true
+        intent = next
+        hasFileNow = true
+        dlButton.contentDescription = "Download and replace lyrics"
+        // Ajuste de tempo de volta ao zero (ele era da letra antiga)
+        offsetSeek?.progress = (maxOffset / STEP).toInt()
+        offsetMs = 0
+        // Pills: a nova entra com fade no lugar da antiga
+        val box = textsBox
+        val newPills = pillsRow(info)
+        if (box != null) {
+            val oldPills = pills
+            val at = oldPills?.let { box.indexOfChild(it) } ?: -1
+            oldPills?.let { box.removeView(it) }
+            if (newPills != null) {
+                newPills.alpha = 0f
+                box.addView(newPills, if (at >= 0) at else box.childCount, ui.lp().apply { topMargin = ui.dp(6) })
+                newPills.animate().alpha(1f).setDuration(220).start()
+            }
+        }
+        pills = newPills
+        titleBlock?.anchor = syncPill
+        // Letra: some, é refeita e volta já na linha do momento (sem rolar até lá)
+        scrollAnim?.cancel()
+        body.animate().cancel()
+        body.animate().alpha(0f).setDuration(150).withEndAction {
+            if (isDestroyed) return@withEndAction
+            buildLines()
+            setOffset(0)
+            body.post {
+                if (isDestroyed) return@post
+                scrollAnim?.cancel()
+                lineViews.getOrNull(current)?.let { scroll.scrollTo(0, maxOf(0, it.top - ui.dp(8))) }
+                body.animate().alpha(1f).setDuration(220).withEndAction(null).start()
+            }
+        }.start()
+        showDownloadBar(false)
     }
 
     /**
@@ -963,6 +1064,7 @@ class LyricsPreviewActivity : Activity() {
 
     /** Destaca a linha e as palavras do momento (com o ajuste de tempo) e rola a letra até ela. */
     private fun update() {
+        if (swapping) return
         val pb = playback ?: return
         // Arrastando o slider, a letra segue a posição dele, e não a da música
         val real = if (dragging) dragPos else {
