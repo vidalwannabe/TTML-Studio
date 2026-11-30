@@ -6,8 +6,8 @@ package com.vidal.ttmldownloader.lyrics
  *
  * - Sincronia para baixo, no mesmo formato: por palavra → por linha → sem tempos. No TTML, só os
  *   tempos saem: as vozes (cantores, grupo, vozes de fundo) ficam.
- * - Formato: LRC → TTML (nada se perde) e TTML → LRC (vozes de fundo e a separação entre cantores
- *   não têm lugar no LRC e saem; [LrcResult] diz o que saiu).
+ * - Formato: LRC → TTML (nada se perde) e TTML → LRC (cantores e vozes de fundo ficam, com as
+ *   marcas v1:/v2:/D: e [bg: …]; só saem numa letra sem tempos, e [LrcResult] diz o que saiu).
  *
  * Os TTML de entrada e de saída estão no padrão do app ([TtmlStandard]).
  */
@@ -80,35 +80,53 @@ object LyricsConvert {
     }
 
     /**
-     * TTML → LRC na sincronia que o TTML tem (por palavra só com [words]). Fica o vocal principal de
-     * cada linha; as linhas sem texto viram uma marca de tempo vazia (o fim da linha de antes).
+     * TTML → LRC na sincronia que o TTML tem (por palavra só com [words]). As linhas sem texto viram
+     * uma marca de tempo vazia (o fim da linha de antes). Nas linhas com tempo, as vozes ficam, com
+     * as mesmas marcas que o app lê e que o [LyricsMerge] escreve: quem canta no começo da linha
+     * (v1:, v2:, D: para o grupo; só quando há mais de um cantor) e o vocal de fundo na linha
+     * `[bg: …]` logo abaixo (por palavra, com os tempos das palavras). Sem tempos, as vozes saem
+     * ([LrcResult] diz): numa letra só texto, as marcas apareceriam como texto.
      */
     fun ttmlToLrc(ttml: String, words: Boolean): LrcResult {
         val lines = LyricsTimeline.parseText("x.ttml", ttml)
         val sync = LyricsTimeline.syncOf(lines)
-        val lostBg = lines.any { it.bgText.isNotBlank() }
-        val lostSingers = lines.any { it.side != LyricsTimeline.Side.LEFT }
+        val timed = sync != Sync.NONE
+        val hasBg = lines.any { it.bgText.isNotBlank() }
+        val hasSingers = lines.any { it.side != LyricsTimeline.Side.LEFT }
         val sb = StringBuilder()
         // Duas linhas no mesmo instante (ou no mesmo centésimo): no LRC, a segunda seria lida como
         // tradução da primeira. Cada linha começa pelo menos um centésimo depois da de antes
         var lastCs = -1L
         fun stamp(ms: Long): String { val cs = maxOf((ms.coerceAtLeast(0) + 5) / 10, lastCs + 1); lastCs = cs; return csTs(cs) }
+        fun voice(l: LyricsTimeline.Line) = if (!hasSingers) "" else when (l.side) {
+            LyricsTimeline.Side.LEFT -> "v1: "; LyricsTimeline.Side.RIGHT -> "v2: "; LyricsTimeline.Side.CENTER -> "D: "
+        }
         for (l in lines) {
             val main = l.words.filter { !it.background }
             val text = if (main.isNotEmpty()) joinWords(main) else l.text
-            when {
-                sync == Sync.NONE || l.startMs == null -> if (text.isNotBlank()) sb.append(text.trim()).append('\n')
-                words && main.isNotEmpty() -> {
-                    sb.append('[').append(stamp(l.startMs)).append(']')
-                    for (w in main) sb.append('<').append(ts(w.startMs)).append('>').append(w.text).append(if (w.spaceAfter) " " else "")
-                    val end = l.endMs ?: main.last().endMs
-                    if (end != null) sb.append('<').append(ts(end)).append('>')
-                    sb.append('\n')
-                }
-                else -> sb.append('[').append(stamp(l.startMs)).append(']').append(text.trim()).append('\n')
+            if (sync == Sync.NONE || l.startMs == null) {
+                if (text.isNotBlank()) sb.append(text.trim()).append('\n')
+                continue
+            }
+            sb.append('[').append(stamp(l.startMs)).append(']')
+            if (text.isNotBlank()) sb.append(voice(l))
+            if (words && main.isNotEmpty()) {
+                for (w in main) sb.append('<').append(ts(w.startMs)).append('>').append(w.text).append(if (w.spaceAfter) " " else "")
+                val end = l.endMs ?: main.last().endMs
+                if (end != null) sb.append('<').append(ts(end)).append('>')
+            } else sb.append(text.trim())
+            sb.append('\n')
+            if (l.bgText.isNotBlank()) {
+                val bg = l.words.filter { it.background }
+                sb.append("[bg: ")
+                if (words && bg.isNotEmpty()) {
+                    for (w in bg) sb.append('<').append(ts(w.startMs)).append('>').append(w.text).append(if (w.spaceAfter) " " else "")
+                    bg.last().endMs?.let { sb.append('<').append(ts(it)).append('>') }
+                } else sb.append(l.bgText.trim())
+                sb.append("]\n")
             }
         }
-        return LrcResult(sb.toString(), lostBg, lostSingers)
+        return LrcResult(sb.toString(), lostBackground = hasBg && !timed, lostSingers = hasSingers && !timed)
     }
 
     private fun joinWords(ws: List<LyricsTimeline.Word>) = buildString {

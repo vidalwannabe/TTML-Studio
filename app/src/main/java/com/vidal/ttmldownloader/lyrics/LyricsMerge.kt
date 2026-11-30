@@ -41,17 +41,16 @@ object LyricsMerge {
     private class NewLine(val text: String, val index: Int, var paired: Boolean = false)
 
     /** Uma letra atual ([oldName], [old]); veja [mergeAll]. */
-    fun merge(new: String, newTtml: Boolean, oldName: String, old: String, voices: Boolean): Result =
-        mergeAll(new, newTtml, listOf(oldName to old), voices)
+    fun merge(new: String, newTtml: Boolean, oldName: String, old: String): Result =
+        mergeAll(new, newTtml, listOf(oldName to old))
 
     /**
      * [new]: a letra que vai ser gravada (TTML no padrão do app, ou LRC); [olds]: os arquivos de
-     * letra que a música já tem (nome e texto). [voices] falso: quem canta e vozes de fundo não
-     * entram (o usuário pediu LRC, que deixa isso de fora). Primeiro troca os asteriscos com todas
-     * as letras atuais e só depois insere o resto: o [Uncensor] não lê palavras de uma linha que já
-     * recebeu texto novo.
+     * letra que a música já tem (nome e texto). Primeiro troca os asteriscos com todas as letras
+     * atuais e só depois insere o resto: o [Uncensor] não lê palavras de uma linha que já recebeu
+     * texto novo.
      */
-    fun mergeAll(new: String, newTtml: Boolean, olds: List<Pair<String, String>>, voices: Boolean): Result {
+    fun mergeAll(new: String, newTtml: Boolean, olds: List<Pair<String, String>>): Result {
         val parsed = olds.mapNotNull { (name, text) ->
             try { LyricsTimeline.parseText(name, text).filter { it.text.isNotBlank() }.takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
         }
@@ -64,14 +63,14 @@ object LyricsMerge {
         }
         val added = linkedSetOf<String>()
         for (lines in parsed) {
-            text = try { if (newTtml) intoTtml(text, lines, voices, added) else intoLrc(text, lines, voices, added) } catch (_: Exception) { text }
+            text = try { if (newTtml) intoTtml(text, lines, added) else intoLrc(text, lines, added) } catch (_: Exception) { text }
         }
         return Result(text, added.toList(), uncensored)
     }
 
     // ---------------------------------------------------------------- TTML
 
-    private fun intoTtml(ttml: String, old: List<LyricsTimeline.Line>, voices: Boolean, added: MutableCollection<String>): String {
+    private fun intoTtml(ttml: String, old: List<LyricsTimeline.Line>, added: MutableCollection<String>): String {
         val ps = P.scan(ttml).toList()
         val lines = ps.mapIndexed { i, m -> NewLine(mainText(m.groupValues[2]), i) }.filter { it.text.isNotBlank() }
         val pairs = align(lines.map { it.text }, old.map { it.text })
@@ -80,8 +79,8 @@ object LyricsMerge {
         // (e só quando alguma linha que bateu tem o que passar)
         val matched = pairs.map { old[it.second] }
         val agents = AGENT.scan(ttml).map { it.groupValues[1] }.toSet()
-        val addSides = voices && agents.size <= 1 && !GROUP_DECL.containsMatchIn(ttml) && matched.any { it.side != LyricsTimeline.Side.LEFT }
-        val addBg = voices && !ttml.contains("ttm:role=\"x-bg\"") && matched.any { it.bgText.isNotBlank() }
+        val addSides = agents.size <= 1 && !GROUP_DECL.containsMatchIn(ttml) && matched.any { it.side != LyricsTimeline.Side.LEFT }
+        val addBg = !ttml.contains("ttm:role=\"x-bg\"") && matched.any { it.bgText.isNotBlank() }
         val addTrans = !ttml.contains("ttm:role=\"x-translation\"") && !ttml.contains("<translation") && matched.any { !it.translation.isNullOrBlank() }
         val addRoman = !ttml.contains("ttm:role=\"x-roman\"") && !ttml.contains("<transliteration") && matched.any { !it.roman.isNullOrBlank() }
         if (!addSides && !addBg && !addTrans && !addRoman) return ttml
@@ -196,7 +195,7 @@ object LyricsMerge {
 
     // ---------------------------------------------------------------- LRC
 
-    private fun intoLrc(lrc: String, old: List<LyricsTimeline.Line>, voices: Boolean, added: MutableCollection<String>): String {
+    private fun intoLrc(lrc: String, old: List<LyricsTimeline.Line>, added: MutableCollection<String>): String {
         val crlf = lrc.contains("\r\n")
         val rows = lrc.split("\n").map { it.trimEnd('\r') }.toMutableList()
         // Linhas com tempo e texto (a tradução, no mesmo tempo da linha de cima, não conta)
@@ -221,8 +220,8 @@ object LyricsMerge {
         // Já tem tradução: uma boa parte das linhas com uma segunda linha no mesmo tempo (uma ou
         // duas assim são linhas cantadas juntas, não tradução)
         val hasTrans = transLines >= maxOf(2, lines.size / 4)
-        val addSides = voices && !hasVoices && matched.any { it.side != LyricsTimeline.Side.LEFT }
-        val addBg = voices && !hasBg && matched.any { it.bgText.isNotBlank() }
+        val addSides = !hasVoices && matched.any { it.side != LyricsTimeline.Side.LEFT }
+        val addBg = !hasBg && matched.any { it.bgText.isNotBlank() }
         val addTrans = !hasTrans && matched.any { !it.translation.isNullOrBlank() }
         if (!addSides && !addBg && !addTrans) return lrc
         // Do fim para o começo, para os índices das linhas não andarem

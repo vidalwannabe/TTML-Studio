@@ -781,14 +781,17 @@ private fun testConvert() {
     }
     // Casos diferentes entre si (poucos, cada um cobrindo uma situação)
     val head = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\" xmlns:lrc=\"http://lrc.red/lyric-ttml-internal\" lrc:timing=\"Line\"><head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/><ttm:agent type=\"person\" xml:id=\"v2\"/></metadata></head><body dur=\"30.000\">"
-    test("Caso 1, dueto com voz de fundo: linha e sem tempos mantêm cantores e fundo; o LRC diz o que saiu") {
+    test("Caso 1, dueto com voz de fundo: linha, sem tempos e LRC mantêm cantores e fundo") {
         val line = LyricsConvert.ttmlToLine(word)
         yes(line.contains("ttm:agent=\"v2\"") && line.contains("x-bg"), "linha mantém v2 e fundo")
         val plain = LyricsConvert.ttmlToPlain(word)
         yes(plain.contains("ttm:agent=\"v2\"") && plain.contains("x-bg"), "sem tempos mantém v2 e fundo")
         val r = LyricsConvert.ttmlToLrc(word, words = true)
-        yes(r.lostBackground && r.lostSingers && r.lost == "background vocals and singers", "o que saiu: ${r.lost}")
-        yes(!r.text.contains("(yeah)"), "fundo fora do LRC")
+        yes(!r.lostBackground && !r.lostSingers, "nada sai do LRC: ${r.lost}")
+        val back = LyricsTimeline.parseText("x.lrc", r.text).filter { it.text.isNotBlank() }
+        eq(back.map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT, LyricsTimeline.Side.LEFT), "cantores no LRC")
+        eq(back[1].bgText, "(yeah)", "fundo no LRC")
+        eq(LrcInfo.of(r.text).sync, Sync.WORD, "tempos por palavra")
     }
     test("Caso 2, linhas que se cruzam fora de ordem no arquivo: sem tempos fica na ordem de tempo") {
         val raw = head + "<div begin=\"50.000\" end=\"70.000\"><p begin=\"60.000\" end=\"64.000\" ttm:agent=\"v1\">Line A</p><p begin=\"59.000\" end=\"61.000\" ttm:agent=\"v2\">Line B</p></div></body></tt>"
@@ -822,7 +825,7 @@ private fun testMerge() {
     val newTtml = std(head1 + "<div begin=\"5.000\" end=\"14.000\"><p begin=\"5.000\" end=\"7.000\" ttm:agent=\"v1\">First singer here</p><p begin=\"8.000\" end=\"10.000\" ttm:agent=\"v1\">What the f*** is this</p><p begin=\"11.000\" end=\"13.000\" ttm:agent=\"v1\">All of us together</p></div></body></tt>")
     val oldLrc = "[00:05.00]First singer here\n[00:05.00]Primeiro cantor aqui\n[00:08.00]v2: What the fuck is this\n[00:11.00]D: All of us together\n"
     test("TTML novo de um cantor e censurado, LRC atual com dueto, grupo e tradução: tudo entra") {
-        val r = LyricsMerge.merge(newTtml, true, "x.lrc", oldLrc, voices = true)
+        val r = LyricsMerge.merge(newTtml, true, "x.lrc", oldLrc)
         val lines = LyricsTimeline.parseText("x.ttml", r.text)
         eq(lines.map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT, LyricsTimeline.Side.CENTER), "cantores")
         eq(lines[0].translation, "Primeiro cantor aqui", "tradução")
@@ -834,7 +837,7 @@ private fun testMerge() {
     val newLrc = "[00:05.00]<00:05.00>First <00:05.50>singer <00:06.00>here\n[00:08.00]<00:08.00>What <00:08.50>the <00:09.00>fuck\n"
     val oldLrc2 = "[00:05.00]First singer here\n[bg: (here)]\n[00:05.00]Primeiro cantor aqui\n[00:08.00]v2: What the fuck\n"
     test("LRC novo por palavra, LRC atual com fundo, segundo cantor e tradução: entram sem mudar os tempos") {
-        val r = LyricsMerge.merge(newLrc, false, "x.lrc", oldLrc2, voices = true)
+        val r = LyricsMerge.merge(newLrc, false, "x.lrc", oldLrc2)
         val lines = LyricsTimeline.parseText("x.lrc", r.text)
         eq(lines.map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT), "cantores")
         eq(lines[0].bgText, "(here)", "fundo")
@@ -842,18 +845,13 @@ private fun testMerge() {
         eq(LrcInfo.of(r.text).sync, Sync.WORD, "tempos")
         eq(r.added, listOf("singers", "background vocals", "translations"))
     }
-    test("Convertida para LRC (sem cantores e fundo, como pede o Lyrics type): só a tradução entra") {
-        val r = LyricsMerge.merge(newLrc, false, "x.lrc", oldLrc2, voices = false)
-        eq(r.added, listOf("translations"))
-        yes(!r.text.contains("v2:") && !r.text.contains("[bg:"), "sem cantores e fundo")
-    }
     test("TTML novo com um cantor de outro id (voice1): o primeiro cantor fica à esquerda e o segundo à direita") {
         val t = newTtml.replace("xml:id=\"v1\"", "xml:id=\"voice1\"").replace("ttm:agent=\"v1\"", "ttm:agent=\"voice1\"")
-        val r = LyricsMerge.merge(t, true, "x.lrc", "[00:08.00]v2: What the fuck is this\n", voices = true)
+        val r = LyricsMerge.merge(t, true, "x.lrc", "[00:08.00]v2: What the fuck is this\n")
         eq(LyricsTimeline.parseText("x.ttml", r.text).map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT, LyricsTimeline.Side.LEFT))
     }
     test("LRC novo que já tem fundo: a tradução entra depois do fundo e os dois continuam na linha certa") {
-        val r = LyricsMerge.merge("[00:05.00]First singer here\n[bg: (oh)]\n[00:08.00]What the fuck\n", false, "x.lrc", oldLrc2, voices = true)
+        val r = LyricsMerge.merge("[00:05.00]First singer here\n[bg: (oh)]\n[00:08.00]What the fuck\n", false, "x.lrc", oldLrc2)
         val lines = LyricsTimeline.parseText("x.lrc", r.text)
         eq(lines.map { it.text }, listOf("First singer here", "What the fuck"))
         eq(lines[0].bgText, "(oh)", "fundo da letra nova")

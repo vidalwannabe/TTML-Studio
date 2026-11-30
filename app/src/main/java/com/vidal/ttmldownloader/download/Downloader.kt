@@ -394,8 +394,8 @@ class Downloader(private val ctx: Context) {
      * Grava a letra escolhida no formato e na sincronia de Settings › Downloads:
      * 1. Sync preference: com "line", a letra por palavra vira por linha (no TTML, as vozes ficam);
      *    com "plain", os tempos saem. Uma letra com menos sincronia que a pedida fica como está.
-     * 2. Lyrics type: com "ttml", um .lrc vira .ttml; com "lrc", um .ttml vira .lrc (vozes de fundo
-     *    e a separação entre cantores saem, e a mensagem da música diz). "both": como veio.
+     * 2. Lyrics type: com "ttml", um .lrc vira .ttml; com "lrc", um .ttml vira .lrc (cantores e
+     *    vozes de fundo ficam; numa letra sem tempos saem, e a mensagem da música diz). "both": como veio.
      * [text]: o TTML no padrão do app ou o texto do .lrc. Uma letra que a música já tem no formato
      * final só é trocada no "Download and replace".
      */
@@ -433,9 +433,8 @@ class Downloader(private val ctx: Context) {
             return
         }
         // "Download and replace": o que só a letra atual tem passa para a nova (palavras sem censura,
-        // quem canta, vozes de fundo, traduções). Convertida para LRC por Lyrics type, quem canta e
-        // as vozes de fundo ficam de fora, como na conversão
-        if (force) body = mergeExisting(t, body, ttml, voices = !(converted && !ttml)).let { (merged, kept) ->
+        // quem canta, vozes de fundo, traduções), também numa letra convertida para LRC
+        if (force) body = mergeExisting(t, body, ttml).let { (merged, kept) ->
             if (kept.isNotEmpty()) note += ", kept " + kept.joinToString(", ") + " from the current lyrics"
             merged
         }
@@ -495,13 +494,13 @@ class Downloader(private val ctx: Context) {
      * Junta à letra nova ([text], no formato final) o que os arquivos de letra atuais da música têm
      * e ela não ([LyricsMerge]). Devolve a letra e o que entrou.
      */
-    private fun mergeExisting(t: Track, text: String, ttml: Boolean, voices: Boolean): Pair<String, List<String>> {
+    private fun mergeExisting(t: Track, text: String, ttml: Boolean): Pair<String, List<String>> {
         val olds = listOfNotNull(
             t.ttmlId?.let { id -> readDecoded(t, id)?.let { t.ttmlFile to it } },
             t.lrcId?.let { id -> readDecoded(t, id)?.let { t.lrcFile to it } },
         )
         if (olds.isEmpty()) return text to emptyList()
-        val r = try { LyricsMerge.mergeAll(text, ttml, olds, voices) } catch (_: Exception) { return text to emptyList() }
+        val r = try { LyricsMerge.mergeAll(text, ttml, olds) } catch (_: Exception) { return text to emptyList() }
         val kept = r.added.toMutableList()
         if (r.uncensored > 0) {
             c.uncensored += r.uncensored; Job.uncensoredTracks += t
