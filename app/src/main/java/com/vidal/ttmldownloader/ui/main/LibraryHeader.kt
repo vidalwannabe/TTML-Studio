@@ -49,6 +49,8 @@ internal class LibraryHeader(private val a: MainActivity) {
                 addView(ui.buttonGroup(listOf(rescanButton, settingsButton)))
             })
 
+            // Now playing: o que outro app está tocando (com a opção ligada e o acesso a notificações)
+            addView(npCard.build(), ui.lp().apply { bottomMargin = ui.dp(14) })
             // Biblioteca: título, resumo e filtros (somem quando não há pasta escolhida)
             libraryHeader = ui.vertical()
             addView(libraryHeader)
@@ -129,6 +131,14 @@ internal class LibraryHeader(private val a: MainActivity) {
                 overScrollMode = View.OVER_SCROLL_NEVER
                 addView(chips)
             }, ui.lp().apply { leftMargin = -ui.dp(16); rightMargin = -ui.dp(16) })
+            chips2 = ui.horizontal().apply { setPadding(ui.dp(18), 0, ui.dp(16), ui.dp(12)) }
+            chips2Row = HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+                visibility = View.GONE
+                addView(chips2)
+            }
+            libraryHeader.addView(chips2Row, ui.lp().apply { leftMargin = -ui.dp(16); rightMargin = -ui.dp(16) })
         }
     }
 
@@ -263,6 +273,7 @@ internal class LibraryHeader(private val a: MainActivity) {
 
     /** Resumo da biblioteca, filtros e mensagem de lista vazia. */
     fun renderLibrary(): Unit = with(a) {
+        npCard.render()
         val n = tracks.size
         ui.fade(scanSpinner, scanning)
         showScanCount()

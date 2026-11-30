@@ -490,6 +490,73 @@ private fun testTimeline() {
     }
 }
 
+private fun testNewFormats() {
+    section("Formatos novos da 3.45 (LyricsTimeline, TtmlPrep, LyricsText, EmbeddedLyrics)")
+    fun lines(name: String, text: String) = LyricsTimeline.parseText(name, text)
+    fun shown(l: LyricsTimeline.Line) = l.words.filter { !it.background }.joinToString("") { it.text + if (it.spaceAfter) " " else "" }.trim()
+    val tt = { body: String, head: String -> """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:ttp="http://www.w3.org/ns/ttml#parameter"$head><head><metadata><ttm:agent type="person" xml:id="v1"/><ttm:agent type="person" xml:id="v2"/><ttm:agent type="group" xml:id="v1000"/></metadata></head><body><div>$body</div></body></tt>""" }
+    test("TTML: sílabas coladas ficam juntas; palavras com espaço, separadas") {
+        val l = lines("a.ttml", tt("""<p begin="00:00:01.000" end="00:00:03.000"><span begin="00:00:01.000" end="00:00:01.500">Good</span> <span begin="00:00:01.500" end="00:00:02.000">morn</span><span begin="00:00:02.000" end="00:00:03.000">ing</span></p>""", ""))
+        eq(shown(l[0]), "Good morning")
+    }
+    test("TTML: lado de quem canta (v1 esquerda, v2 direita, grupo no meio)") {
+        val l = lines("a.ttml", tt("""<p begin="1s" end="2s" ttm:agent="v1">A</p><p begin="2s" end="3s" ttm:agent="v2">B</p><p begin="3s" end="4s" ttm:agent="v1000">C</p>""", ""))
+        eq(l.map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT, LyricsTimeline.Side.CENTER))
+    }
+    test("TTML: vocal de fundo separado do principal") {
+        val l = lines("a.ttml", tt("""<p begin="1s" end="3s"><span begin="1s" end="2s">Hey</span> <span ttm:role="x-bg"><span begin="2s" end="3s">(yeah)</span></span></p>""", ""))
+        eq(l[0].text, "Hey"); eq(l[0].bgText, "(yeah)")
+    }
+    test("TTML: quadros, SMPTE e ticks viram segundos; dur vira end") {
+        val l = lines("a.ttml", tt("""<p begin="00:00:10:15" dur="2s">A</p><p begin="25f" end="50f">B</p><p begin="20000t" end="30000t">C</p>""", """ ttp:frameRate="30" ttp:tickRate="10000""""))
+        eq(l.map { it.startMs }, listOf(833L, 2000L, 10500L))
+        eq(l.first { it.text == "A" }.endMs, 12500L)
+    }
+    test("TTML: aspas simples, comentário, CDATA, entidade numérica e <br/>") {
+        val l = lines("a.ttml", tt("""<!-- nota --><p begin='1s' end='2s'>Caf&#233; <![CDATA[e]]><br/>p&#xE3;o</p>""", ""))
+        eq(l[0].startMs, 1000L); eq(l[0].text, "Café e pão")
+    }
+    test("TTML: linha sem begin usa a primeira palavra") {
+        val l = lines("a.ttml", tt("""<p><span begin="5s" end="6s">Oi</span></p>""", ""))
+        eq(l[0].startMs, 5000L)
+    }
+    test("TTML: tradução e romanização do <head> (Apple) pela chave da linha") {
+        val text = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal"><head><metadata><iTunesMetadata><translations><translation type="replacement" xml:lang="en"><text for="L1">Hello</text></translation></translations><transliterations><transliteration xml:lang="ja-Latn"><text for="L1">Konnichiwa</text></transliteration></transliterations></iTunesMetadata></metadata></head><body><div begin="00:00:01.000" end="00:00:03.000"><p begin="00:00:01.000" end="00:00:03.000" itunes:key="L1">こんにちは</p></div></body></tt>"""
+        val l = lines("a.ttml", text)
+        eq(l[0].translation, "Hello"); eq(l[0].roman, "Konnichiwa")
+    }
+    test("LRC: [offset:], horas, sílabas, linha vazia, [bg:], vozes e [Chorus]") {
+        val l = lines("a.lrc", "[offset:+500]\n[00:10.00]v2:<00:10.00>Good <00:10.50>morn<00:11.00>ing<00:11.50>\n[bg: <00:11.00>(oh)]\n[00:12.00]\n[01:00:01.00]Late\n")
+        eq(l[0].startMs, 9500L); eq(shown(l[0]), "Good morning"); eq(l[0].side, LyricsTimeline.Side.RIGHT)
+        eq(l[0].bgText, "(oh)"); eq(l[0].endMs, 11500L); eq(l[1].isGap, true); eq(l[2].startMs, 3601000L - 500L)
+        eq(lines("b.lrc", "[Chorus]\nla la").map { it.text }, listOf("[Chorus]", "la la"))
+    }
+    test("LRC: tempo de palavra entre colchetes e tradução no mesmo tempo") {
+        val l = lines("a.lrc", "[00:01.00]Hi [00:01.50]there\n[00:01.00]Olá aí\n[00:03.00]End")
+        eq(l[0].words.map { it.startMs }, listOf(1000L, 1500L)); eq(l[0].translation, "Olá aí"); eq(l.size, 2)
+    }
+    test("SRT, WebVTT (com tempo de palavra) e YRC") {
+        eq(lines("a.srt", "1\n00:00:01,000 --> 00:00:02,500\n<i>Line one</i>\n\n2\n00:00:03,000 --> 00:00:04,000\nLine two\n").map { it.text to it.startMs }, listOf("Line one" to 1000L, "Line two" to 3000L))
+        val v = lines("a.vtt", "WEBVTT\n\n00:01.000 --> 00:03.000\n<00:01.000>Hel<00:01.500>lo <00:02.000>you\n")
+        eq(v[0].startMs, 1000L); eq(shown(v[0]), "Hello you")
+        val y = lines("a.yrc", "{\"t\":0}\n[1000,2000](1000,500,0)Hel(1500,500,0)lo (2000,1000,0)you\n")
+        eq(y[0].text, "Hello you"); eq(y[0].endMs, 3000L)
+    }
+    test("Codificação: UTF-16 com BOM, Latin-1 e BOM do UTF-8") {
+        eq(LyricsText.decode(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + "Olá".toByteArray(Charsets.UTF_16LE)), "Olá")
+        eq(LyricsText.decode("Olá".toByteArray(Charsets.ISO_8859_1)), "Olá")
+        eq(LyricsText.decode(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "[00:01.00]A".toByteArray()), "[00:01.00]A")
+    }
+    test("Letra embutida: comentário LYRICS do FLAC") {
+        val comment = "LYRICS=[00:01.00]Hi".toByteArray()
+        val vendor = "x".toByteArray()
+        fun le(n: Int) = byteArrayOf(n.toByte(), (n shr 8).toByte(), (n shr 16).toByte(), (n shr 24).toByte())
+        val block = le(vendor.size) + vendor + le(1) + le(comment.size) + comment
+        val header = byteArrayOf((0x80 or 4).toByte(), (block.size shr 16).toByte(), (block.size shr 8).toByte(), block.size.toByte())
+        eq(EmbeddedLyrics.read("a.flac", ("fLaC".toByteArray() + header + block).inputStream()), "[00:01.00]Hi")
+    }
+}
+
 private fun testLrclibOnline() {
     section("Busca no LRCLIB, com internet (pedidos reais)")
     val lib = Lrclib(Downloader_UA)
@@ -515,6 +582,21 @@ private fun testCorpus() {
     section("Arquivos reais da biblioteca (se existirem neste PC)")
     val run = File(System.getProperty("user.home"), "Documents/musica_projeto/ttml_run")
     if (!run.isDirectory) { println("  (pulado: $run não existe)"); return }
+    run.resolve("ttml").listFiles { f -> f.name.endsWith(".ttml") }?.toList()?.let { files ->
+        test("ttml: ${files.size} TTML lidos pela tela de letra (3.45) sem erro, com tempo e com as sílabas coladas") {
+            var bad = 0; val first = mutableListOf<String>()
+            for (f in files) {
+                val ok = try {
+                    val l = LyricsTimeline.parse(f.name, f.readBytes())
+                    // Toda palavra está no texto da linha (sílabas coladas, palavras separadas como no arquivo)
+                    l.isNotEmpty() && l.all { line -> line.words.filter { !it.background }.joinToString("") { it.text + if (it.spaceAfter) " " else "" }.let { w -> w.filterNot(Char::isWhitespace).let { it.isEmpty() || line.text.filterNot(Char::isWhitespace).contains(it) } } }
+                } catch (e: Exception) { false }
+                if (!ok) { bad++; if (first.size < 3) first += f.name
+                }
+            }
+            eq(bad, 0, first.joinToString())
+        }
+    }
     for (dir in listOf("ttml_orig", "ttml", "illmatic_apple_backup")) {
         val files = File(run, dir).listFiles { f -> f.name.endsWith(".ttml") }?.toList() ?: continue
         test("$dir: ${files.size} TTML do lrc.red convertidos e de volta, sem erro e nenhum como formato desconhecido") {
@@ -636,24 +718,24 @@ private fun testFormat() {
         yes(!LyricsFormat.ttmlUnknown(TtmlStandard.toApple(std(RAW_WORD))), "Apple")
         yes(!LyricsFormat.ttmlUnknown(RAW_NONE), "sem tempo")
     }
-    test("TTML quebrado ou com tempos em quadros: formato desconhecido") {
+    test("TTML quebrado: formato desconhecido; com tempos em quadros (desde a 3.45): o app lê") {
         yes(LyricsFormat.ttmlUnknown("<tt><body><p begin=\"1.0\">a</p></body"), "XML quebrado")
-        yes(LyricsFormat.ttmlUnknown(RAW_WORD.replace("begin=\"17.206\"", "begin=\"10f\"")), "quadros")
+        yes(!LyricsFormat.ttmlUnknown(RAW_WORD.replace("begin=\"17.206\"", "begin=\"10f\"")), "quadros")
     }
     test("LRC por linha, por palavra e texto puro: o app lê") {
         yes(!LyricsFormat.lrcUnknown(LINE_LRC), "por linha")
         yes(!LyricsFormat.lrcUnknown("[00:01.00]<00:01.00>Hello <00:01.50>world"), "por palavra")
         yes(!LyricsFormat.lrcUnknown("Hello\nworld"), "texto puro")
     }
-    test("LRC com tempos que o app não lê: formato desconhecido") {
-        yes(LyricsFormat.lrcUnknown("[1:02:03.00]Hello"), "com horas")
+    test("LRC com tempos que o app não lê: formato desconhecido (com horas, desde a 3.45, o app lê)") {
+        yes(!LyricsFormat.lrcUnknown("[1:02:03.00]Hello"), "com horas")
         yes(LyricsFormat.lrcUnknown("(00:12.34) Hello"), "entre parênteses")
     }
 }
 
 fun main(args: Array<String>) {
     println("Testes do TTML Downloader no computador (código do app, sem o Android)")
-    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testShift(); testAppMark(); testFormat()
+    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testNewFormats(); testShift(); testAppMark(); testFormat()
     if ("--online" in args) { testLrclibOnline(); testLrcRedSearchOnline() } else println("\n(sem --online: pulei os pedidos reais ao LRCLIB e ao lrc.red)")
     if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
     println("\nResultado: $pass ok, $fail com falha")

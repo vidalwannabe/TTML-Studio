@@ -17,7 +17,6 @@ import android.view.WindowInsetsController
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.Switch
 import android.widget.TextView
 import com.vidal.ttmldownloader.R
 
@@ -398,52 +397,10 @@ class Ui(val ctx: Context, val p: Palette) {
 
     /** Linha com título, explicação e uma chave liga/desliga. Toque em qualquer lugar da linha. */
     fun switchRow(title: String, subtitle: CharSequence, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
-        val sw = Switch(ctx).apply {
+        // Chave desenhada pelo app ([ToggleSwitch]): troca de cor e visto no meio do trajeto, sem mancha de toque
+        val sw = ToggleSwitch(ctx, p, ctx.getDrawable(R.drawable.ic_check)?.mutate()).apply {
             isChecked = checked
-            // Chave desenhada aqui, no estilo Material 3: trilho cheio quando ligada,
-            // contorno e bolinha menor quando desligada.
-            val on = intArrayOf(android.R.attr.state_checked)
-            trackDrawable = android.graphics.drawable.StateListDrawable().apply {
-                addState(on, GradientDrawable().apply {
-                    setColor(p.primary); cornerRadius = dp(16).toFloat(); setSize(dp(52), dp(32))
-                })
-                addState(intArrayOf(), GradientDrawable().apply {
-                    setColor(p.surfaceVariant); setStroke(dp(2), p.outlineStrong)
-                    cornerRadius = dp(16).toFloat(); setSize(dp(52), dp(32))
-                })
-            }
-            // Contorno fino só na bolinha (o trilho fica como está): a bolinha branca da chave
-            // ligada não some sobre o cartão branco, nos dois estados e nos dois temas.
-            // A bolinha fica numa área de 26 x 32 dp nos dois estados (2 x 26 = 52, a largura do
-            // trilho) e sem "padding": com o InsetDrawable de antes, o Android descontava o inset
-            // da largura da bolinha, a medida mudava com o estado e a chave saía cortada.
-            // Ligada: bolinha grande com um visto (M3); desligada: bolinha menor no contorno forte
-            fun knob(color: Int, size: Int, check: Boolean) = android.graphics.drawable.LayerDrawable(
-                listOfNotNull(
-                    GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color); setSize(dp(size), dp(size)) },
-                    if (check) ctx.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(p.primary) } else null,
-                ).toTypedArray<Drawable>(),
-            ).apply {
-                // A bolinha fica com a mesma folga em cima, embaixo e do lado da borda do trilho
-                // (M3: 4 dp ligada, com 24 dp; 8 dp desligada, com 16 dp). A área dela tem 26 dp de
-                // largura e fica encostada na borda do trilho: ligada (à direita), a bolinha anda
-                // 3 dp para dentro (margem esquerda negativa); desligada (à esquerda), 8 dp da borda.
-                // Antes, centrada na área, ficava a 1 dp da borda e 4 dp de cima e de baixo
-                val v = dp((32 - size) / 2.0)
-                if (check) setLayerInset(0, -dp(2), v, dp(4), v) else setLayerInset(0, dp(8), v, dp(26 - 16 - 8), v)
-                // O visto tem tamanho fixo (14 dp), no centro da bolinha ligada
-                if (check) { setLayerSize(1, dp(14), dp(14)); setLayerInset(1, dp(3), dp(9), dp(9), dp(9)) }
-            }
-            thumbDrawable = android.graphics.drawable.StateListDrawable().apply {
-                addState(on, knob(p.onPrimary, 24, true))
-                addState(intArrayOf(), knob(p.outlineStrong, 16, false))
-            }
-            thumbTintList = null
-            trackTintList = null
-            showText = false
-            switchMinWidth = dp(52)
-            // Vibração leve ao ligar e desligar
-            setOnCheckedChangeListener { v, c -> v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); onChange(c) }
+            onCheckedChange = onChange
         }
         return horizontal().apply {
             isClickable = true
@@ -465,7 +422,7 @@ class Ui(val ctx: Context, val p: Palette) {
         if (row.isLaidOut) row.animate().alpha(target).setDuration(quick).start() else row.alpha = target
         row.isEnabled = enabled
         row.isClickable = enabled
-        for (i in 0 until row.childCount) (row.getChildAt(i) as? Switch)?.isEnabled = enabled
+        for (i in 0 until row.childCount) (row.getChildAt(i) as? ToggleSwitch)?.isEnabled = enabled
     }
 
     /**

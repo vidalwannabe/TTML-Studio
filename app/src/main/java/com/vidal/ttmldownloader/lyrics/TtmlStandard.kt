@@ -74,8 +74,11 @@ object TtmlStandard {
         val v = value.trim()
         if (v.endsWith("ms")) return num(v.dropLast(2)) / 1000
         if (v.endsWith("s")) return num(v.dropLast(1))
+        val parts = v.split(":")
+        // hh:mm:ss:qq (SMPTE, com quadros) não é lido aqui: daria um tempo errado ([TtmlPrep] converte)
+        require(parts.size <= 3) { "time not understood: $v" }
         var s = 0.0
-        for (p in v.split(":")) s = s * 60 + num(p)
+        for (p in parts) s = s * 60 + num(p)
         return s
     }
 

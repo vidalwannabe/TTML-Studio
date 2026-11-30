@@ -39,9 +39,19 @@ class TrackAdapter(
         class Song(val track: Track, val depth: Int, val parent: String, val grand: String? = null) : Row()
     }
 
-    /** Filtro escolhido (só um por vez). */
+    /** Filtro escolhido entre All, With lyrics e Missing (um por vez). */
     var filter = Filter.ALL
         set(v) { field = v; refresh() }
+    /**
+     * Chips escolhidos juntos (todos menos All, With lyrics e Missing). Com algum, [filter] fica em
+     * All: os do mesmo grupo somam e grupos diferentes se cruzam ([Filter.group]).
+     */
+    var multi: List<Filter> = emptyList()
+        set(v) { field = v; refresh() }
+    /** Chaves dos filtros valendo agora. */
+    val activeKeys: Set<String> get() = if (multi.isEmpty()) setOf(filter.key) else multi.map { it.key }.toSet()
+    /** Algum filtro escolhido depende da leitura das letras (a lista muda enquanto ela anda). */
+    val slowFilter get() = filter.slow || multi.any { it.slow }
 
     var query = ""
         set(v) { field = v.trim(); normQuery = Track.norm(field); refresh() }
@@ -96,7 +106,7 @@ class TrackAdapter(
     /** Músicas que aparecem na lista agora (filtro e busca de agora); sem filtro nem busca, todas. */
     fun visibleTracks() = all.filter { matches(it) }
     /** Há filtro ou busca: a lista mostra só parte das músicas. */
-    val narrowed get() = filter.key != Filter.ALL.key || normQuery.isNotEmpty()
+    val narrowed get() = filter.key != Filter.ALL.key || multi.isNotEmpty() || normQuery.isNotEmpty()
 
     fun clearSelection() { selected.clear(); notifyDataSetChanged(); onSelectionChanged() }
 
@@ -120,7 +130,13 @@ class TrackAdapter(
 
     private fun matchesQuery(t: Track) = normQuery.isEmpty() || t.searchText.contains(normQuery)
 
-    private fun matches(t: Track) = matchesQuery(t) && filter.test(t)
+    private fun matches(t: Track) = matchesQuery(t) && matchesFilter(t)
+
+    private fun matchesFilter(t: Track): Boolean {
+        val m = multi
+        if (m.isEmpty()) return filter.test(t)
+        return m.groupBy { it.group }.values.all { g -> g.any { it.test(t) } }
+    }
 
     /** O número de cada filtro de [filters], numa passada só pela lista (a busca é conferida uma vez por música). */
     fun counts(filters: List<Filter>): IntArray {
@@ -420,6 +436,14 @@ class TrackAdapter(
     private inner class LyricTag(format: String) {
         val box: LinearLayout = ui.horizontal().apply { setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4)) }
         private val name: TextView = ui.text(format, 12.5f, ui.p.onSurfaceVariant, ui.medium)
+        private val defaultLabel = format
+
+        /** Nome do formato: o padrão (TTML, LRC) ou o do arquivo no lugar dele (SRT, VTT, YRC…). */
+        fun label(fileName: String?) {
+            val ext = fileName?.substringAfterLast('.', "")?.uppercase()
+            val l = when (ext) { null, "", "XML", "TTML" -> defaultLabel; else -> ext }
+            if (name.text.toString() != l) name.text = l
+        }
         private val sync: TextView = ui.text("", 12.5f, ui.p.onSurfaceVariant)
         private val dot: TextView = ui.text("·", 12.5f, ui.p.onSurfaceVariant, ui.medium)
         private val placeholder = View(ui.ctx)
@@ -598,6 +622,7 @@ class TrackAdapter(
         // Etiquetas TTML e LRC, cada uma com a sincronia (e a cor) do próprio arquivo
         val k = keyOf(t)
         h.ttml.bind(k, t.ttmlId != null, t.ttmlFacts)
+        h.lrc.label(t.lrcName)
         h.lrc.bind(k, t.lrcId != null, t.lrcFacts)
         (h.lrc.box.layoutParams as? LinearLayout.LayoutParams)?.leftMargin = if (t.ttmlId != null) ui.dp(6) else 0
         val instrumental = !t.hasLyrics && (t.instrumental || t.state == State.INSTRUMENTAL)
@@ -618,7 +643,8 @@ class TrackAdapter(
         // o toque no card marca a música. Toque longo: marca a música.
         h.edit.visibility = if (hasLyrics && !selecting) View.VISIBLE else View.GONE
         h.edit.setOnClickListener { if (selecting) toggle(t) else onSongClick(t) }
-        row.setOnClickListener { if (selecting) toggle(t) }
+        // Sem arquivo de letra: o toque abre a tela de letra com a letra embutida na música (se houver)
+        row.setOnClickListener { if (selecting) toggle(t) else if (!hasLyrics) onSongClick(t) }
         row.setOnLongClickListener { if (!canSelect()) return@setOnLongClickListener false; it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); toggle(t); true }
         return outer
     }

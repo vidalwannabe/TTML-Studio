@@ -6,6 +6,23 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.45" to listOf(
+            "New option Now playing, in Settings › Tweaks: shows the song playing in other apps at the top of the list. It needs notification access; the app doesn't read your notifications.",
+            "Tap the Now playing card to see the lyrics in sync with the other app's player: play, pause and tapping a line control that player, and the screen follows when the song changes.",
+            "On the Now playing lyrics screen, the timing can be adjusted live and saved to the lyrics file.",
+            "The Now playing card downloads the lyrics of a song that doesn't have them yet, and says when the song isn't in your library.",
+            "Lyrics show who sings: the first singer on the left, the second on the right, the group in the middle, and background vocals below the line in a smaller font.",
+            "Translations and romanizations in TTML and LRC files show below each line.",
+            "Syllables of the same word are no longer split by spaces on the lyrics screen.",
+            "Tapping a line goes straight to it, without jumping back and forth.",
+            "Filter chips can be combined: All, With lyrics and Missing stay one at a time; the others add up within their group (format, sync, folder) and narrow down across groups. Tap a chosen chip to clear it.",
+            "The select all button left the toolbar: long press a song to select, and use Select all at the top.",
+            "LRC: reads [offset:], times with hours, word times in square brackets, background vocal lines [bg:], singer marks (v1:, M:, F:, D:), lines without text as the end of the previous line, and section lines like [Chorus].",
+            "TTML: reads dur, times in hours, minutes, frames, ticks and SMPTE, mixed time counting, lines timed only by their words, line breaks, single quotes, comments and CDATA.",
+            "Lyrics in UTF-16, Latin-1 or GBK and files with a BOM are read correctly.",
+            "Finds lyrics saved as .xml, .elrc, .yrc, .vtt, .srt or .txt, and lyrics with a slightly different name, like Song.en.lrc.",
+            "Songs without a lyrics file open the lyrics embedded in the music file, when there are any.",
+        ),
         // Release com as notas de todas as versões sem release desde a 2.53
         "3.29" to listOf(
             "New option Group using tags, in the Music folders card: groups songs by the artist and album tags of each file, read from Android's music index, instead of their folders.",

@@ -155,7 +155,7 @@ class Downloader(private val ctx: Context) {
         if (r.replaced == 0) {
             c.notFixed++; update(t, State.NOT_FIXED, "Couldn't fix: LRCLIB has no matching uncensored words"); return
         }
-        t.ttmlId = writeSafely(t, t.base + ".ttml", r.text.toByteArray(Charsets.UTF_8), id)
+        t.ttmlId = writeSafely(t, t.base + ".ttml", r.text.toByteArray(Charsets.UTF_8), id.takeIf { t.ttmlName == null })
         t.ttmlFacts = TrackInfoReader.ttmlFacts(r.text)
         changed += t
         c.fixed++; c.uncensored += r.replaced; Job.uncensoredTracks += t
@@ -360,7 +360,7 @@ class Downloader(private val ctx: Context) {
         // Marca do app ([AppMark]), para a lista mostrar que a letra foi baixada por ele
         val out = AppMark.markTtml(if (apple) TtmlStandard.toApple(ttml) else ttml)
         backupOld(t)
-        t.ttmlId = writeSafely(t, t.base + ".ttml", out.toByteArray(Charsets.UTF_8), t.ttmlId)
+        t.ttmlId = writeSafely(t, t.base + ".ttml", out.toByteArray(Charsets.UTF_8), t.ttmlId.takeIf { t.ttmlName == null })
         // A sincronia da letra gravada já é conhecida: marca sem ler o arquivo de novo
         t.ttmlFacts = TrackInfoReader.ttmlFacts(out)
         changed += t
@@ -374,7 +374,7 @@ class Downloader(private val ctx: Context) {
         check(t.lrcId == null || force) { "an .lrc already exists" }
         val text = AppMark.markLrc(if (lrc.endsWith("\n")) lrc else lrc + "\n")
         backupOld(t)
-        t.lrcId = writeSafely(t, t.base + ".lrc", text.toByteArray(Charsets.UTF_8), t.lrcId)
+        t.lrcId = writeSafely(t, t.base + ".lrc", text.toByteArray(Charsets.UTF_8), t.lrcId.takeIf { t.lrcName == null })
         t.lrcFacts = TrackInfoReader.lrcFacts(text)
         changed += t
         if (force) t.ttmlId = deleteOld(t, t.ttmlId) // a letra nova substitui o .ttml antigo
@@ -403,7 +403,7 @@ class Downloader(private val ctx: Context) {
                 } else {
                     val plain = AppMark.markLrc(l.text.trimEnd() + "\n")
                     backupOld(t)
-                    t.lrcId = writeSafely(t, t.base + ".lrc", plain.toByteArray(Charsets.UTF_8), t.lrcId)
+                    t.lrcId = writeSafely(t, t.base + ".lrc", plain.toByteArray(Charsets.UTF_8), t.lrcId.takeIf { t.lrcName == null })
                     t.lrcFacts = TrackInfoReader.lrcFacts(plain)
                     changed += t
                     if (force) t.ttmlId = deleteOld(t, t.ttmlId)
@@ -458,8 +458,8 @@ class Downloader(private val ctx: Context) {
         Job.writing = true
         try {
             val dir = backupDir(t)
-            t.ttmlId?.let { id -> moveTo(t, id, t.base + ".ttml", dir); t.ttmlId = null }
-            t.lrcId?.let { id -> moveTo(t, id, t.base + ".lrc", dir); t.lrcId = null }
+            t.ttmlId?.let { id -> moveTo(t, id, t.ttmlFile, dir); t.ttmlId = null }
+            t.lrcId?.let { id -> moveTo(t, id, t.lrcFile, dir); t.lrcId = null }
             changed += t
         } finally { Job.writing = false }
     }

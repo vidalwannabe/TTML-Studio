@@ -17,7 +17,8 @@ object LyricsFormat {
      * todas as letras na leitura em segundo plano.
      */
     fun ttmlUnknown(text: String): Boolean = try {
-        val raw = text.removePrefix("\uFEFF")
+        // Lido como o app lê: comentários, aspas simples, quadros, ticks etc. ajeitados antes ([TtmlPrep])
+        val raw = TtmlPrep.prepare(text)
         !TT_CLOSE.containsMatchIn(raw) ||
             !TtmlStandard.allTimesReadable(raw) ||
             TtmlStandard.layout(raw) == TtmlStandard.Layout.UNKNOWN

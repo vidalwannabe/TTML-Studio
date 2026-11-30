@@ -102,7 +102,12 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     internal lateinit var searchBox: android.widget.EditText
     internal lateinit var compactBar: LinearLayout
     internal val compactReady get() = ::compactBar.isInitialized
+    /** Cartão do Now playing no topo da lista. */
+    internal val npCard = NowPlayingCard(this)
     internal lateinit var chips: LinearLayout
+    /** Fileira dos chips escolhidos juntos, logo abaixo da faixa de chips (some sem nenhum). */
+    internal lateinit var chips2: LinearLayout
+    internal lateinit var chips2Row: View
     internal lateinit var empty: LinearLayout
     internal lateinit var emptyBadge: ImageView
     internal lateinit var emptyTitle: TextView
@@ -287,10 +292,37 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         header.updateRescanButton(); header.renderLibrary()
     }
 
+    /**
+     * Mostra ou esconde a barra de seleção deslizando de cima, sempre opaca (antes, ela aparecia com
+     * um fade e a lista ficava visível através dela por alguns instantes). Só o texto e os botões
+     * dela aparecem com o fade.
+     */
+    private fun slideSelBar(show: Boolean) {
+        val bar = selBar
+        val showing = bar.getTag(R.id.fade_target) as? Boolean ?: (bar.visibility == View.VISIBLE)
+        if (showing == show) return
+        bar.setTag(R.id.fade_target, show)
+        bar.animate().cancel()
+        val kids = (0 until bar.childCount).map { bar.getChildAt(it) }
+        if (!root.isLaidOut) { bar.visibility = if (show) View.VISIBLE else View.GONE; bar.translationY = 0f; kids.forEach { it.alpha = 1f }; return }
+        if (show) {
+            bar.visibility = View.VISIBLE
+            bar.alpha = 1f
+            val h = (if (bar.height > 0) bar.height else ui.dp(64)).toFloat()
+            bar.translationY = -h
+            kids.forEach { it.alpha = 0f; it.animate().alpha(1f).setStartDelay(60).setDuration(160).start() }
+            bar.animate().translationY(0f).setDuration(260).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(260)).withEndAction(null).start()
+        } else {
+            kids.forEach { it.animate().alpha(0f).setStartDelay(0).setDuration(100).start() }
+            bar.animate().translationY(-bar.height.toFloat()).setDuration(200).setInterpolator(com.vidal.ttmldownloader.ui.Motion.effects(200))
+                .withEndAction { bar.visibility = View.GONE; bar.translationY = 0f; kids.forEach { it.alpha = 1f } }.start()
+        }
+    }
+
     /** Atualiza a barra de seleção e os textos dos botões (baixar/apagar só o selecionado). */
     internal fun renderSelection() {
         val n = adapter.selected.size
-        ui.fade(selBar, n > 0, slideDp = 12)
+        slideSelBar(n > 0)
         header.onScrolled() // a barra fina fica escondida atrás da barra de seleção
         selText.text = plural(n, "lyric selected", "lyrics selected")
         deleteButton.contentDescription = if (n > 0) "Delete the selected lyrics" else "Delete all lyrics"
@@ -308,21 +340,12 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         startActivity(Intent(this, SettingsActivity::class.java))
     }
 
-    /** Abre a prévia da letra (com a música tocando) em estilo karaokê. */
+    /**
+     * Abre a tela de letra (com a música tocando) em estilo karaokê. Sem arquivo de letra, a tela
+     * mostra a letra embutida no arquivo de música, se houver.
+     */
     internal fun openPreview(t: Track) {
-        val lyricsId = t.ttmlId ?: t.lrcId ?: return
-        startActivity(Intent(this, LyricsPreviewActivity::class.java)
-            .putExtra("tree", t.tree.toString())
-            .putExtra("audio", t.docId)
-            .putExtra("lyrics", lyricsId)
-            .putExtra("lyricsName", if (t.ttmlId != null) t.base + ".ttml" else t.base + ".lrc")
-            .putExtra("dir", t.dirId)
-            .putExtra("title", t.shownTitle)
-            .putExtra("mediaId", t.media?.id ?: -1L)
-            .putExtra("album", t.folder)
-            // Capa do álbum, para o topo da tela de letra
-            .putExtra("albumKey", t.albumKey)
-            .putExtra("coverId", t.coverId))
+        startActivity(LyricsPreviewActivity.intent(this, t))
     }
 
     // ---------------------------------------------------------------- tela
@@ -516,7 +539,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         if (reading && now - lastInfoRender < 1000) { for (tv in chipBar.chipPct) tv.text = chipBar.infoPercent()?.let { "$it%" } ?: ""; return }
         lastInfoRender = now
         // Filtro lento: a lista muda; senão, só as etiquetas de sincronia das músicas visíveis
-        if (adapter.filter.slow) adapter.refresh() else adapter.notifyDataSetChanged()
+        if (adapter.slowFilter) adapter.refresh() else adapter.notifyDataSetChanged()
         chipBar.renderChips()
         if (adapter.count == 0) header.renderLibrary()
     }
@@ -542,6 +565,15 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             return
         }
         beginDownload()
+    }
+
+    /** Baixa só a letra de uma música (o botão do cartão do Now playing). */
+    internal fun downloadOne(t: Track) {
+        if (running) { toast("Wait until the download finishes, or tap Stop."); return }
+        adapter.selected.clear()
+        adapter.selected += adapter.keyOf(t)
+        adapter.notifyDataSetChanged(); renderSelection()
+        startDownload()
     }
 
     /** Começa o download no [DownloadService], que continua mesmo com o app em segundo plano. */
@@ -624,6 +656,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         Updater.onScreenStart(this, ui) // voltou para o app: procura atualização (com Auto update ligado)
         Job.listener = this
         ScanJob.listener = this
+        npCard.start()
         InfoJob.listener = this
         // "Group using tags" mudou em Settings: regrupa (e, ligado, lê as tags do MediaStore)
         if (adapter.byTags != prefs.getBoolean("byTags", false)) {
@@ -647,6 +680,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
 
     override fun onStop() {
         super.onStop()
+        npCard.stop()
         Updater.onScreenStop(this)
         if (Job.listener === this) Job.listener = null
         if (ScanJob.listener === this) ScanJob.listener = null

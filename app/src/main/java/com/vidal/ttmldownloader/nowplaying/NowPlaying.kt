@@ -1,0 +1,263 @@
+package com.vidal.ttmldownloader.nowplaying
+
+import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import com.vidal.ttmldownloader.model.Track
+import kotlin.math.abs
+
+/**
+ * Existe só para o app aparecer em "Acesso a notificações": o Android só entrega as sessões de
+ * mídia de outros apps ([MediaSessionManager.getActiveSessions]) a quem tem esse acesso. O serviço
+ * não lê, não guarda e não responde a nenhuma notificação.
+ */
+class NowPlayingListener : NotificationListenerService()
+
+/** O que outro app está tocando agora (para o cartão da home e a tela de letra seguindo o player). */
+class NowPlayingTrack(
+    val title: String,
+    val artist: String?,
+    val album: String?,
+    /** Duração informada pelo player; nula quando ele não diz. */
+    val durationMs: Long?,
+    val packageName: String,
+    /** Nome do app que está tocando ("Symfonium"); nulo se o Android não deixa ver. */
+    val appLabel: String?,
+    val artwork: Bitmap?,
+    /** Endereço da música no MediaStore, quando o player informa (liga direto com a biblioteca). */
+    val mediaUri: String?,
+    val mediaId: String?,
+    val controller: MediaController,
+) {
+    /** Mesma música (para não refazer a tela a cada mudança de posição ou de capa). */
+    val key get() = listOf(packageName, title, artist, album, durationMs).joinToString("|")
+}
+
+/**
+ * "Now playing" (Settings › Tweaks): acompanha o player que está tocando, pelo acesso a
+ * notificações. Só roda com uma tela do app aberta ([start] e [stop], com contagem); nenhum
+ * serviço fica em segundo plano. Tudo na thread principal.
+ */
+object NowPlaying {
+
+    const val PREF = "nowPlaying"
+
+    fun component(ctx: Context) = ComponentName(ctx.applicationContext, NowPlayingListener::class.java)
+
+    /** O app está liberado em "Acesso a notificações". */
+    fun isGranted(ctx: Context): Boolean {
+        val flat = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: return false
+        return flat.split(':').any { ComponentName.unflattenFromString(it)?.packageName == ctx.packageName }
+    }
+
+    /** Página do sistema para liberar o acesso (Android 11+: direto no app; antes, a lista). */
+    fun openSettings(ctx: Context) {
+        val intents = buildList {
+            if (Build.VERSION.SDK_INT >= 30) add(
+                Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, component(ctx).flattenToString()),
+            )
+            add(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+            add(Intent(Settings.ACTION_SETTINGS))
+        }
+        startFirst(ctx, intents)
+    }
+
+    /**
+     * Informações do app: num APK instalado fora da Play Store, o Android 13+ bloqueia o acesso
+     * ("configuração restrita") até liberar em ⋮ › "Permitir configurações restritas".
+     */
+    fun openAppInfo(ctx: Context) = startFirst(ctx, listOf(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)),
+        Intent(Settings.ACTION_SETTINGS),
+    ))
+
+    private fun startFirst(ctx: Context, intents: List<Intent>) {
+        for (i in intents) try { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return } catch (_: ActivityNotFoundException) { } catch (_: SecurityException) { }
+    }
+
+    // ---------------------------------------------------------------- acompanhar o player
+
+    /** O que está tocando agora (nulo: nada tocando, sem acesso ou desligado). */
+    var current: NowPlayingTrack? = null
+        private set
+
+    private val listeners = mutableListOf<(NowPlayingTrack?) -> Unit>()
+    private var users = 0
+    private var manager: MediaSessionManager? = null
+    private var appCtx: Context? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var watched: List<Pair<MediaController, MediaController.Callback>> = emptyList()
+    private var lastKey: List<Any?>? = null
+
+    private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { watch(it.orEmpty()) }
+
+    fun addListener(l: (NowPlayingTrack?) -> Unit) { listeners += l }
+    fun removeListener(l: (NowPlayingTrack?) -> Unit) { listeners -= l }
+
+    /** Começa a acompanhar (uma tela a mais usando). Devolve false sem o acesso ou com a opção desligada. */
+    fun start(ctx: Context): Boolean {
+        if (!ctx.getSharedPreferences("app", Context.MODE_PRIVATE).getBoolean(PREF, false)) return false
+        users++
+        if (manager != null) return true
+        val c = ctx.applicationContext
+        val m = c.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+        return try {
+            m.addOnActiveSessionsChangedListener(sessionsListener, component(c), main)
+            manager = m; appCtx = c
+            watch(m.getActiveSessions(component(c)))
+            true
+        } catch (_: SecurityException) {
+            users--; publish(null); false
+        }
+    }
+
+    /** Uma tela a menos usando; sem ninguém, para de acompanhar. */
+    fun stop() {
+        if (users > 0) users--
+        if (users > 0) return
+        manager?.removeOnActiveSessionsChangedListener(sessionsListener)
+        manager = null
+        unwatch()
+    }
+
+    private fun watch(controllers: List<MediaController>) {
+        unwatch()
+        watched = controllers.map { c ->
+            val cb = object : MediaController.Callback() {
+                override fun onPlaybackStateChanged(state: PlaybackState?) = refresh()
+                override fun onMetadataChanged(metadata: MediaMetadata?) = refresh()
+                override fun onSessionDestroyed() = refresh()
+            }
+            c.registerCallback(cb, main)
+            c to cb
+        }
+        refresh()
+    }
+
+    private fun unwatch() {
+        for ((c, cb) in watched) try { c.unregisterCallback(cb) } catch (_: Exception) { }
+        watched = emptyList()
+    }
+
+    /**
+     * O primeiro player tocando (a lista vem do Android na ordem de prioridade) com um título.
+     * Pausado, continua o mesmo player (o cartão não some ao pausar).
+     */
+    private fun refresh() {
+        val list = watched.map { it.first }
+        val token = current?.controller?.sessionToken
+        val c = list.firstOrNull { playing(it.playbackState?.state) && titleOf(it.metadata) != null }
+            ?: list.firstOrNull { it.sessionToken == token && titleOf(it.metadata) != null }
+        publish(c?.let { toTrack(it) })
+    }
+
+    private fun playing(state: Int?) = state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+
+    private fun first(vararg v: String?) = v.firstOrNull { !it.isNullOrBlank() }?.trim()
+
+    private fun titleOf(m: MediaMetadata?) = m?.let { first(it.getString(MediaMetadata.METADATA_KEY_TITLE), it.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)) }
+
+    private fun toTrack(c: MediaController): NowPlayingTrack? {
+        val m = c.metadata ?: return null
+        val title = titleOf(m) ?: return null
+        return NowPlayingTrack(
+            title,
+            first(m.getString(MediaMetadata.METADATA_KEY_ARTIST), m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST), m.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)),
+            first(m.getString(MediaMetadata.METADATA_KEY_ALBUM)),
+            m.getLong(MediaMetadata.METADATA_KEY_DURATION).takeIf { it > 0 },
+            c.packageName,
+            label(c.packageName),
+            m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: m.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON),
+            first(m.getString(MediaMetadata.METADATA_KEY_MEDIA_URI)),
+            first(m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)),
+            c,
+        )
+    }
+
+    private fun label(pkg: String): String? = try {
+        val pm = appCtx!!.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    } catch (_: Exception) { null }
+
+    private fun publish(t: NowPlayingTrack?) {
+        // A capa costuma chegar numa segunda atualização; uma sessão nova do mesmo player também conta
+        val key = t?.let { listOf(it.key, it.artwork != null, it.controller.sessionToken) }
+        if (key == lastKey) return
+        lastKey = key
+        current = t
+        for (l in listeners.toList()) l(t)
+    }
+
+    // ---------------------------------------------------------------- posição e biblioteca
+
+    /**
+     * Onde a música está agora: o player só informa a posição quando ela pula (play, pausa, seek,
+     * troca de música), com a hora em que isso aconteceu; tocando, ela anda na velocidade dele.
+     * Nulo quando o player não informa a posição.
+     */
+    fun positionMs(state: PlaybackState?): Long? {
+        val s = state ?: return null
+        if (s.position < 0) return null
+        if (s.state != PlaybackState.STATE_PLAYING || s.lastPositionUpdateTime <= 0) return s.position
+        val speed = if (s.playbackSpeed > 0f) s.playbackSpeed else 1f
+        return (s.position + ((SystemClock.elapsedRealtime() - s.lastPositionUpdateTime) * speed).toLong()).coerceAtLeast(0)
+    }
+
+    private val MARKS = Regex("\\p{M}")
+    private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]+")
+    private val EXTRA = Regex("""\s*[(\[][^)\]]*(?:feat|ft\.|with|remaster|version|edit|live|mix)[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
+
+    private fun norm(s: String?): String =
+        java.text.Normalizer.normalize((s ?: "").replace(EXTRA, "").lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "").replace(NON_ALNUM, "")
+
+    private fun words(s: String?): Set<String> =
+        java.text.Normalizer.normalize((s ?: "").lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "").split(NON_ALNUM).filter { it.isNotBlank() }.toSet()
+
+    private val ID_AT_END = Regex("""(\d+)$""")
+
+    /**
+     * A música da biblioteca que o player está tocando: pelo id do MediaStore quando o player
+     * informa; senão pelo título (da tag ou do nome do arquivo), o artista e a duração (até 5 s de
+     * diferença). Com mais de uma possível e sem a duração para separar, nenhuma (para não abrir a
+     * letra errada).
+     */
+    fun match(np: NowPlayingTrack, tracks: List<Track>): Track? {
+        val id = (np.mediaUri?.takeIf { it.startsWith("content://media/") } ?: np.mediaId?.takeIf { it.all(Char::isDigit) })
+            ?.let { ID_AT_END.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+        if (id != null) tracks.firstOrNull { it.media?.id == id }?.let { return it }
+        val wanted = norm(np.title)
+        if (wanted.isEmpty()) return null
+        val npArtist = words(np.artist)
+        val found = tracks.filter { t ->
+            val m = t.media
+            val titles = listOfNotNull(m?.title, t.title, t.title.substringBefore(" - "))
+            titles.any { norm(it) == wanted } && run {
+                val a = words(listOfNotNull(m?.artist, m?.albumArtist, t.artistName, t.title.substringAfter(" - ", "")).joinToString(" "))
+                npArtist.isEmpty() || a.isEmpty() || a.containsAll(npArtist) || npArtist.any { it in a }
+            } && run {
+                val d = m?.durationMs
+                np.durationMs == null || d == null || abs(np.durationMs - d) <= 5000
+            }
+        }
+        if (found.size <= 1) return found.firstOrNull()
+        val known = np.durationMs ?: return null
+        val ranked = found.filter { it.media?.durationMs != null }.sortedBy { abs(it.media!!.durationMs!! - known) }
+        val best = ranked.firstOrNull() ?: return null
+        val second = ranked.getOrNull(1)
+        return if (second != null && abs(second.media!!.durationMs!! - known) == abs(best.media!!.durationMs!! - known)) null else best
+    }
+}

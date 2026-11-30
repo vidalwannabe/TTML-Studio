@@ -7,8 +7,9 @@ class LrcInfo(val sync: Sync, val voices: Set<String>) {
     val voiceScore get() = voices.size
 
     companion object {
-        private val WORD = Regex("""<\d{1,2}:\d{2}(?:[.:]\d{1,3})?>""")
-        private val LINE = Regex("""^\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?]""", RegexOption.MULTILINE)
+        // Também com horas ([01:02:03.45]), como o LyricsTimeline lê
+        private val WORD = Regex("""<\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?>""")
+        private val LINE = Regex("""^\[\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?]""", RegexOption.MULTILINE)
         private val VOICE = Regex("""^(?:\[[^\]]*])*\s*(v\d+):""", RegexOption.MULTILINE)
 
         fun of(text: String): LrcInfo {

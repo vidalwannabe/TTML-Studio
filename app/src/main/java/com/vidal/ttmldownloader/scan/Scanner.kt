@@ -41,6 +41,13 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
          */
         fun skipDir(name: String) = name.startsWith(".") || name.equals(Downloader.BACKUP_DIR, ignoreCase = true)
 
+        /** No lugar do .ttml: o mesmo TTML com extensão .xml. */
+        val TTML_ALT = listOf(".xml")
+        val TTML_NEAR = listOf(".ttml", ".xml")
+        /** No lugar do .lrc: LRC estendido, YRC, WebVTT, SRT e texto puro, nesta ordem. */
+        val LRC_ALT = listOf(".elrc", ".yrc", ".vtt", ".srt", ".txt")
+        val LRC_NEAR = listOf(".lrc", ".elrc")
+
         val COVER_NAMES = listOf("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png", "album.jpg", "albumart.jpg")
     }
     private val old = if (ignoreCache) emptyMap() else load()
@@ -154,6 +161,20 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
 
     private fun key(tree: Uri, id: String) = tree.toString() + "|" + id
 
+    /**
+     * Letra com outro nome, quando falta o "<música>.ttml" ou "<música>.lrc": primeiro o mesmo nome
+     * com outra extensão ([exts], na ordem); depois um nome que só acrescenta algo antes da extensão
+     * ("Música.en.lrc", "Música.flac.lrc", com uma das [near]), desde que não seja o nome de outra
+     * música da pasta.
+     */
+    private fun alternate(files: List<Entry>, base: String, audioBases: Set<String>, exts: List<String>, near: List<String>): Entry? {
+        for (ext in exts) files.firstOrNull { it.name.equals(base + ext, ignoreCase = true) }?.let { return it }
+        return files.filter { f ->
+            f.name.startsWith("$base.") && near.any { f.name.endsWith(it, ignoreCase = true) } &&
+                f.name.substringBeforeLast('.') !in audioBases && f.name.length > base.length + 1
+        }.minByOrNull { it.name.length }
+    }
+
     /** Lê uma pasta (ou usa a cópia guardada) e desce nas subpastas. Devolve false se faltar cache. */
     private fun walk(tree: Uri, dirId: String, path: List<String>, out: MutableList<Track>, cacheOnly: Boolean): Boolean {
         val k = key(tree, dirId)
@@ -168,6 +189,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         fun byExt(ext: String) = files.filter { it.name.endsWith(ext, true) }.associateBy { it.name.substringBeforeLast('.') }
         val ttml = byExt(".ttml")
         val lrc = byExt(".lrc")
+        val audioBases = files.filter { Tags.isAudio(it.name) }.map { it.name.substringBeforeLast('.') }.toSet()
         val folder = path.takeLast(2).joinToString("  ·  ")
         // Capa do álbum: uma imagem comum na pasta (as capas animadas .webp ficam de fora, são pesadas)
         val names = files.associateBy { it.name.lowercase() }
@@ -178,8 +200,12 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
                 if (!walk(tree, e.id, path + e.name, out, cacheOnly)) return false
             } else if (Tags.isAudio(e.name)) {
                 val base = e.name.substringBeforeLast('.')
-                val t = ttml[base]; val l = lrc[base]
-                out.add(Track(tree, dirId, e.id, e.name, folder, t?.id, l?.id, cover, e.mtime, t?.mtime ?: 0, l?.mtime ?: 0))
+                val t = ttml[base] ?: alternate(files, base, audioBases, TTML_ALT, TTML_NEAR)
+                val l = lrc[base] ?: alternate(files, base, audioBases, LRC_ALT, LRC_NEAR)
+                out.add(Track(tree, dirId, e.id, e.name, folder, t?.id, l?.id, cover, e.mtime, t?.mtime ?: 0, l?.mtime ?: 0).apply {
+                    if (t != null && t.name != "$base.ttml") ttmlName = t.name
+                    if (l != null && l.name != "$base.lrc") lrcName = l.name
+                })
             }
         }
         return true

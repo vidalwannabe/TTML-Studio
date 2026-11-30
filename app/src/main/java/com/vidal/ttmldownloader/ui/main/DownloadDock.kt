@@ -36,7 +36,6 @@ internal class DownloadDock(private val a: MainActivity) {
                 .setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER))
         val idle = if (running) View.GONE else View.VISIBLE
         deleteButton.visibility = idle
-        selectButton.visibility = idle
         // Parando: só o botão de "Stopping…"
         pauseButton.visibility = if (running && !stop) View.VISIBLE else View.GONE
         // O botão de download tem os cantos de dentro pequenos quando há um parceiro ao lado
@@ -115,12 +114,11 @@ internal class DownloadDock(private val a: MainActivity) {
                 addView(pauseButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(56)).apply { leftMargin = ui.dp(2) })
             }
             ui.shape(pauseButton, ui.segmentRadiiH(1, 2))
-            for (v in listOf(download, pauseButton, selectButton, deleteButton)) ui.squish(v)
+            for (v in listOf(download, pauseButton, deleteButton)) ui.squish(v)
             addView(buttonsRow.apply {
                 addView(split, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                // Sem o botão de seleção: seleciona-se com o toque longo e o "Select all" da barra de cima
                 addView(ui.hgap(6))
-                addView(selectButton)
-                addView(ui.hgap(4))
                 addView(deleteButton)
             })
         }
@@ -145,7 +143,7 @@ internal class DownloadDock(private val a: MainActivity) {
         return when {
             running -> Panel.PROGRESS
             Job.finished -> Panel.REPORT
-            adapter.filter.key == Filter.CENSORED.key && idle -> Panel.FIX
+            adapter.activeKeys == setOf(Filter.CENSORED.key) && idle -> Panel.FIX
             else -> Panel.NONE
         }
     }

@@ -27,9 +27,19 @@ class Track(
      * depois, sem ler o arquivo de novo.
      */
     var ttmlId: String? = ttml
-        set(v) { field = v; ttmlMtime = 0; ttmlFacts = null }
+        set(v) { field = v; ttmlMtime = 0; ttmlFacts = null; ttmlName = null }
     var lrcId: String? = lrc
-        set(v) { field = v; lrcMtime = 0; lrcFacts = null }
+        set(v) { field = v; lrcMtime = 0; lrcFacts = null; lrcName = null }
+
+    /**
+     * Nome do arquivo de letra quando não é "<música>.ttml" / "<música>.lrc" ([Scanner]): .xml no
+     * lugar do TTML; .elrc, .srt, .vtt, .yrc ou .txt no lugar do LRC; ou um nome um pouco diferente
+     * ("Música.en.lrc"). Nulo = o nome padrão. Gravar a letra de novo (download) volta ao padrão.
+     */
+    var ttmlName: String? = null
+    var lrcName: String? = null
+    val ttmlFile get() = ttmlName ?: "$base.ttml"
+    val lrcFile get() = lrcName ?: "$base.lrc"
 
     var isrc: String? = null
     /** O LRCLIB diz que é instrumental ([Instrumentals]); a pill só aparece sem letra. */

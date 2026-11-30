@@ -1,17 +1,25 @@
 package com.vidal.ttmldownloader.ui.preview
 
 import android.app.Activity
-import android.graphics.Color
+import android.content.Context
+import android.content.Intent
 import android.media.MediaPlayer
+import android.media.session.MediaController
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.text.Layout
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.style.AlignmentSpan
 import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -23,28 +31,44 @@ import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.Job
 import com.vidal.ttmldownloader.lyrics.LyricsFormat
 import com.vidal.ttmldownloader.lyrics.LyricsShift
+import com.vidal.ttmldownloader.lyrics.LyricsText
 import com.vidal.ttmldownloader.lyrics.LyricsTimeline
+import com.vidal.ttmldownloader.model.Track
+import com.vidal.ttmldownloader.nowplaying.NowPlaying
+import com.vidal.ttmldownloader.nowplaying.NowPlayingTrack
+import com.vidal.ttmldownloader.scan.EmbeddedLyrics
 import com.vidal.ttmldownloader.ui.Palette
 import com.vidal.ttmldownloader.ui.Ui
 import com.vidal.ttmldownloader.update.Updater
 import com.vidal.ttmldownloader.util.SafeWrite
 import java.util.Locale
+import kotlin.math.abs
 
 /**
- * Prévia da letra em estilo karaokê e tela de detalhes da música: toca a música e destaca a linha
- * (e, se a letra for por palavra, cada palavra) no tempo certo. Serve para conferir a sincronia sem
- * abrir outro player. Tocar numa linha pula para ela.
+ * Tela de letra em estilo karaokê: toca a música e destaca a linha (e, se a letra for por palavra,
+ * cada palavra) no tempo certo. Tocar numa linha pula para ela, com a letra rolando até lá.
  *
- * Embaixo do bloco de play, um bloco ajusta o tempo da letra (até o "Timing range" de Settings). O ajuste vale na
- * prévia na hora; o arquivo só muda ao tocar em salvar ([LyricsShift]). No canto de cima, um botão
- * apaga a letra aberta.
+ * Cada linha fica do lado de quem canta (o primeiro cantor à esquerda, o segundo à direita, o grupo
+ * no meio); o vocal de fundo fica embaixo, à esquerda e menor; traduções e romanizações, embaixo
+ * da linha, menores.
+ *
+ * Com "follow" ([intent] com follow = true), a tela segue o player que está tocando (Now playing):
+ * a posição vem dele, e o play, a pausa e os toques nas linhas mandam nele. Quando a música troca no
+ * player, a tela troca junto.
+ *
+ * Sem arquivo de letra ao lado da música, mostra a letra embutida no arquivo de música ([EmbeddedLyrics]).
+ *
+ * Embaixo do bloco de play, um bloco ajusta o tempo da letra (até o "Timing range" de Settings). O
+ * ajuste vale na tela na hora; o arquivo só muda ao tocar em salvar ([LyricsShift]). No canto de
+ * cima, um botão apaga a letra aberta.
  */
 class LyricsPreviewActivity : Activity() {
 
     private lateinit var ui: Ui
     private val p get() = ui.p
-    private var player: MediaPlayer? = null
+    private var playback: Playback? = null
     private var lines: List<LyricsTimeline.Line> = emptyList()
+    private var rendered: List<Rendered> = emptyList()
     private val lineViews = mutableListOf<KaraokeLine>()
     private var current = -2
     private val handler = Handler(Looper.getMainLooper())
@@ -55,8 +79,10 @@ class LyricsPreviewActivity : Activity() {
     /** Fundo do play: círculo parado, quadrado arredondado tocando (a troca anima). */
     private lateinit var playShape: android.graphics.drawable.GradientDrawable
     private var playAnim: android.animation.ValueAnimator? = null
+    private var scrollAnim: android.animation.ValueAnimator? = null
     private lateinit var time: TextView
     private var dragging = false
+    private var shownPlaying: Boolean? = null
 
     // Arquivo de letra aberto
     private lateinit var tree: Uri
@@ -64,16 +90,23 @@ class LyricsPreviewActivity : Activity() {
     private var lyricsId: String = ""
     private var dirId: String? = null
     private var lyricsName = ""
-    /** Texto do arquivo como está gravado (nulo se não deu para ler). */
+    /** Texto da letra como está gravado (nulo se não deu para ler). */
     private var rawText: String? = null
+    /** Nome usado para deslocar os tempos ao salvar (formato TTML ou LRC); nulo = este formato não salva. */
+    private var shiftName: String? = null
+
+    // Now playing: a tela segue o player de outro app
+    private var follow = false
+    private var followed: NowPlayingTrack? = null
+    private var npStarted = false
+    private val npListener: (NowPlayingTrack?) -> Unit = { onPlayerChanged(it) }
 
     // Ajuste de tempo: positivo = a letra fica mais tarde
     private var offsetMs = 0L
-    private lateinit var offsetText: TextView
-    private lateinit var offsetSeek: com.vidal.ttmldownloader.ui.ExpressiveSlider
-    private lateinit var saveButton: ImageView
+    private var offsetText: TextView? = null
+    private var offsetSeek: com.vidal.ttmldownloader.ui.ExpressiveSlider? = null
+    private var saveButton: ImageView? = null
     private var saving = false
-    /** Ajuste máximo para cada lado (ms): o "Timing range" de Settings → Tweaks (padrão 5 s). */
     /**
      * "Animate lyrics" (Settings › Tweaks, desligado por padrão), só com letra sincronizada: a linha
      * do momento cresce um pouco (e a anterior volta ao tamanho normal) e, por palavra, a cor corre
@@ -81,6 +114,7 @@ class LyricsPreviewActivity : Activity() {
      */
     private var animate = false
 
+    /** Ajuste máximo para cada lado (ms): o "Timing range" de Settings → Tweaks (padrão 5 s). */
     private val maxOffset by lazy { getSharedPreferences("app", MODE_PRIVATE).getInt("shiftRange", 5).coerceIn(5, 240) * 1000L }
 
     private val tick = object : Runnable {
@@ -94,26 +128,49 @@ class LyricsPreviewActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ui = Ui(this, Palette(this))
-        tree = Uri.parse(intent.getStringExtra("tree"))
+        tree = Uri.parse(intent.getStringExtra("tree") ?: "")
         audioId = intent.getStringExtra("audio") ?: ""
         lyricsId = intent.getStringExtra("lyrics") ?: ""
         dirId = intent.getStringExtra("dir")
         lyricsName = intent.getStringExtra("lyricsName") ?: ""
+        follow = intent.getBooleanExtra("follow", false)
+        if (follow) {
+            followed = NowPlaying.current
+            if (followed == null) { finish(); return }
+        }
         val audio = DocumentsContract.buildDocumentUriUsingTree(tree, audioId)
-        val isTtml = lyricsName.endsWith(".ttml", true)
+        val hasFile = lyricsId.isNotEmpty()
 
-        val bytes = try {
-            contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, lyricsId))!!.use { it.readBytes() }
-        } catch (_: Exception) { null }
-        rawText = bytes?.let { String(it, Charsets.UTF_8) }
-        var unreadable = bytes == null
-        lines = try { if (bytes != null) LyricsTimeline.parse(lyricsName, bytes) else emptyList() } catch (_: Exception) { unreadable = true; emptyList() }
-        // Tempos que o app não lê (TTML que não abre, LRC com tempos em outro formato): "Unknown format"
+        // Letra: o arquivo ao lado da música ou, sem ele, a embutida no arquivo de música
+        var unreadable = false
+        var parseName = lyricsName
+        if (hasFile) {
+            val bytes = try {
+                contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, lyricsId))!!.use { it.readBytes() }
+            } catch (_: Exception) { null }
+            rawText = bytes?.let { LyricsText.decode(it) }
+            unreadable = bytes == null
+        } else {
+            rawText = try {
+                contentResolver.openInputStream(audio)?.let { EmbeddedLyrics.read(intent.getStringExtra("audioName") ?: "", it) }
+            } catch (_: Exception) { null }
+            parseName = if (rawText?.let { EMBEDDED_LRC.containsMatchIn(it) } == true) "embedded.lrc" else "embedded.txt"
+        }
+        val ext = parseName.substringAfterLast('.', "").lowercase()
         val text = rawText
-        if (!unreadable && text != null) unreadable = if (isTtml) LyricsFormat.ttmlUnknown(text) else LyricsFormat.lrcUnknown(text)
+        lines = try { if (text != null) LyricsTimeline.parseText(parseName, text) else emptyList() } catch (_: Exception) { unreadable = true; emptyList() }
+        val isTtml = ext == "ttml" || ext == "xml"
+        val synced = lines.any { it.startMs != null }
+        // Tempos que o app não lê (TTML que não abre, LRC com tempos em outro formato): "Unknown format"
+        if (!unreadable && text != null && hasFile) unreadable = if (isTtml) LyricsFormat.ttmlUnknown(text) else !synced && LyricsFormat.lrcUnknown(text)
+        shiftName = when {
+            !hasFile || dirId == null -> null
+            isTtml -> "x.ttml"
+            ext == "lrc" || ext == "elrc" || (ext == "txt" && synced) -> "x.lrc"
+            else -> null
+        }
 
         val words = lines.any { it.words.isNotEmpty() }
-        val synced = lines.any { it.startMs != null }
         animate = synced && !unreadable && getSharedPreferences("app", MODE_PRIVATE).getBoolean("animateLyrics", false)
         val kind = when {
             unreadable -> "Unknown format"
@@ -121,12 +178,16 @@ class LyricsPreviewActivity : Activity() {
             synced -> "Line synced"
             else -> "Plain lyrics"
         }
-        val format = if (isTtml) "TTML" else "LRC"
+        val format = if (!hasFile) "Embedded" else when (ext) { "ttml", "xml" -> "TTML"; "lrc" -> "LRC"; else -> ext.uppercase() }
 
         // Letra: uma linha por TextView, dentro de uma área que rola
         body = ui.vertical().apply { setPadding(ui.dp(24), ui.dp(16), ui.dp(24), ui.dp(340)) }
         buildLines()
-        scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(body) }
+        scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false; addView(body)
+            // Rolar com o dedo para a rolagem automática que estiver em andamento
+            setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN) scrollAnim?.cancel(); false }
+        }
 
         // Controles: tocar/pausar, barra de posição (slider do M3 Expressive) e tempo
         playButton = ui.iconButton(R.drawable.ic_play, p.onPrimary, "Play", p.primary, 56).apply {
@@ -139,9 +200,9 @@ class LyricsPreviewActivity : Activity() {
             setColors(p.primary, p.secondaryContainer)
             step = 5000
             contentDescription = "Song position"
-            onChange = { v, fromUser -> if (fromUser) time.text = fmt(v.toLong()) + " / " + fmt((player?.duration ?: 0).toLong()) }
+            onChange = { v, fromUser -> if (fromUser) time.text = fmt(v.toLong()) + " / " + fmt(playback?.duration() ?: 0L) }
             onStart = { dragging = true }
-            onStop = { dragging = false; player?.seekTo(progress); update() }
+            onStop = { dragging = false; playback?.seekTo(progress.toLong()); update() }
         }
         time = ui.text("0:00", 13f, p.onSurfaceVariant).apply { fontFeatureSettings = "tnum" }
         val controls = ui.horizontal().apply {
@@ -157,7 +218,7 @@ class LyricsPreviewActivity : Activity() {
         }
 
         // Os cartões ficam dentro do espaço interno do bloco (e não da margem dele): assim a sombra
-        // deles cabe no bloco e não é cortada nas bordas, como acontecia antes
+        // deles cabe no bloco e não é cortada nas bordas
         val bottom = ui.vertical().apply {
             clipToPadding = false
             clipChildren = false
@@ -175,7 +236,7 @@ class LyricsPreviewActivity : Activity() {
                 ui.squish(this)
             })
             addView(View(context), ui.lp(0, 1, 1f))
-            addView(ui.iconButton(R.drawable.ic_delete, p.error, "Delete lyrics", p.errorContainer).apply {
+            if (hasFile) addView(ui.iconButton(R.drawable.ic_delete, p.error, "Delete lyrics", p.errorContainer).apply {
                 setOnClickListener { confirmDelete() }
                 ui.squish(this)
             })
@@ -205,7 +266,10 @@ class LyricsPreviewActivity : Activity() {
             if (album.isNotEmpty()) addView(ui.text(album, 11.5f, p.onSurfaceVariant).apply {
                 maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
             }, ui.lp().apply { topMargin = ui.dp(3) })
-            addView(ui.pill("$format  ·  $kind", syncTone), ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
+            if (follow) addView(ui.text("Playing on " + (followed?.appLabel ?: "another app"), 11.5f, p.primary, ui.medium).apply {
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            }, ui.lp().apply { topMargin = ui.dp(2) })
+            if (text != null) addView(ui.pill("$format  ·  $kind", syncTone), ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
         }
         val cover = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -241,15 +305,32 @@ class LyricsPreviewActivity : Activity() {
             bottom.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(20) + b.bottom)
         }
 
-        player = try {
-            MediaPlayer().apply {
+        playback = if (follow) RemotePlayback(followed!!.controller) else try {
+            LocalPlayback(MediaPlayer().apply {
                 setDataSource(this@LyricsPreviewActivity, audio)
                 setOnCompletionListener { setPlayIcon(false) }
                 prepare()
-            }
+            })
         } catch (_: Exception) { null }
-        seek.max = player?.duration ?: 0
-        if (player == null) time.text = "Can't play this file"
+        seek.max = (playback?.duration() ?: 0L).toInt()
+        if (playback == null) time.text = "Can't play this file"
+        if (follow) {
+            npStarted = NowPlaying.start(this)
+            NowPlaying.addListener(npListener)
+        }
+    }
+
+    /**
+     * O player trocou de música: abre a tela da música nova (quando ela está na biblioteca e tem
+     * letra); senão volta para a home, onde o cartão do Now playing mostra o que fazer.
+     */
+    private fun onPlayerChanged(np: NowPlayingTrack?) {
+        val old = followed ?: return
+        if (np == null || np.key == old.key) return
+        val t = NowPlaying.match(np, Job.tracks.toList())
+        if (t != null && t.hasLyrics) startActivity(intent(this, t, follow = true))
+        finish()
+        @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
 
     /**
@@ -279,11 +360,64 @@ class LyricsPreviewActivity : Activity() {
         }
         if (key == null) { placeholder(); return }
         com.vidal.ttmldownloader.ui.CoverLoader(this, ui.dp(120)).load(key, tree, intent.getStringExtra("coverId"), audioId, view,
-            mediaId = intent.getLongExtra("mediaId", -1L).takeIf { it >= 0 && com.vidal.ttmldownloader.model.Track.useTags }, placeholder = placeholder) { bmp ->
+            mediaId = intent.getLongExtra("mediaId", -1L).takeIf { it >= 0 && Track.useTags }, placeholder = placeholder) { bmp ->
             view.background = null
             view.scaleType = ImageView.ScaleType.CENTER_CROP
             view.setImageBitmap(bmp)
         }
+    }
+
+    // ---------------------------------------------------------------- linhas da letra
+
+    /**
+     * Texto de uma linha, montado uma vez: o vocal principal (alinhado pelo lado de quem canta), o
+     * vocal de fundo (embaixo, à esquerda, menor e mais fraco) e a romanização e a tradução (embaixo,
+     * menores). [ranges] diz onde cada palavra ficou no texto (para pintar e preencher). O texto é
+     * sempre o mesmo em todos os estados da linha: só as cores mudam, então a linha nunca muda de
+     * tamanho (antes, a letra pulava quando as sílabas ganhavam espaços).
+     */
+    private class Rendered(val text: SpannableStringBuilder, val ranges: Array<IntArray?>, val side: LyricsTimeline.Side)
+
+    private fun align(side: LyricsTimeline.Side) = when (side) {
+        LyricsTimeline.Side.LEFT -> Layout.Alignment.ALIGN_NORMAL
+        LyricsTimeline.Side.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+        LyricsTimeline.Side.CENTER -> Layout.Alignment.ALIGN_CENTER
+    }
+
+    private fun render(l: LyricsTimeline.Line): Rendered {
+        val sb = SpannableStringBuilder()
+        val ranges = arrayOfNulls<IntArray>(l.words.size)
+        fun paragraph(side: LyricsTimeline.Side, add: () -> Unit): Int {
+            if (sb.isNotEmpty()) sb.append('\n')
+            val start = sb.length
+            add()
+            sb.setSpan(AlignmentSpan.Standard(align(side)), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            return start
+        }
+        fun words(idx: List<Int>) {
+            for ((n, k) in idx.withIndex()) {
+                val w = l.words[k]
+                val start = sb.length
+                sb.append(w.text)
+                ranges[k] = intArrayOf(start, sb.length)
+                // Espaço só onde o arquivo tem espaço: sílabas da mesma palavra ficam coladas
+                if (w.spaceAfter && n < idx.size - 1) sb.append(' ')
+            }
+        }
+        val main = l.words.indices.filter { !l.words[it].background }
+        val bg = l.words.indices.filter { l.words[it].background }
+        if (main.isNotEmpty() || l.text.isNotEmpty()) paragraph(l.side) { if (main.isNotEmpty()) words(main) else sb.append(l.text) }
+        if (bg.isNotEmpty() || l.bgText.isNotEmpty()) {
+            val start = paragraph(LyricsTimeline.Side.LEFT) { if (bg.isNotEmpty()) words(bg) else sb.append(l.bgText) }
+            sb.setSpan(RelativeSizeSpan(0.78f), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(KaraokeLine.Dim(), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        for (extra in listOfNotNull(l.roman, l.translation)) {
+            val start = paragraph(l.side) { sb.append(extra) }
+            sb.setSpan(RelativeSizeSpan(0.7f), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(ForegroundColorSpan(ui.alpha(p.onSurfaceVariant, 0.85f)), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return Rendered(sb, ranges, l.side)
     }
 
     /** Uma TextView por linha da letra (de novo depois de salvar o ajuste). */
@@ -291,24 +425,37 @@ class LyricsPreviewActivity : Activity() {
         body.removeAllViews()
         lineViews.clear()
         current = -2
-        if (lines.isEmpty()) body.addView(ui.text("Couldn't read these lyrics.", 16f, p.onSurfaceVariant))
-        // Com a animação, a linha é quebrada já no tamanho com zoom: sobra à direita o que o zoom
-        // aumenta, e o fim da linha não sai da tela
+        if (lines.isEmpty()) body.addView(ui.text(if (rawText == null && lyricsId.isEmpty()) "No lyrics for this song." else "Couldn't read these lyrics.", 16f, p.onSurfaceVariant))
+        rendered = lines.map { render(it) }
+        // Com a animação, a linha é quebrada já no tamanho com zoom: sobra do lado de fora o que o
+        // zoom aumenta (à direita, à esquerda ou dos dois lados, conforme o lado da linha)
         val zoomRoom = if (animate) ((resources.displayMetrics.widthPixels - ui.dp(48)) * (1f - 1f / ZOOM)).toInt() + 1 else 0
-        for (l in lines) {
+        for ((i, l) in lines.withIndex()) {
+            val r = rendered[i]
             val tv = KaraokeLine(this).apply {
-                text = l.text
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 22f)
+                text = r.text
                 setTextColor(upcoming)
                 typeface = ui.bold
                 setLineSpacing(0f, 1.12f)
                 fillColor = p.primary
-                setPadding(0, ui.dp(10), zoomRoom, ui.dp(10))
+                if (l.isGap) {
+                    // Trecho sem letra: marca o tempo, quase sem ocupar espaço
+                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 4f)
+                    setPadding(0, 0, 0, 0)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                } else {
+                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 22f)
+                    when (r.side) {
+                        LyricsTimeline.Side.LEFT -> setPadding(0, ui.dp(10), zoomRoom, ui.dp(10))
+                        LyricsTimeline.Side.RIGHT -> setPadding(zoomRoom, ui.dp(10), 0, ui.dp(10))
+                        LyricsTimeline.Side.CENTER -> setPadding(zoomRoom / 2, ui.dp(10), zoomRoom / 2, ui.dp(10))
+                    }
+                }
                 val start = l.startMs
-                if (start != null) setOnClickListener { player?.seekTo(maxOf(0L, start + offsetMs).toInt()); update() }
+                if (start != null && !l.isGap) setOnClickListener { playback?.seekTo(maxOf(0L, start + offsetMs)); update() }
             }
             lineViews += tv
-            body.addView(tv)
+            body.addView(tv, ui.lp())
         }
     }
 
@@ -317,13 +464,17 @@ class LyricsPreviewActivity : Activity() {
     /** Bloco do ajuste: valor, salvar, e o slider (até o Timing range para cada lado) com botões de 50 ms. */
     private fun timingBlock(): LinearLayout {
         // Valor do ajuste em destaque (números "emphasized")
-        offsetText = ui.text("", 20f, p.onSurface, ui.numbers).apply { fontFeatureSettings = "tnum" }
-        saveButton = ui.iconButton(R.drawable.ic_save, p.primary, "Save timing", 0x00000000, 44).apply {
+        val valueView = ui.text("", 20f, p.onSurface, ui.numbers).apply { fontFeatureSettings = "tnum" }
+        offsetText = valueView
+        val save = ui.iconButton(R.drawable.ic_save, p.primary, "Save timing", 0x00000000, 44).apply {
             setOnClickListener { saveTiming() }
+            // Formatos que o app não sabe regravar (SRT, WebVTT, YRC, letra embutida): o ajuste vale só na tela
+            if (shiftName == null) visibility = View.GONE
         }
+        saveButton = save
         // Slider do M3 Expressive, centrado (o meio é "sem ajuste"), em passos de 50 ms:
         // 0 = −alcance, meio = sem ajuste, fim = +alcance
-        offsetSeek = com.vidal.ttmldownloader.ui.ExpressiveSlider(this).apply {
+        val slider = com.vidal.ttmldownloader.ui.ExpressiveSlider(this).apply {
             centered = true
             max = (2 * maxOffset / STEP).toInt()
             progress = (maxOffset / STEP).toInt()
@@ -332,6 +483,7 @@ class LyricsPreviewActivity : Activity() {
             setColors(p.primary, p.secondaryContainer)
             onChange = { v, fromUser -> if (fromUser) setOffset(v * STEP - maxOffset) }
         }
+        offsetSeek = slider
         val block = ui.vertical().apply {
             background = ui.rounded(p.surface, 28)
             setPadding(ui.dp(16), ui.dp(8), ui.dp(8), ui.dp(10))
@@ -339,14 +491,14 @@ class LyricsPreviewActivity : Activity() {
             addView(ui.horizontal().apply {
                 addView(ui.text("Lyrics timing", 13.5f, p.onSurfaceVariant, ui.medium))
                 addView(ui.hgap(10))
-                addView(offsetText, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(saveButton)
+                addView(valueView, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(save)
             })
             addView(ui.horizontal().apply {
                 addView(ui.iconButton(R.drawable.ic_remove, p.onSurfaceVariant, "50 ms earlier", p.surfaceVariant, 40).apply {
                     setOnClickListener { nudge(-STEP) }
                 })
-                addView(offsetSeek, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(slider, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(ui.iconButton(R.drawable.ic_add, p.onSurfaceVariant, "50 ms later", p.surfaceVariant, 40).apply {
                     setOnClickListener { nudge(STEP) }
                 })
@@ -359,21 +511,21 @@ class LyricsPreviewActivity : Activity() {
 
     private fun nudge(by: Long) {
         setOffset(offsetMs + by)
-        offsetSeek.progress = ((offsetMs + maxOffset) / STEP).toInt()
+        offsetSeek?.progress = ((offsetMs + maxOffset) / STEP).toInt()
     }
 
-    /** Muda o ajuste (só na prévia) e atualiza o valor e o botão de salvar. */
+    /** Muda o ajuste (só na tela) e atualiza o valor e o botão de salvar. */
     private fun setOffset(ms: Long) {
         offsetMs = ms.coerceIn(-maxOffset, maxOffset)
-        offsetText.text = when {
+        offsetText?.text = when {
             offsetMs > 0 -> "+$offsetMs ms"
             offsetMs < 0 -> "−${-offsetMs} ms"
             else -> "0 ms"
         }
-        offsetText.contentDescription = "Lyrics timing, $offsetMs milliseconds"
+        offsetText?.contentDescription = "Lyrics timing, $offsetMs milliseconds"
         val can = offsetMs != 0L && !saving
-        saveButton.isEnabled = can
-        saveButton.alpha = if (can) 1f else 0.38f
+        saveButton?.isEnabled = can
+        saveButton?.alpha = if (can) 1f else 0.38f
         // A linha do momento pode mudar com o ajuste: repinta todas e deixa update() achar a nova
         restyle()
         update()
@@ -388,16 +540,17 @@ class LyricsPreviewActivity : Activity() {
         val ms = offsetMs
         val text = rawText
         val dir = dirId
+        val format = shiftName
         if (ms == 0L || saving) return
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
-        if (text == null || dir == null) { toast("Can't save these lyrics."); return }
+        if (text == null || dir == null || format == null) { toast("Can't save these lyrics."); return }
         saving = true; setOffset(offsetMs)
         Thread {
             var shifted: String? = null
             var newId: String? = null
             var error: String? = null
             try {
-                val out = LyricsShift.shift(lyricsName, text, ms)
+                val out = LyricsShift.shift(format, text, ms)
                 newId = SafeWrite.write(contentResolver, tree, dir, lyricsName, out.toByteArray(Charsets.UTF_8), lyricsId)
                 shifted = out
             } catch (e: Exception) {
@@ -416,28 +569,28 @@ class LyricsPreviewActivity : Activity() {
                 updateTrackId(id)
                 lyricsId = id
                 rawText = out
-                lines = try { LyricsTimeline.parse(lyricsName, out.toByteArray(Charsets.UTF_8)) } catch (_: Exception) { lines }
+                lines = try { LyricsTimeline.parseText(lyricsName, out) } catch (_: Exception) { lines }
                 buildLines()
-                offsetSeek.progress = (maxOffset / STEP).toInt()
+                offsetSeek?.progress = (maxOffset / STEP).toInt()
                 setOffset(0)
                 Toast.makeText(this, "Timing saved", Toast.LENGTH_SHORT).show()
             }
         }.start()
     }
 
-    /** O arquivo pode ganhar outro id ao ser renomeado: atualiza a música na lista, sem perder a sincronia já lida. */
+    /** O arquivo pode ganhar outro id ao ser renomeado: atualiza a música na lista, sem perder a sincronia já lida nem o nome. */
     private fun updateTrackId(id: String) {
         val t = Job.tracks.firstOrNull { it.tree == tree && it.docId == audioId } ?: return
-        if (lyricsName.endsWith(".ttml", true)) {
-            if (t.ttmlId != id) { val f = t.ttmlFacts; t.ttmlId = id; t.ttmlFacts = f }
-        } else {
-            if (t.lrcId != id) { val f = t.lrcFacts; t.lrcId = id; t.lrcFacts = f }
+        if (lyricsName == t.ttmlFile) {
+            if (t.ttmlId != id) { val f = t.ttmlFacts; val n = t.ttmlName; t.ttmlId = id; t.ttmlFacts = f; t.ttmlName = n }
+        } else if (lyricsName == t.lrcFile) {
+            if (t.lrcId != id) { val f = t.lrcFacts; val n = t.lrcName; t.lrcId = id; t.lrcFacts = f; t.lrcName = n }
         }
     }
 
     // ---------------------------------------------------------------- apagar
 
-    /** Apaga só a letra aberta na prévia, depois de confirmar. A tela inicial relê as pastas. */
+    /** Apaga só a letra aberta, depois de confirmar. A tela inicial relê as pastas. */
     private fun confirmDelete() {
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
         ui.dialog()
@@ -465,13 +618,77 @@ class LyricsPreviewActivity : Activity() {
 
     // ---------------------------------------------------------------- player
 
+    /** O que toca a música: o player do próprio app ou, no Now playing, o player de outro app. */
+    private interface Playback {
+        fun position(): Long
+        fun duration(): Long
+        fun isPlaying(): Boolean
+        fun toggle()
+        fun pause()
+        fun seekTo(ms: Long)
+        fun release()
+    }
+
+    /**
+     * O player do app. Depois de um pulo, a posição é a de destino até o pulo terminar (antes, o
+     * player ainda devolvia a posição antiga por alguns instantes e a letra ia, voltava e ia de novo).
+     */
+    private class LocalPlayback(private val mp: MediaPlayer) : Playback {
+        private var pending: Long? = null
+        private var pendingAt = 0L
+        init { mp.setOnSeekCompleteListener { pending = null } }
+        override fun position(): Long {
+            pending?.let { if (SystemClock.elapsedRealtime() - pendingAt < 2000) return it else pending = null }
+            return mp.currentPosition.toLong()
+        }
+        override fun duration() = mp.duration.toLong().coerceAtLeast(0)
+        override fun isPlaying() = mp.isPlaying
+        override fun toggle() { if (mp.isPlaying) mp.pause() else mp.start() }
+        override fun pause() { if (mp.isPlaying) mp.pause() }
+        override fun seekTo(ms: Long) {
+            pending = ms; pendingAt = SystemClock.elapsedRealtime()
+            mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST)
+        }
+        override fun release() = mp.release()
+    }
+
+    /**
+     * O player de outro app (Now playing): a posição vem dele ([NowPlaying.positionMs]); play, pausa e
+     * pulos mandam nele. Depois de um pulo, vale a posição de destino até o player confirmar.
+     */
+    private class RemotePlayback(private val c: MediaController) : Playback {
+        private var pending: Long? = null
+        private var pendingAt = 0L
+        override fun position(): Long {
+            val live = NowPlaying.positionMs(c.playbackState) ?: 0L
+            pending?.let { target ->
+                val since = SystemClock.elapsedRealtime() - pendingAt
+                if (abs(live - target) < 1500 || since > 2500) pending = null
+                else return target + if (isPlaying()) since else 0L
+            }
+            return live
+        }
+        override fun duration() = c.metadata?.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0) ?: 0L
+        override fun isPlaying() = c.playbackState?.state.let { it == PlaybackState.STATE_PLAYING || it == PlaybackState.STATE_BUFFERING }
+        override fun toggle() { if (isPlaying()) c.transportControls.pause() else c.transportControls.play() }
+        override fun pause() {}
+        override fun seekTo(ms: Long) {
+            pending = ms; pendingAt = SystemClock.elapsedRealtime()
+            c.transportControls.seekTo(ms)
+        }
+        override fun release() {}
+    }
+
     private fun togglePlay() {
-        val mp = player ?: return
-        if (mp.isPlaying) { mp.pause(); setPlayIcon(false) } else { mp.start(); setPlayIcon(true) }
+        val pb = playback ?: return
+        val wasPlaying = pb.isPlaying()
+        pb.toggle()
+        setPlayIcon(!wasPlaying)
         playButton.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
     private fun setPlayIcon(playing: Boolean) {
+        shownPlaying = playing
         playButton.setImageDrawable(getDrawable(if (playing) R.drawable.ic_pause else R.drawable.ic_play)!!.mutate().apply { setTint(p.onPrimary) })
         playButton.contentDescription = if (playing) "Pause" else "Play"
         // Tocando: o círculo vira um quadrado arredondado (M3 Expressive), com uma mola
@@ -493,15 +710,19 @@ class LyricsPreviewActivity : Activity() {
         return String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60)
     }
 
-    /** Destaca a linha e as palavras do momento (com o ajuste de tempo) e rola a letra para deixá-la no meio da tela. */
+    /** Destaca a linha e as palavras do momento (com o ajuste de tempo) e rola a letra até ela. */
     private fun update() {
-        val mp = player ?: return
-        val real = mp.currentPosition.toLong()
+        val pb = playback ?: return
+        val real = pb.position()
+        // O player de outro app pode tocar e pausar sozinho: o botão acompanha
+        if (follow) { val now = pb.isPlaying(); if (now != shownPlaying) setPlayIcon(now) }
         if (!dragging) {
+            val d = pb.duration()
+            if (seek.max.toLong() != d && d > 0) seek.max = d.toInt()
             seek.progress = real.toInt()
-            // O texto do tempo só muda uma vez por segundo (o tick roda a cada 50 ms)
+            // O texto do tempo só muda uma vez por segundo (o tick roda a cada 25 ou 50 ms)
             val sec = real / 1000
-            if (sec != lastSec) { lastSec = sec; time.text = fmt(real) + " / " + fmt(mp.duration.toLong()) }
+            if (sec != lastSec) { lastSec = sec; time.text = fmt(real) + " / " + fmt(d) }
         }
         // Com o ajuste, a letra anda junto: compara os tempos dela com a posição menos o ajuste
         val pos = real - offsetMs
@@ -511,32 +732,56 @@ class LyricsPreviewActivity : Activity() {
             // Pulos para trás ou para frente: repinta todas (as que passaram, a do momento e as próximas)
             restyle()
             if (animate) zoom()
-            lineViews.getOrNull(idx)?.let { tv -> scroll.smoothScrollTo(0, maxOf(0, tv.top - scroll.height / 3)) }
+            lineViews.getOrNull(idx)?.let { scrollTo(it) }
         }
         // Por palavra: as palavras já cantadas ficam na cor de destaque; as outras, no cinza das próximas linhas
         val line = lines.getOrNull(idx) ?: return
         if (line.words.isEmpty()) return
         if (animate) { fill(idx, line, pos); return }
-        // Só refaz o texto quando mais uma palavra começa (antes, a cada 50 ms)
+        // Só refaz o texto quando mais uma palavra começa
         val sung = line.words.count { it.startMs <= pos }
         if (idx == lastWordsLine && sung == lastSung) return
         lastWordsLine = idx; lastSung = sung
-        lineViews[idx].text = wordSpans(line) { w -> if (w.startMs <= pos) p.primary else upcoming }
+        lineViews[idx].text = colored(idx) { w -> if (w.startMs <= pos) p.primary else upcoming }
+    }
+
+    /**
+     * Rola a letra até a linha (um terço abaixo do topo), com uma mola: tanto na troca de linha
+     * quanto depois de tocar numa linha distante, a letra desliza até lá em vez de pular.
+     */
+    private fun scrollTo(tv: View) {
+        val target = maxOf(0, tv.top - scroll.height / 3)
+        val from = scroll.scrollY
+        if (from == target) return
+        scrollAnim?.cancel()
+        val dist = abs(target - from)
+        val ms = (380 + dist / 6).coerceAtMost(700).toLong()
+        scrollAnim = android.animation.ValueAnimator.ofInt(from, target).apply {
+            duration = ms
+            interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(ms)
+            addUpdateListener { scroll.scrollTo(0, it.animatedValue as Int) }
+            start()
+        }
     }
 
     // ---------------------------------------------------------------- animação das letras
 
     /**
      * Zoom sutil na troca de linha: a linha do momento cresce até [ZOOM] e as outras voltam ao
-     * tamanho normal, com uma mola. As linhas longe da tela mudam sem animação.
+     * tamanho normal, com uma mola. O zoom sai do lado da linha (esquerda, direita ou meio). As linhas
+     * longe da tela mudam sem animação.
      */
     private fun zoom() {
         for ((i, tv) in lineViews.withIndex()) {
-            val target = if (i == current) ZOOM else 1f
-            tv.pivotX = 0f
+            val target = if (i == current && lines.getOrNull(i)?.isGap != true) ZOOM else 1f
+            tv.pivotX = when (rendered.getOrNull(i)?.side) {
+                LyricsTimeline.Side.RIGHT -> tv.width.toFloat()
+                LyricsTimeline.Side.CENTER -> tv.width / 2f
+                else -> 0f
+            }
             tv.pivotY = tv.height / 2f
             if (tv.scaleX == target) continue
-            val near = current >= 0 && kotlin.math.abs(i - current) <= 2
+            val near = current >= 0 && abs(i - current) <= 2
             tv.animate().cancel()
             if (near && tv.isLaidOut) tv.animate().scaleX(target).scaleY(target).setDuration(450)
                 .setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(450)).start()
@@ -544,35 +789,24 @@ class LyricsPreviewActivity : Activity() {
         }
     }
 
-    /** Texto da linha por palavra, sem cores (a animação pinta por cima); vocais de fundo mais fracos. */
-    private fun karaokeText(line: LyricsTimeline.Line): SpannableStringBuilder {
-        val sb = SpannableStringBuilder()
-        for ((i, w) in line.words.withIndex()) {
-            val start = sb.length
-            sb.append(w.text.trimEnd())
-            if (w.background) sb.setSpan(KaraokeLine.Dim(), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            if (i < line.words.size - 1) sb.append(' ')
-        }
-        return sb
-    }
-
     /**
      * Por palavra, com a animação: a cor de destaque corre de forma contínua por dentro de cada
-     * palavra, do começo ao fim dela ([KaraokeLine] desenha por cima, sem refazer o texto).
+     * palavra, do começo ao fim dela ([KaraokeLine] desenha por cima, sem refazer o texto). Vocal
+     * principal e de fundo andam cada um no seu tempo.
      */
     private fun fill(idx: Int, line: LyricsTimeline.Line, pos: Long) {
-        var at = 0f
-        var offset = 0
+        val r = rendered.getOrNull(idx) ?: return
+        val out = ArrayList<Float>(line.words.size * 2)
         for ((i, w) in line.words.withIndex()) {
-            val len = w.text.trimEnd().length
+            val range = r.ranges.getOrNull(i) ?: continue
+            if (pos <= w.startMs) continue
             // Fim da palavra: o dela; sem ele, o começo da próxima, o fim da linha ou 300 ms
             val end = w.endMs ?: line.words.getOrNull(i + 1)?.startMs ?: line.endMs ?: (w.startMs + 300)
-            if (pos <= w.startMs) break
-            if (pos >= end) { at = (offset + len).toFloat(); offset += len + 1; continue }
-            at = offset + len * (pos - w.startMs).toFloat() / maxOf(1L, end - w.startMs)
-            break
+            val len = range[1] - range[0]
+            val done = if (pos >= end) len.toFloat() else len * (pos - w.startMs).toFloat() / maxOf(1L, end - w.startMs)
+            out += range[0].toFloat(); out += range[0] + done
         }
-        lineViews.getOrNull(idx)?.fillTo = at
+        lineViews.getOrNull(idx)?.fills = out.toFloatArray()
     }
 
     /** Segundo mostrado no tempo, e a linha e o número de palavras já pintados (para não refazer à toa). */
@@ -586,33 +820,39 @@ class LyricsPreviewActivity : Activity() {
     /** Linhas que já passaram: a cor de destaque da linha do momento, com opacidade menor. */
     private val past get() = ui.alpha(p.primary, 0.6f)
 
+    /** O texto da linha com cada palavra na cor dada (o texto em si não muda). */
+    private fun colored(i: Int, color: (LyricsTimeline.Word) -> Int): CharSequence {
+        val r = rendered[i]
+        val l = lines[i]
+        val sb = SpannableStringBuilder(r.text)
+        for ((k, w) in l.words.withIndex()) {
+            val range = r.ranges.getOrNull(k) ?: continue
+            sb.setSpan(ForegroundColorSpan(color(w)), range[0], range[1], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return sb
+    }
+
     /**
      * Pinta cada linha conforme a posição dela em relação à do momento ([current]): as que já
-     * passaram na cor de destaque, a do momento em cor normal (as palavras, em [update]) e as
-     * próximas em cinza.
+     * passaram na cor de destaque (mais apagada), a do momento em cor normal (as palavras, em
+     * [update]) e as próximas em cinza. O texto continua o mesmo: a linha não muda de tamanho.
      */
     private fun restyle() {
         lastWordsLine = -1 // a linha do momento precisa ser pintada de novo
         for ((i, tv) in lineViews.withIndex()) {
             val l = lines.getOrNull(i) ?: continue
+            val r = rendered.getOrNull(i) ?: continue
             tv.alpha = 1f
-            // Linha do momento: por palavra, cor normal (as palavras cantadas ganham o destaque em
-            // [update]); por linha, já na cor de destaque, como as que passaram
-            // As que passaram: o tom da linha do momento, um pouco mais apagado
             val fillNow = animate && i == current && l.words.isNotEmpty()
             val color = when {
                 i < current -> past
                 i == current -> if (l.words.isEmpty()) p.primary else if (fillNow) upcoming else p.onSurface
                 else -> upcoming
             }
-            tv.text = when {
-                fillNow -> karaokeText(l)
-                i < current && l.words.isNotEmpty() -> wordSpans(l) { past }
-                else -> l.text
-            }
-            tv.fillTo = if (fillNow) 0f else -1f
+            if (tv.text !== r.text) tv.text = r.text
+            tv.fills = if (fillNow) FloatArray(0) else null
             // Perto da linha atual (as que estão na tela), a cor muda com uma animação curta
-            val near = current >= 0 && kotlin.math.abs(i - current) <= 2
+            val near = current >= 0 && abs(i - current) <= 2
             colorTo(tv, color, animate = near)
         }
     }
@@ -629,19 +869,6 @@ class LyricsPreviewActivity : Activity() {
         }
     }
 
-    /** Texto da linha palavra por palavra, cada uma na cor dada (as de vocal de fundo mais fracas). */
-    private fun wordSpans(line: LyricsTimeline.Line, color: (LyricsTimeline.Word) -> Int): SpannableStringBuilder {
-        val sb = SpannableStringBuilder()
-        for ((i, w) in line.words.withIndex()) {
-            val start = sb.length
-            sb.append(w.text.trimEnd())
-            val c = color(w)
-            sb.setSpan(ForegroundColorSpan(if (w.background) ui.alpha(c, Color.alpha(c) / 255f * 0.6f) else c), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            if (i < line.words.size - 1) sb.append(' ')
-        }
-        return sb
-    }
-
     override fun onResume() { super.onResume(); handler.post(tick) }
 
     override fun onStart() { super.onStart(); Updater.onScreenStart(this, ui) }
@@ -651,13 +878,19 @@ class LyricsPreviewActivity : Activity() {
     override fun onPause() {
         super.onPause()
         handler.removeCallbacks(tick)
-        player?.takeIf { it.isPlaying }?.pause(); setPlayIcon(false)
+        // O player do app para ao sair da tela; o de outro app continua tocando
+        if (!follow) playback?.let { if (it.isPlaying()) { it.pause(); setPlayIcon(false) } }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         playAnim?.cancel()
-        player?.release(); player = null
+        scrollAnim?.cancel()
+        playback?.release(); playback = null
+        if (follow) {
+            NowPlaying.removeListener(npListener)
+            if (npStarted) NowPlaying.stop()
+        }
     }
 
     companion object {
@@ -665,5 +898,25 @@ class LyricsPreviewActivity : Activity() {
         private const val STEP = 50L
         /** Tamanho da linha do momento com "Animate lyrics" (zoom sutil). */
         private const val ZOOM = 1.05f
+        private val EMBEDDED_LRC = Regex("""^\[\d{1,3}:\d{2}""", RegexOption.MULTILINE)
+
+        /**
+         * Abre a tela de letra de uma música: a letra dela (o .ttml, ou o .lrc, ou o arquivo no lugar
+         * deles) ou, sem arquivo de letra, a embutida. Com [follow], a tela segue o player do Now playing.
+         */
+        fun intent(ctx: Context, t: Track, follow: Boolean = false): Intent = Intent(ctx, LyricsPreviewActivity::class.java)
+            .putExtra("tree", t.tree.toString())
+            .putExtra("audio", t.docId)
+            .putExtra("audioName", t.name)
+            .putExtra("lyrics", t.ttmlId ?: t.lrcId ?: "")
+            .putExtra("lyricsName", if (t.ttmlId != null) t.ttmlFile else if (t.lrcId != null) t.lrcFile else "")
+            .putExtra("dir", t.dirId)
+            .putExtra("title", t.shownTitle)
+            .putExtra("mediaId", t.media?.id ?: -1L)
+            .putExtra("album", t.folder)
+            // Capa do álbum, para o topo da tela de letra
+            .putExtra("albumKey", t.albumKey)
+            .putExtra("coverId", t.coverId)
+            .putExtra("follow", follow)
     }
 }

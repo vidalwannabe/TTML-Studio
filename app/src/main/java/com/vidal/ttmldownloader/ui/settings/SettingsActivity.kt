@@ -63,6 +63,10 @@ class SettingsActivity : Activity() {
     private var byTags = false
     /** Animação das letras sincronizadas na tela de letra. */
     private var animateLyrics = false
+    private var nowPlaying = false
+    /** Foi liberar o acesso a notificações para o Now playing: ao voltar, confere se deu certo. */
+    private var npPending = false
+    private lateinit var npRow: LinearLayout
     /** Linha de "Group using tags" (a chave volta a desligar se a permissão for negada). */
     private lateinit var tagsRow: LinearLayout
     /** Preto puro das cores desta tela (salvar com outro valor recria a tela). */
@@ -86,6 +90,7 @@ class SettingsActivity : Activity() {
         dynamicShown = dynamic
         byTags = prefs.getBoolean("byTags", false)
         animateLyrics = prefs.getBoolean("animateLyrics", false)
+        nowPlaying = prefs.getBoolean(com.vidal.ttmldownloader.nowplaying.NowPlaying.PREF, false) && com.vidal.ttmldownloader.nowplaying.NowPlaying.isGranted(this)
         blackShown = black
         foldersExpanded = intent.getBooleanExtra(EXTRA_FOLDERS_OPEN, false)
 
@@ -179,6 +184,12 @@ class SettingsActivity : Activity() {
                     step(R.drawable.ic_add, "Larger range, 5 seconds more", 5),
                 )))
             })
+            // Now playing: o que outro app está tocando, no topo da lista e na tela de letra (pede o acesso a notificações)
+            npRow = ui.switchRow("Now playing", "Show the song playing in other apps at the top of the list, and follow it on the lyrics screen. Needs notification access.", nowPlaying) { on ->
+                if (on && !com.vidal.ttmldownloader.nowplaying.NowPlaying.isGranted(this@SettingsActivity)) askNotificationAccess()
+                else { nowPlaying = on; commit() }
+            }
+            ui.addRow(this, npRow)
             ui.addRow(this, ui.switchRow("Animate lyrics", "On the lyrics screen, zoom into the line being sung and fill word synced lyrics as they're sung.", animateLyrics) { animateLyrics = it; commit() })
             ui.addRow(this, ui.switchRow("Pure black", "Black background in dark mode, for AMOLED screens.", black) { black = it; commit() })
             // Cores do papel de parede (Android 12+) ou as do ícone do app
@@ -270,6 +281,7 @@ class SettingsActivity : Activity() {
             .putBoolean("dynamic", dynamic)
             .putBoolean("byTags", byTags)
             .putBoolean("animateLyrics", animateLyrics)
+            .putBoolean(com.vidal.ttmldownloader.nowplaying.NowPlaying.PREF, nowPlaying)
             .apply()
         if (updateTurnedOn) Updater.checkAndOffer(this, ui, quiet = false)
         if (black != blackShown || dynamic != dynamicShown) {
@@ -295,7 +307,7 @@ class SettingsActivity : Activity() {
         val ok = grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (ok) { byTags = true; commit(); return }
         toast("Group using tags needs access to your music files.")
-        (tagsRow.getChildAt(tagsRow.childCount - 1) as? android.widget.Switch)?.isChecked = false
+        (tagsRow.getChildAt(tagsRow.childCount - 1) as? com.vidal.ttmldownloader.ui.ToggleSwitch)?.isChecked = false
         byTags = false; commit()
     }
 
@@ -304,8 +316,35 @@ class SettingsActivity : Activity() {
         Updater.onScreenStop(this)
     }
 
+    /**
+     * Explica o acesso a notificações e abre a página do Android. Num APK instalado fora da Play
+     * Store, o Android 13+ marca a opção como restrita: o botão App info leva para onde liberar.
+     */
+    private fun askNotificationAccess() {
+        ui.dialog()
+            .setTitle("Allow notification access")
+            .setMessage("Android only shares what other apps are playing with apps that have notification access. TTML Downloader doesn't read your notifications.\n\nIf Android says the setting is restricted, open App info, tap ⋮ and choose Allow restricted settings, then try again.")
+            .setPositiveButton("Open settings") { _, _ -> npPending = true; com.vidal.ttmldownloader.nowplaying.NowPlaying.openSettings(this) }
+            .setNeutralButton("App info") { _, _ -> npPending = true; com.vidal.ttmldownloader.nowplaying.NowPlaying.openAppInfo(this) }
+            .setNegativeButton("Cancel") { _, _ -> setNowPlayingSwitch(false) }
+            .setOnCancelListener { setNowPlayingSwitch(false) }
+            .show()
+    }
+
+    private fun setNowPlayingSwitch(on: Boolean) {
+        (npRow.getChildAt(npRow.childCount - 1) as? com.vidal.ttmldownloader.ui.ToggleSwitch)?.isChecked = on
+        nowPlaying = on; commit()
+    }
+
     override fun onStart() {
         super.onStart()
+        // Voltou da página do acesso a notificações: liga o Now playing se deu certo; senão, a chave volta
+        if (npPending) {
+            npPending = false
+            val ok = com.vidal.ttmldownloader.nowplaying.NowPlaying.isGranted(this)
+            if (!ok) toast("Now playing needs notification access.")
+            setNowPlayingSwitch(ok)
+        }
         Updater.onScreenStart(this, ui)
         // Voltou da tela de permissão de instalar apps (atualização baixada a partir daqui): instala
         Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
