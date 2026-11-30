@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.Job
@@ -169,7 +170,12 @@ class SettingsActivity : Activity() {
             fun step(res: Int, description: String, by: Int) = ui.iconButton(res, p.onSecondaryContainer, description, p.secondaryContainer, 44).apply {
                 setTag(R.id.tone_now, Tone(p.secondaryContainer, p.onSecondaryContainer))
                 layoutParams = LinearLayout.LayoutParams(ui.dp(44), ui.dp(44))
-                setOnClickListener { shiftRange = (shiftRange + by).coerceIn(5, 240); showRange(); commit() }
+                setOnClickListener {
+                    val before = shiftRange
+                    shiftRange = (shiftRange + by).coerceIn(5, 240); showRange(); commit()
+                    // O número dá um "pulo" quando muda (no limite, não muda e não pula)
+                    if (shiftRange != before) ui.pulse(value)
+                }
             }
             ui.addRow(this, ui.horizontal().apply {
                 setPadding(ui.dp(20), ui.dp(14), ui.dp(12), ui.dp(14))
@@ -287,7 +293,7 @@ class SettingsActivity : Activity() {
         if (black != blackShown || dynamic != dynamicShown) {
             // Cores mudaram: abre a tela de novo com as cores novas, num fade rápido, no mesmo
             // ponto da rolagem e com as pastas abertas ou fechadas como estavam (depois de a
-            // chave terminar de mexer)
+            // chave terminar de mexer: a animação dela dura ~300 ms)
             blackShown = black; dynamicShown = dynamic
             scroll.postDelayed({
                 if (isFinishing) return@postDelayed
@@ -296,7 +302,7 @@ class SettingsActivity : Activity() {
                     .putExtra(EXTRA_FOLDERS_OPEN, foldersExpanded))
                 finish()
                 @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
-            }, 250)
+            }, 420)
         }
     }
 
@@ -361,32 +367,71 @@ class SettingsActivity : Activity() {
      * da tela inicial, e um botão para tirar) e o botão Add folders. Com mais de 2 pastas, mostra
      * só um resumo, que abre ao tocar.
      */
-    private fun renderFolders() {
-        folderCard.removeAllViews()
-        val counts = Job.folderCounts
-        if (folders.isEmpty()) {
-            folderCard.addView(ui.text(
-                "Choose where your music is. The app looks for .flac, .mp3, .m4a, .opus and .ogg files there and in every folder inside.",
-                14f, p.onSurfaceVariant,
-            ).apply { setPadding(0, 0, 0, ui.dp(14)) })
+    // Partes fixas do cartão das pastas: montadas uma vez; abrir, fechar, tirar ou pôr pastas só
+    // troca as linhas das pastas (antes, o cartão inteiro era refeito e tudo piscava na transição)
+    private var folderHint: TextView? = null
+    private lateinit var folderHeader: LinearLayout
+    private lateinit var folderHeaderText: TextView
+    private lateinit var folderHeaderAction: TextView
+    private lateinit var folderChevron: ImageView
+    private lateinit var folderRows: LinearLayout
+
+    private fun buildFolderCard() {
+        folderHint = ui.text(
+            "Choose where your music is. The app looks for .flac, .mp3, .m4a, .opus and .ogg files there and in every folder inside.",
+            14f, p.onSurfaceVariant,
+        ).apply { setPadding(0, 0, 0, ui.dp(14)) }
+        folderCard.addView(folderHint)
+        folderHeaderText = ui.text("", 14.5f, p.onSurface, ui.medium)
+        folderHeaderAction = ui.text("", 14f, p.primary, ui.medium)
+        folderChevron = ui.icon(R.drawable.ic_chevron_right, p.primary, 20).apply { rotation = if (foldersExpanded) 270f else 90f }
+        folderHeader = ui.horizontal().apply {
+            background = ui.touchable(p.surfaceVariant, 18)
+            setPadding(ui.dp(14), ui.dp(12), ui.dp(10), ui.dp(12))
+            addView(folderHeaderText, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(folderHeaderAction)
+            addView(folderChevron)
+            setOnClickListener { foldersExpanded = !foldersExpanded; animateFolders(); renderFolders() }
         }
+        folderCard.addView(folderHeader, ui.lp().apply { bottomMargin = ui.dp(8) })
+        folderRows = ui.vertical()
+        folderCard.addView(folderRows)
+        folderCard.addView(ui.horizontal().apply {
+            addView(ui.tonalButton("Add folders", R.drawable.ic_add).apply { setOnClickListener { pickFolders() } })
+        }, ui.lp().apply { topMargin = ui.dp(10) })
+        // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar
+        tagsRow = ui.switchRow("Group using tags", "Group the list by the artist and album tags of your songs, read from Android's music index (MediaStore). Off: one group per folder.", byTags) { on ->
+            if (on && !com.vidal.ttmldownloader.scan.TagIndex.granted(this)) {
+                requestPermissions(arrayOf(com.vidal.ttmldownloader.scan.TagIndex.permission()), PERMISSION_TAGS)
+            } else { byTags = on; commit() }
+        }.apply { setPadding(0, ui.dp(14), 0, 0) }
+        folderCard.addView(tagsRow, ui.lp().apply { topMargin = ui.dp(6) })
+    }
+
+    private fun renderFolders() {
+        if (folderHint == null) buildFolderCard()
+        val counts = Job.folderCounts
+        folderHint?.visibility = if (folders.isEmpty()) View.VISIBLE else View.GONE
         val collapsible = folders.size > 2
+        folderHeader.visibility = if (collapsible) View.VISIBLE else View.GONE
         if (collapsible) {
             val total = folders.sumOf { counts[it.docId] ?: 0 }
-            folderCard.addView(ui.horizontal().apply {
-                background = ui.touchable(p.surfaceVariant, 18)
-                setPadding(ui.dp(14), ui.dp(12), ui.dp(10), ui.dp(12))
-                addView(ui.text(plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else "", 14.5f, p.onSurface, ui.medium), ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(ui.text(if (foldersExpanded) "Hide" else "Show", 14f, p.primary, ui.medium))
-                addView(ui.icon(R.drawable.ic_chevron_right, p.primary, 20).apply { rotation = if (foldersExpanded) 270f else 90f })
-                contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed"
-                setOnClickListener { foldersExpanded = !foldersExpanded; animateFolders(); renderFolders() }
-            }, ui.lp().apply { bottomMargin = ui.dp(8) })
+            folderHeaderText.text = plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else ""
+            folderHeaderAction.text = if (foldersExpanded) "Hide" else "Show"
+            folderHeader.contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed"
+            // Seta: gira para cima (aberto) ou para baixo (fechado), com a mesma mola das linhas
+            val target = if (foldersExpanded) 270f else 90f
+            if (folderChevron.rotation != target) {
+                folderChevron.animate().cancel()
+                if (folderChevron.isLaidOut) folderChevron.animate().rotation(target).setDuration(300).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(300)).start()
+                else folderChevron.rotation = target
+            }
         }
+        folderRows.removeAllViews()
         val rows = ArrayList<View>()
         for (f in if (collapsible && !foldersExpanded) emptyList() else folders) {
             val songs = counts[f.docId]
-            folderCard.addView(ui.horizontal().apply {
+            folderRows.addView(ui.horizontal().apply {
                 rows += this
                 setPadding(ui.dp(14), ui.dp(6), ui.dp(6), ui.dp(6))
                 addView(ui.icon(R.drawable.ic_folder, p.primary, 22))
@@ -404,22 +449,17 @@ class SettingsActivity : Activity() {
         }
         // As pastas formam um grupo (cantos grandes só nas pontas), dentro do cartão
         ui.segment(rows, 18, 4) { p.surfaceVariant }
-        folderCard.addView(ui.horizontal().apply {
-            addView(ui.tonalButton("Add folders", R.drawable.ic_add).apply { setOnClickListener { pickFolders() } })
-        }, ui.lp().apply { topMargin = ui.dp(10) })
-        // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar
-        tagsRow = ui.switchRow("Group using tags", "Group the list by the artist and album tags of your songs, read from Android's music index (MediaStore). Off: one group per folder.", byTags) { on ->
-            if (on && !com.vidal.ttmldownloader.scan.TagIndex.granted(this)) {
-                requestPermissions(arrayOf(com.vidal.ttmldownloader.scan.TagIndex.permission()), PERMISSION_TAGS)
-            } else { byTags = on; commit() }
-        }.apply { setPadding(0, ui.dp(14), 0, 0) }
-        folderCard.addView(tagsRow, ui.lp().apply { topMargin = ui.dp(6) })
     }
 
     /** Anima a próxima mudança do cartão das pastas (abrir, fechar, tirar ou pôr pastas). */
     private fun animateFolders() {
-        if (folderCard.isLaidOut) android.transition.TransitionManager.beginDelayedTransition(folderCard,
-            android.transition.AutoTransition().setDuration(ui.quick).setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER))
+        // Na página inteira (e não só no cartão): os cartões de baixo deslizam junto com o cartão
+        // que cresce ou encolhe, em vez de pular. As linhas que entram aparecem com fade; as que
+        // saem somem com fade, enquanto o resto desliza (300 ms, mola espacial)
+        val scene = folderCard.parent as? ViewGroup ?: folderCard
+        if (folderCard.isLaidOut) android.transition.TransitionManager.beginDelayedTransition(scene,
+            android.transition.AutoTransition().setDuration(300).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(300))
+                .setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER))
     }
 
     /** Tira a pasta do rascunho (vale ao salvar). Bloqueado durante o download. */

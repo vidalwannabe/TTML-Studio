@@ -13,4 +13,6 @@
     <item name="move_until" type="id" />
     <!-- Cantos próprios de um botão em grupo (Ui.toneTo mantém o formato ao trocar a cor) -->
     <item name="shape_radii" type="id" />
+    <!-- Animação da cor de fundo de uma linha da lista (seleção), TrackAdapter.fillSegment -->
+    <item name="bg_anim" type="id" />
 </resources>

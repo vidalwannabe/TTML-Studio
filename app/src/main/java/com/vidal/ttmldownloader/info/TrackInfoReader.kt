@@ -124,9 +124,10 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
 
         /**
          * Versão das regras de leitura no fim do valor guardado. Valores de regras antigas (antes
-         * dos formatos novos da 3.45) fazem o arquivo ser lido de novo uma vez.
+         * da 3.50) fazem o arquivo ser lido de novo uma vez.
          */
-        private const val CODE_VERSION = "2"
+        // "3": a 3.45 gravou valores de uma leitura que falhou no Android (padrão de texto inválido)
+        private const val CODE_VERSION = "3"
         private fun current(v: String) = v.length >= 5 && v.substring(4) == CODE_VERSION
 
         /** Lê o valor guardado (de [code]). */

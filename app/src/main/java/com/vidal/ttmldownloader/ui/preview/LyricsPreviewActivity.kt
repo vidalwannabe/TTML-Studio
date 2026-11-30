@@ -425,6 +425,7 @@ class LyricsPreviewActivity : Activity() {
         body.removeAllViews()
         lineViews.clear()
         current = -2
+        coloredLine = -1
         if (lines.isEmpty()) body.addView(ui.text(if (rawText == null && lyricsId.isEmpty()) "No lyrics for this song." else "Couldn't read these lyrics.", 16f, p.onSurfaceVariant))
         rendered = lines.map { render(it) }
         // Com a animação, a linha é quebrada já no tamanho com zoom: sobra do lado de fora o que o
@@ -524,8 +525,13 @@ class LyricsPreviewActivity : Activity() {
         }
         offsetText?.contentDescription = "Lyrics timing, $offsetMs milliseconds"
         val can = offsetMs != 0L && !saving
-        saveButton?.isEnabled = can
-        saveButton?.alpha = if (can) 1f else 0.38f
+        // Salvar acende (ou apaga) em 150 ms quando o ajuste sai do zero (ou volta para ele)
+        saveButton?.let { b ->
+            if (b.isEnabled != can || b.alpha != (if (can) 1f else 0.38f)) {
+                b.isEnabled = can
+                if (b.isLaidOut) b.animate().alpha(if (can) 1f else 0.38f).setDuration(150).start() else b.alpha = if (can) 1f else 0.38f
+            }
+        }
         // A linha do momento pode mudar com o ajuste: repinta todas e deixa update() achar a nova
         restyle()
         update()
@@ -550,7 +556,11 @@ class LyricsPreviewActivity : Activity() {
             var newId: String? = null
             var error: String? = null
             try {
-                val out = LyricsShift.shift(format, text, ms)
+                // TTML com tempos que o deslocamento não lê (quadros, ticks, SMPTE): desloca a versão
+                // ajeitada pelo [TtmlPrep] (o arquivo passa a ter os tempos em hh:mm:ss.fff)
+                val out = try { LyricsShift.shift(format, text, ms) } catch (e: Exception) {
+                    if (format == "x.ttml") LyricsShift.shift(format, com.vidal.ttmldownloader.lyrics.TtmlPrep.prepare(text), ms) else throw e
+                }
                 newId = SafeWrite.write(contentResolver, tree, dir, lyricsName, out.toByteArray(Charsets.UTF_8), lyricsId)
                 shifted = out
             } catch (e: Exception) {
@@ -688,9 +698,18 @@ class LyricsPreviewActivity : Activity() {
     }
 
     private fun setPlayIcon(playing: Boolean) {
+        val changed = shownPlaying != null && shownPlaying != playing
         shownPlaying = playing
         playButton.setImageDrawable(getDrawable(if (playing) R.drawable.ic_pause else R.drawable.ic_play)!!.mutate().apply { setTint(p.onPrimary) })
-        playButton.contentDescription = if (playing) "Pause" else "Play"
+        // O ícone novo aparece com um fade de 140 ms, junto com a troca de formato do botão
+        if (changed && playButton.isLaidOut) {
+            val icon = playButton.drawable
+            android.animation.ValueAnimator.ofInt(0, 255).apply {
+                duration = 140
+                addUpdateListener { icon.alpha = it.animatedValue as Int }
+                start()
+            }
+        }
         // Tocando: o círculo vira um quadrado arredondado (M3 Expressive), com uma mola
         if (!::playShape.isInitialized) return
         val target = ui.dp(if (playing) 16 else 28).toFloat()
@@ -743,6 +762,7 @@ class LyricsPreviewActivity : Activity() {
         if (idx == lastWordsLine && sung == lastSung) return
         lastWordsLine = idx; lastSung = sung
         lineViews[idx].text = colored(idx) { w -> if (w.startMs <= pos) p.primary else upcoming }
+        coloredLine = idx
     }
 
     /**
@@ -813,6 +833,8 @@ class LyricsPreviewActivity : Activity() {
     private var lastSec = -1L
     private var lastWordsLine = -1
     private var lastSung = -1
+    /** Linha com o texto pintado palavra por palavra agora (−1 = nenhuma). */
+    private var coloredLine = -1
 
     /** Cinza das linhas que ainda vão ser cantadas (e das palavras ainda não cantadas da linha do momento). */
     private val upcoming get() = ui.alpha(p.onSurfaceVariant, 0.55f)
@@ -849,7 +871,9 @@ class LyricsPreviewActivity : Activity() {
                 i == current -> if (l.words.isEmpty()) p.primary else if (fillNow) upcoming else p.onSurface
                 else -> upcoming
             }
-            if (tv.text !== r.text) tv.text = r.text
+            // Só a linha pintada palavra por palavra volta ao texto sem cores (as outras já estão
+            // nele): trocar o texto de todas a cada linha pesava em letras longas
+            if (i == coloredLine) { tv.text = r.text; coloredLine = -1 }
             tv.fills = if (fillNow) FloatArray(0) else null
             // Perto da linha atual (as que estão na tela), a cor muda com uma animação curta
             val near = current >= 0 && abs(i - current) <= 2

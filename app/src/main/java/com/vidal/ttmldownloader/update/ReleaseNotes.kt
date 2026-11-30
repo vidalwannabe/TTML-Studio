@@ -6,6 +6,13 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.50" to listOf(
+            "Fixed the app closing when opening lyrics.",
+            "Fixed Show and Hide in the Music folders card: the folders open and close without the rest of the card flashing.",
+            "The arrow that opens a group works the same as tapping the group, also while selecting; during a search, when every group is open, it's dimmed.",
+            "Saving the timing of a TTML file with times in frames or ticks now works.",
+            "Lyrics sync is read again once, since 3.45 could store it wrong.",
+        ),
         "3.45" to listOf(
             "New option Now playing, in Settings › Tweaks: shows the song playing in other apps at the top of the list. It needs notification access; the app doesn't read your notifications.",
             "Tap the Now playing card to see the lyrics in sync with the other app's player: play, pause and tapping a line control that player, and the screen follows when the song changes.",

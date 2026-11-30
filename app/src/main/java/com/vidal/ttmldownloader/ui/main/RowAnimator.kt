@@ -24,7 +24,9 @@ class RowAnimator {
         val before = HashMap<String, Int>()
         for (i in 0 until lv.childCount) {
             val c = lv.getChildAt(i)
-            (c.getTag(R.id.anim_row) as? String)?.let { before[it] = c.top }
+            // Onde a linha aparece agora (com o deslize que ainda estiver em andamento): abrir ou
+            // fechar de novo no meio de uma animação continua do ponto em que ela estava
+            (c.getTag(R.id.anim_row) as? String)?.let { before[it] = c.top + c.translationY.toInt() }
         }
         pendingIn.clear()
         pending = true

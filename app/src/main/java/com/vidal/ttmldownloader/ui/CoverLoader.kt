@@ -87,7 +87,12 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
         pool.execute {
             val bmp = try { fetch(key, tree, coverId, firstTrackId, mediaId) } catch (_: Throwable) { null }
             main.post {
-                if (bmp != null && view.tag == k) { show(bmp); view.setTag(R.id.cover_shown, true) }
+                if (bmp != null && view.tag == k) {
+                    show(bmp); view.setTag(R.id.cover_shown, true)
+                    // Capa que chegou depois (lida do disco ou do arquivo): aparece com um fade de 180 ms
+                    // por cima do placeholder, em vez de trocar de uma vez
+                    if (view.isAttachedToWindow) { view.alpha = 0f; view.animate().alpha(1f).setDuration(180).start() }
+                }
             }
         }
     }

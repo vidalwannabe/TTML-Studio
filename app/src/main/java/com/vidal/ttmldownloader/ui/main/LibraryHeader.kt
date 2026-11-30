@@ -388,7 +388,7 @@ internal class LibraryHeader(private val a: MainActivity) {
         val f = if (scrolled == Int.MAX_VALUE) 1f else ((scrolled - titleTop + songsTitle.height / 2f) / songsTitle.height).coerceIn(0f, 1f)
         songsTitle.alpha = 1f - f
         songsTitle.scaleX = 1f - 0.2f * f; songsTitle.scaleY = songsTitle.scaleX
-        ui.fade(compactBar, f >= 1f && folders.isNotEmpty() && !adapter.selecting, slideDp = 8)
+        ui.slideBar(compactBar, f >= 1f && folders.isNotEmpty() && !adapter.selecting)
     }
 
     /**

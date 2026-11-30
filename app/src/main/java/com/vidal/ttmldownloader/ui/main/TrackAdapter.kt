@@ -72,6 +72,8 @@ class TrackAdapter(
     val effectiveSort get() = if (byTags && sort == Sort.ARTIST) Sort.ALBUM else sort
 
     private val expanded = mutableSetOf<String>()
+    /** Último ângulo mostrado da seta de cada grupo (0 fechado, 90 aberto). */
+    private val chevronAngle = HashMap<String, Float>()
     private var rows: List<Row> = emptyList()
     /** Grupo que acabou de abrir e quando: as linhas de dentro dele entram com animação. */
     private var openedKey: String? = null
@@ -358,11 +360,21 @@ class TrackAdapter(
             h.title.text = first.albumName
             h.sub.text = if (first.artistName.isEmpty() || r.depth > 0) counts else "${first.artistName}  ·  $counts"
         }
-        // Seta: gira com animação quando o mesmo grupo abre ou fecha
+        // Seta: gira 90° (para baixo) quando o grupo abre e volta quando fecha, com a mesma mola do
+        // deslize das linhas. O último ângulo de cada grupo fica guardado: mesmo que a lista dê
+        // outra linha para o grupo depois de abrir (reciclagem), a seta parte de onde estava em vez
+        // de pular. Durante a busca os grupos ficam todos abertos: a seta fica apagada e sem toque
+        val sameGroup = h.lastKey == r.key
         val target = if (open) 90f else 0f
-        if (h.lastKey == r.key && h.chevron.rotation != target) h.chevron.animate().rotation(target).setDuration(RowAnimator.ANIM_MS).setInterpolator(RowAnimator.EASE).start()
-        else { h.chevron.animate().cancel(); h.chevron.rotation = target }
+        val from = if (sameGroup) h.chevron.rotation else chevronAngle[r.key] ?: target
+        h.chevron.animate().cancel()
+        h.chevron.rotation = from
+        if (from != target) h.chevron.animate().rotation(target).setDuration(RowAnimator.ANIM_MS).setInterpolator(RowAnimator.EASE).start()
+        chevronAngle[r.key] = target
         h.lastKey = r.key
+        val searching = query.isNotEmpty()
+        h.chevron.alpha = if (searching) 0.38f else 1f
+        h.chevron.isEnabled = !searching
         // Etiqueta de estado durante o download (baixando agora ou com erro)
         h.pill.removeAllViews()
         when {
@@ -383,7 +395,7 @@ class TrackAdapter(
         val shown = r.tracks.filter { matches(it) }
         val sel = shown.count { keyOf(it) in selected }
         val allSel = sel > 0 && sel == shown.size
-        fillSegment(row, if (allSel) p.primaryContainer else p.surface, segment, Ui.BIG)
+        fillSegment(row, if (allSel) p.primaryContainer else p.surface, segment, Ui.BIG, animate = sameGroup)
         if (sel > 0 && !allSel) { h.pill.removeAllViews(); h.pill.addView(ui.pill("$sel selected", Tone(p.primaryContainer, p.onPrimaryContainer))) }
         if (allSel) { h.pill.removeAllViews(); h.pill.addView(ui.icon(R.drawable.ic_check, p.onPrimaryContainer, 22)) }
         val expand = {
@@ -401,7 +413,8 @@ class TrackAdapter(
                 }
             }
         }
-        h.chevron.setOnClickListener { expand() }
+        // A seta faz o mesmo que o toque na linha (selecionando, marca o grupo)
+        h.chevron.setOnClickListener { if (selecting) toggleGroup(r.tracks) else expand() }
         row.contentDescription = "${h.title.text}, ${h.sub.text}, " + (if (open) "expanded" else "collapsed") +
             (if (allSel) ", selected" else if (sel > 0) ", $sel selected" else "") + ". Long press to select"
         // Toque: abre/fecha (ou, selecionando, marca o grupo). Toque longo: marca o grupo inteiro.
@@ -415,6 +428,8 @@ class TrackAdapter(
     private class SongHolder(val badge: ImageView, val byApp: TextView, val title: TextView, val status: TextView, val tags: LinearLayout, val ttml: LyricTag, val lrc: LyricTag, val instr: TextView, val edit: ImageView) {
         var lastKey: String? = null
         var lastState: State? = null
+        var lastSelKey: String? = null
+        var lastSel = false
     }
 
     /** Cor de uma letra pela sincronia, qualquer que seja o formato: verde, azul ou laranja. */
@@ -538,17 +553,34 @@ class TrackAdapter(
      * Fundo do card da música com os cantos do grupo (M3 Expressive): grandes nas pontas do
      * álbum, pequenos entre as músicas. Só troca quando a cor ou o lugar mudam.
      */
-    private fun fillSegment(row: View, color: Int, segment: Int, bigDp: Int = 20) {
+    /**
+     * Fundo da linha na cor do estado (selecionada ou não), com os cantos do lugar dela no grupo.
+     * Com [animate] (a mesma música, só a seleção mudou), a cor passa da antiga para a nova em 150 ms
+     * em vez de trocar de uma vez.
+     */
+    private fun fillSegment(row: View, color: Int, segment: Int, bigDp: Int = 20, animate: Boolean = false) {
         val key = (color.toLong() shl 4) or segment.toLong()
-        if (row.getTag(R.id.tone_now) == key) return
+        val oldKey = row.getTag(R.id.tone_now) as? Long
+        if (oldKey == key) return
         row.setTag(R.id.tone_now, key)
+        (row.getTag(R.id.bg_anim) as? android.animation.Animator)?.cancel()
         val radii = when (segment) {
             0 -> FloatArray(8) { ui.dp(bigDp).toFloat() }
             1 -> ui.segmentRadii(0, 3, bigDp, Ui.SMALL)
             2 -> ui.segmentRadii(1, 3, bigDp, Ui.SMALL)
             else -> ui.segmentRadii(2, 3, bigDp, Ui.SMALL)
         }
-        row.background = android.graphics.drawable.GradientDrawable().apply { setColor(color); cornerRadii = radii }
+        val bg = android.graphics.drawable.GradientDrawable().apply { cornerRadii = radii }
+        row.background = bg
+        val from = oldKey?.let { (it shr 4).toInt() }
+        if (!animate || from == null || from == color || !row.isLaidOut) { bg.setColor(color); return }
+        bg.setColor(from)
+        row.setTag(R.id.bg_anim, android.animation.ValueAnimator.ofArgb(from, color).apply {
+            duration = 150
+            interpolator = com.vidal.ttmldownloader.ui.Motion.effects(150)
+            addUpdateListener { bg.setColor(it.animatedValue as Int) }
+            start()
+        })
     }
 
     private fun songView(t: Track, depth: Int, convertView: View?, segment: Int = 0): View {
@@ -631,7 +663,11 @@ class TrackAdapter(
         h.byApp.visibility = if (t.byApp) View.VISIBLE else View.GONE
         val hasLyrics = t.ttmlId != null || t.lrcId != null
         val isSel = keyOf(t) in selected
-        fillSegment(row, if (isSel) p.primaryContainer else p.surface, segment)
+        // A mesma música mudou de seleção: o fundo troca de cor animado e o ícone dá um "pulo"
+        val sameSong = h.lastSelKey == k
+        if (sameSong && h.lastSel != isSel) ui.pulse(h.badge)
+        h.lastSelKey = k; h.lastSel = isSel
+        fillSegment(row, if (isSel) p.primaryContainer else p.surface, segment, animate = sameSong)
         if (isSel) {
             // Selecionada: o ícone vira um "visto" na cor principal
             h.badge.setImageDrawable(ui.ctx.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(p.onPrimary) })

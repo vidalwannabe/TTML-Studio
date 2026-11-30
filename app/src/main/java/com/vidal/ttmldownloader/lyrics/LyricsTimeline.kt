@@ -336,7 +336,7 @@ object LyricsTimeline {
     private val SRT_TIME = Regex("""(\d+):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})""")
     private val VTT_TIME = Regex("""(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})""")
     private val VTT_WORD = Regex("""<(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})>""")
-    private val SUB_TAGS = Regex("""<[^>]*>|\{\\[^}]*}""")
+    private val SUB_TAGS = Regex("""<[^>]*>|\{\\[^}]*\}""")
     private val YRC_LINE = Regex("""^\[(\d+),(\d+)]""", RegexOption.MULTILINE)
     private val YRC_WORD = Regex("""\((\d+),(\d+),\d+\)([^(]*)""")
 

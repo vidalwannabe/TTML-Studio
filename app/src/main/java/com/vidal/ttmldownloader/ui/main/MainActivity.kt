@@ -297,27 +297,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
      * um fade e a lista ficava visível através dela por alguns instantes). Só o texto e os botões
      * dela aparecem com o fade.
      */
-    private fun slideSelBar(show: Boolean) {
-        val bar = selBar
-        val showing = bar.getTag(R.id.fade_target) as? Boolean ?: (bar.visibility == View.VISIBLE)
-        if (showing == show) return
-        bar.setTag(R.id.fade_target, show)
-        bar.animate().cancel()
-        val kids = (0 until bar.childCount).map { bar.getChildAt(it) }
-        if (!root.isLaidOut) { bar.visibility = if (show) View.VISIBLE else View.GONE; bar.translationY = 0f; kids.forEach { it.alpha = 1f }; return }
-        if (show) {
-            bar.visibility = View.VISIBLE
-            bar.alpha = 1f
-            val h = (if (bar.height > 0) bar.height else ui.dp(64)).toFloat()
-            bar.translationY = -h
-            kids.forEach { it.alpha = 0f; it.animate().alpha(1f).setStartDelay(60).setDuration(160).start() }
-            bar.animate().translationY(0f).setDuration(260).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(260)).withEndAction(null).start()
-        } else {
-            kids.forEach { it.animate().alpha(0f).setStartDelay(0).setDuration(100).start() }
-            bar.animate().translationY(-bar.height.toFloat()).setDuration(200).setInterpolator(com.vidal.ttmldownloader.ui.Motion.effects(200))
-                .withEndAction { bar.visibility = View.GONE; bar.translationY = 0f; kids.forEach { it.alpha = 1f } }.start()
-        }
-    }
+    private fun slideSelBar(show: Boolean) = ui.slideBar(selBar, show)
 
     /** Atualiza a barra de seleção e os textos dos botões (baixar/apagar só o selecionado). */
     internal fun renderSelection() {
@@ -362,7 +342,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         libraryHeader.visibility = if (none) View.GONE else View.VISIBLE
         rescanButton.visibility = if (none) View.GONE else View.VISIBLE
         header.updateTopGroup()
-        if (none && compactReady) ui.fade(compactBar, false)
+        if (none && compactReady) ui.slideBar(compactBar, false)
         dockCard.renderDock()
         header.updateRescanButton()
         if (::empty.isInitialized) header.renderLibrary()

@@ -214,6 +214,9 @@ object EmbeddedLyrics {
     // ---------------------------------------------------------------- MP4 / M4A
 
     private fun mp4(s: DataInputStream): String? {
+        // O moov costuma vir no começo; quando vem depois do áudio, só procura até 16 MB (a leitura
+        // roda na abertura da tela de letra e não pode demorar)
+        var skipped = 0L
         while (true) {
             val size32 = s.readInt().toLong() and 0xFFFFFFFFL
             val h = ByteArray(4); s.readFully(h)
@@ -227,6 +230,8 @@ object EmbeddedLyrics {
                 val b = ByteArray(body.toInt()); s.readFully(b)
                 return moov(b)
             }
+            skipped += body
+            if (skipped > 16L * 1024 * 1024) return null
             skipFully(s, body)
         }
     }

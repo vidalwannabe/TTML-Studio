@@ -381,6 +381,40 @@ class Ui(val ctx: Context, val p: Palette) {
         }
     }
 
+    /**
+     * Barra presa no topo (seleção, barra fina da rolagem): entra deslizando de cima, sempre opaca,
+     * em 260 ms com a mola espacial; o conteúdo dela aparece com fade (160 ms, depois de 60 ms). Sai
+     * subindo em 200 ms, com o conteúdo sumindo nos primeiros 100 ms. Antes, as barras apareciam com
+     * fade e a lista ficava visível através delas por alguns instantes.
+     */
+    fun slideBar(bar: ViewGroup, show: Boolean) {
+        val showing = bar.getTag(R.id.fade_target) as? Boolean ?: (bar.visibility == View.VISIBLE)
+        if (showing == show) return
+        bar.setTag(R.id.fade_target, show)
+        bar.animate().cancel()
+        val kids = (0 until bar.childCount).map { bar.getChildAt(it) }
+        if (!bar.isAttachedToWindow || (bar.parent as? View)?.isLaidOut != true) {
+            bar.visibility = if (show) View.VISIBLE else View.GONE; bar.translationY = 0f; bar.alpha = 1f
+            kids.forEach { it.animate().cancel(); it.alpha = 1f }; return
+        }
+        if (show) {
+            val wasHidden = bar.visibility != View.VISIBLE
+            bar.visibility = View.VISIBLE
+            bar.alpha = 1f
+            if (wasHidden) {
+                bar.measure(View.MeasureSpec.makeMeasureSpec((bar.parent as View).width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                bar.translationY = -(if (bar.height > 0) bar.height else bar.measuredHeight).toFloat()
+                kids.forEach { it.alpha = 0f }
+            }
+            kids.forEach { it.animate().cancel(); it.animate().alpha(1f).setStartDelay(60).setDuration(160).start() }
+            bar.animate().translationY(0f).setDuration(260).setInterpolator(Motion.spatial(260)).withEndAction(null).start()
+        } else {
+            kids.forEach { it.animate().cancel(); it.animate().alpha(0f).setStartDelay(0).setDuration(100).start() }
+            bar.animate().translationY(-bar.height.toFloat()).setDuration(200).setInterpolator(Motion.effects(200))
+                .withEndAction { bar.visibility = View.GONE; bar.translationY = 0f; kids.forEach { it.alpha = 1f } }.start()
+        }
+    }
+
     /** Pequeno "pulo" de escala, para chamar atenção para uma troca (chip escolhido, ícone que mudou). */
     fun pulse(v: View) {
         v.animate().cancel()

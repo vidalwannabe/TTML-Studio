@@ -20,7 +20,7 @@ import com.vidal.ttmldownloader.util.replaceEach
 object TtmlPrep {
 
     private val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
-    private val CDATA = Regex("""<!\[CDATA\[(.*?)]]>""", RegexOption.DOT_MATCHES_ALL)
+    private val CDATA = Regex("""<!\[CDATA\[(.*?)\]\]>""", RegexOption.DOT_MATCHES_ALL)
     private val NUM_ENTITY = Regex("""&#(?:x([0-9a-fA-F]+)|(\d+));""")
     private val BR = Regex("""<(?:[\w.-]+:)?br\b[^>]*>""")
     private val OPEN_TAG = Regex("""<([A-Za-z_][\w:.-]*)(\s[^<>]*?)?(/?)>""")
