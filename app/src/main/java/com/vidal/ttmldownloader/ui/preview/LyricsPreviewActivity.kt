@@ -244,7 +244,9 @@ class LyricsPreviewActivity : Activity() {
             addView(View(context), ui.lp(0, 1, 1f))
             // Baixar de novo e substituir a letra atual (à esquerda do apagar). Baixando, o botão vira
             // uma barra de progresso ([downloadHere])
-            dlButton = ui.iconButton(R.drawable.ic_download, p.onPrimaryContainer, if (hasFile) "Download and replace lyrics" else "Download lyrics", p.primaryContainer).apply {
+            dlButton = ui.button("Download", R.drawable.ic_download, com.vidal.ttmldownloader.ui.Tone(p.primary, p.onPrimary), 48, 14f).apply {
+                setPadding(ui.dp(14), 0, ui.dp(16), 0)
+                contentDescription = if (hasFile) "Download and replace lyrics" else "Download lyrics"
                 setOnClickListener { confirmReplace(hasFile) }
                 ui.squish(this)
             }
@@ -258,9 +260,9 @@ class LyricsPreviewActivity : Activity() {
             }
             dlBox = android.widget.FrameLayout(context).apply {
                 addView(dlProgress, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                addView(dlButton, android.widget.FrameLayout.LayoutParams(ui.dp(48), ui.dp(48), Gravity.END))
+                addView(dlButton, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(48)))
             }
-            addView(dlBox, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)))
+            addView(dlBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(48)))
             if (hasFile) addView(ui.hgap(8))
             if (hasFile) addView(ui.iconButton(R.drawable.ic_delete, p.error, "Delete lyrics", p.errorContainer).apply {
                 setOnClickListener { confirmDelete() }
@@ -288,23 +290,23 @@ class LyricsPreviewActivity : Activity() {
         val texts = ui.vertical().apply {
             addView(titleView)
             val album = intent.getStringExtra("album") ?: ""
-            // Textos proporcionais à capa (até 160 dp)
+            // Artista e álbum colados ao título (sem o espaço da fonte em cima)
             if (album.isNotEmpty()) addView(ui.text(album, 11.5f, p.onSurfaceVariant).apply {
                 maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
-            }, ui.lp().apply { topMargin = ui.dp(3) })
+                includeFontPadding = false
+            }, ui.lp().apply { topMargin = ui.dp(2) })
             if (follow) addView(ui.text("Playing on " + (followed?.appLabel ?: "another app"), 11.5f, p.primary, ui.medium).apply {
                 maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
             }, ui.lp().apply { topMargin = ui.dp(2) })
-            // Formato e sincronia e, ao lado, "by app" quando a letra foi baixada por este app
-            if (text != null) addView(ui.horizontal().apply {
-                gravity = Gravity.CENTER_VERTICAL
+            // Formato e sincronia e, embaixo, "by app" quando a letra foi baixada por este app
+            if (text != null) addView(ui.vertical().apply {
                 // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
                 val converted = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.convertedTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.convertedLrc(text)
                 addView(ui.pill("$format  ·  $kind" + if (converted) "  ·  Converted to $format" else "", syncTone))
                 val byApp = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.inTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.inLrc(text)
                 if (byApp) addView(ui.pill("by app", com.vidal.ttmldownloader.ui.Tone(ui.alpha(p.primary, 0.12f), p.primary)).apply {
                     contentDescription = "Downloaded by TTML Downloader"
-                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(6) })
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
             }, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
         }
         val cover = ImageView(this).apply {
@@ -320,7 +322,7 @@ class LyricsPreviewActivity : Activity() {
         loadTagTitle(titleView, audio)
         val top = ui.vertical().apply {
             addView(bar)
-            addView(TitleBlock(context, cover, texts, titleView, ui.dp(13), ui.dp(72), ui.dp(160)), ui.lp().apply {
+            addView(TitleBlock(context, cover, texts, titleView, ui.dp(13), ui.dp(COVER_DP)), ui.lp().apply {
                 leftMargin = ui.dp(20); rightMargin = ui.dp(20); topMargin = ui.dp(6); bottomMargin = ui.dp(10)
             })
         }
@@ -399,7 +401,7 @@ class LyricsPreviewActivity : Activity() {
             view.background = ui.rounded(p.surfaceVariant, 16)
         }
         if (key == null) { placeholder(); return }
-        com.vidal.ttmldownloader.ui.CoverLoader(this, ui.dp(160)).load(key, tree, intent.getStringExtra("coverId"), audioId, view,
+        com.vidal.ttmldownloader.ui.CoverLoader(this, ui.dp(COVER_DP)).load(key, tree, intent.getStringExtra("coverId"), audioId, view,
             mediaId = intent.getLongExtra("mediaId", -1L).takeIf { it >= 0 && Track.useTags }, placeholder = placeholder) { bmp ->
             view.background = null
             view.scaleType = ImageView.ScaleType.CENTER_CROP
@@ -680,11 +682,10 @@ class LyricsPreviewActivity : Activity() {
     }
 
     private lateinit var dlBox: android.widget.FrameLayout
-    private lateinit var dlButton: ImageView
+    private lateinit var dlButton: View
     private lateinit var dlProgress: android.widget.FrameLayout
     private lateinit var dlBar: com.vidal.ttmldownloader.ui.WavyProgress
     private var dlTrack: Track? = null
-    private var boxAnim: android.animation.ValueAnimator? = null
 
     /**
      * Baixa a letra desta música aqui mesmo ([Job.startReplace]): o botão de download vira uma barra
@@ -754,23 +755,13 @@ class LyricsPreviewActivity : Activity() {
     }
 
     /**
-     * Botão ↔ barra: a caixa cresce de 48 para 128 dp (ou volta) com a mola espacial, enquanto o
-     * botão some e a barra aparece (ou o contrário).
+     * Botão ↔ barra, no mesmo lugar e do mesmo tamanho: o botão some e a barra aparece (ou o
+     * contrário). O botão fica invisível (não sai do layout), então a caixa não muda de tamanho.
      */
     private fun showDownloadBar(show: Boolean) {
-        val lp = dlBox.layoutParams
-        val from = dlBox.width.takeIf { it > 0 } ?: lp.width
-        val to = ui.dp(if (show) 128 else 48)
-        boxAnim?.cancel()
-        boxAnim = android.animation.ValueAnimator.ofInt(from, to).apply {
-            duration = 320
-            interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(320)
-            addUpdateListener { lp.width = it.animatedValue as Int; dlBox.layoutParams = lp }
-            start()
-        }
         val (out, inn) = if (show) dlButton to dlProgress else dlProgress to dlButton
         out.animate().cancel(); inn.animate().cancel()
-        out.animate().alpha(0f).setDuration(120).withEndAction { out.visibility = View.GONE }.start()
+        out.animate().alpha(0f).setDuration(120).withEndAction { out.visibility = if (out === dlButton) View.INVISIBLE else View.GONE }.start()
         inn.visibility = View.VISIBLE
         inn.animate().alpha(1f).setStartDelay(80).setDuration(200).withEndAction(null).start()
         dlButton.isEnabled = !show
@@ -1086,7 +1077,6 @@ class LyricsPreviewActivity : Activity() {
         super.onDestroy()
         playAnim?.cancel()
         scrollAnim?.cancel()
-        boxAnim?.cancel()
         handler.removeCallbacks(dlPoll)
         playback?.release(); playback = null
         if (follow) {
@@ -1096,6 +1086,8 @@ class LyricsPreviewActivity : Activity() {
     }
 
     companion object {
+        /** Capa do topo: tamanho fixo (os textos podem passar da altura dela). */
+        const val COVER_DP = 132
         /** Passo do slider e dos botões (ms). */
         private const val STEP = 50L
         /** Tamanho da linha do momento com "Animate lyrics" (zoom sutil). */

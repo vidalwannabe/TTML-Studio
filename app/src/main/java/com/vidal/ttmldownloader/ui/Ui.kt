@@ -615,21 +615,14 @@ class Ui(val ctx: Context, val p: Palette) {
         }
         squish(button)
         val open = { _: View ->
-            android.widget.PopupMenu(ctx, button, Gravity.END).apply {
-                options.forEachIndexed { i, o -> menu.add(0, i, i, o).apply { isCheckable = true; isChecked = i == current } }
-                menu.setGroupCheckable(0, true, true)
-                setOnMenuItemClickListener { item ->
-                    if (item.itemId != current) {
-                        current = item.itemId
-                        setTextFade(label, options[current])
-                        button.contentDescription = "$title: ${options[current]}"
-                        onChange(current)
-                    }
-                    true
+            showChoiceMenu(button, options, current) { i ->
+                if (i != current) {
+                    current = i
+                    setTextFade(label, options[current])
+                    button.contentDescription = "$title: ${options[current]}"
+                    onChange(current)
                 }
-                show()
             }
-            Unit
         }
         button.setOnClickListener(open)
         return horizontal().apply {
@@ -644,6 +637,61 @@ class Ui(val ctx: Context, val p: Palette) {
             addView(hgap(12))
             addView(button)
         }
+    }
+
+    /**
+     * Menu de [choiceRow]: cartão de cantos arredondados (como os outros cartões do app) preso ao
+     * [anchor], com a escolhida em destaque e o visto. Abre com a mola espacial (cresce de 92% a
+     * partir do canto do botão, com fade); ao escolher, some com fade curto.
+     */
+    private fun showChoiceMenu(anchor: View, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+        lateinit var window: android.widget.PopupWindow
+        val box = vertical().apply {
+            background = rounded(p.surfaceVariant, 20)
+            elevation = dp(8).toFloat()
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            clipToOutline = true
+        }
+        options.forEachIndexed { i, o ->
+            val on = i == selected
+            box.addView(horizontal().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(48)
+                setPadding(dp(14), 0, dp(16), 0)
+                background = touchable(if (on) p.secondaryContainer else p.surfaceVariant, 14, p.onSurface)
+                isClickable = true; isFocusable = true
+                addView(icon(R.drawable.ic_check, p.onSecondaryContainer, 20).apply { visibility = if (on) View.VISIBLE else View.INVISIBLE },
+                    LinearLayout.LayoutParams(dp(20), dp(20)))
+                addView(hgap(12))
+                addView(text(o, 15f, if (on) p.onSecondaryContainer else p.onSurface, if (on) medium else null))
+                contentDescription = o + if (on) ", selected" else ""
+                setOnClickListener { onPick(i); box.animate().alpha(0f).setDuration(120).withEndAction { window.dismiss() }.start() }
+            }, lp().apply { if (i > 0) topMargin = dp(2) })
+        }
+        box.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val w = maxOf(box.measuredWidth, anchor.width)
+        // Uma moldura com folga para a sombra do cartão não ser cortada
+        val frame = android.widget.FrameLayout(ctx).apply {
+            setPadding(dp(8), dp(8), dp(8), dp(12))
+            clipToPadding = false
+            addView(box, android.widget.FrameLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        window = android.widget.PopupWindow(frame, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+            isOutsideTouchable = true
+            animationStyle = 0 // a animação é a do app, abaixo
+        }
+        // Alinhado pela direita do botão, logo abaixo dele (ou acima, se não couber)
+        frame.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val loc = IntArray(2); anchor.getLocationInWindow(loc)
+        val screenH = anchor.rootView.height
+        val below = loc[1] + anchor.height + frame.measuredHeight - dp(8) <= screenH
+        val x = loc[0] + anchor.width - frame.measuredWidth + dp(8)
+        val y = if (below) loc[1] + anchor.height - dp(4) else loc[1] - frame.measuredHeight + dp(4)
+        window.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+        box.pivotX = w.toFloat(); box.pivotY = if (below) 0f else box.measuredHeight.toFloat()
+        box.alpha = 0f; box.scaleX = 0.92f; box.scaleY = 0.92f
+        box.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(300).setInterpolator(Motion.spatial(300)).start()
     }
 
     /** Deixa uma linha de [switchRow] cinza e sem resposta ao toque (ou volta ao normal). */
