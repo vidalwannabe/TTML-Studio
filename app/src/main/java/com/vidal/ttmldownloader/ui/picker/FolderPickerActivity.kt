@@ -356,26 +356,62 @@ class FolderPickerActivity : Activity() {
         else -> null
     }
 
-    private fun render() {
+    /** Assinatura de cada linha da lista (pasta e estado), para trocar só as que mudaram. */
+    private val rowSigs = ArrayList<String>()
+    private val rowKeys = ArrayList<String>()
+
+    /**
+     * Monta a lista da pasta aberta. Com [animate] (marcar ou desmarcar), só as linhas que mudaram
+     * são trocadas: a nova aparece por cima da antiga com fade (180 ms) e a caixa marcada dá um
+     * "pulo". Antes, a lista inteira era refeita e tudo trocava de uma vez.
+     */
+    private fun render(animate: Boolean = false) {
         renderCrumbs()
-        listBox.removeAllViews()
         val here = path.lastOrNull() ?: return
         val subs = listings[here.docId]
         spinner.visibility = if (loading || opening != null) View.VISIBLE else View.INVISIBLE
 
-        // Primeira linha: a pasta aberta inteira (com tudo o que tem dentro)
+        // Primeira linha: a pasta aberta inteira (com tudo o que tem dentro); depois, as subpastas
+        class Spec(val key: String, val sig: String, val checked: Boolean, val make: () -> View)
         val hereState = stateOf(here.docId)
-        val whole = row(
-            "Whole folder: ${here.name}",
-            if (subs != null && subs.isEmpty()) "Add this folder and everything inside" else "Includes every folder below",
-            here.docId in selected, hereState, folders = 0, onEnter = null,
-        ) { toggle(here.docId) }
-        listBox.addView(whole)
-        ui.segment(listOf(whole)) { it.tag as Int }
-        // As subpastas formam um grupo à parte, logo abaixo
-        val subRows = subs.orEmpty().map { s -> row(s.name, info(s.folders, s.songs, s.files), s.docId in selected, stateOf(s.docId), s.folders, { enter(s) }) { toggle(s.docId) } }
-        subRows.forEachIndexed { i, v -> listBox.addView(v, ui.lp().apply { topMargin = ui.dp(if (i == 0) Ui.GROUPS_GAP else Ui.GROUP_GAP) }) }
-        ui.segment(subRows) { it.tag as Int }
+        val specs = ArrayList<Spec>()
+        val wholeSub = if (subs != null && subs.isEmpty()) "Add this folder and everything inside" else "Includes every folder below"
+        specs += Spec("w|${here.docId}", "w|${here.docId}|${here.docId in selected}|$hereState|$wholeSub", here.docId in selected && hereState == null) {
+            row("Whole folder: ${here.name}", wholeSub, here.docId in selected, hereState, folders = 0, onEnter = null) { toggle(here.docId) }
+        }
+        for (sf in subs.orEmpty()) {
+            val st = stateOf(sf.docId)
+            specs += Spec("s|${sf.docId}", "s|${sf.docId}|${sf.docId in selected}|$st|${opening != null}", sf.docId in selected && st == null) {
+                row(sf.name, info(sf.folders, sf.songs, sf.files), sf.docId in selected, st, sf.folders, { enter(sf) }) { toggle(sf.docId) }
+            }
+        }
+        val sameKeys = animate && listBox.childCount == specs.size && specs.map { it.key } == rowKeys
+        if (sameKeys) {
+            val changed = specs.indices.filter { rowSigs[it] != specs[it].sig }
+            if (changed.isNotEmpty() && listBox.isLaidOut) android.transition.TransitionManager.beginDelayedTransition(listBox,
+                android.transition.TransitionSet().addTransition(android.transition.Fade()).addTransition(android.transition.ChangeBounds())
+                    .setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER).setDuration(180))
+            for (i in changed) {
+                val old = listBox.getChildAt(i)
+                val v = specs[i].make()
+                listBox.removeViewAt(i)
+                listBox.addView(v, i, old.layoutParams)
+                rowSigs[i] = specs[i].sig
+                // Caixa que acabou de ser marcada: "pulo" de escala
+                if (specs[i].checked) v.post { (v as? ViewGroup)?.let { g -> (0 until g.childCount).map { g.getChildAt(it) }.lastOrNull { it is android.widget.ImageView && it.background != null }?.let { ui.pulse(it) } } }
+            }
+        } else {
+            listBox.removeAllViews()
+            rowSigs.clear(); rowKeys.clear()
+            for ((i, sp) in specs.withIndex()) {
+                listBox.addView(sp.make(), ui.lp().apply { topMargin = if (i == 0) 0 else ui.dp(if (i == 1) Ui.GROUPS_GAP else Ui.GROUP_GAP) })
+                rowSigs += sp.sig; rowKeys += sp.key
+            }
+        }
+        // A pasta inteira é um grupo; as subpastas, outro, logo abaixo
+        val all = (0 until listBox.childCount).map { listBox.getChildAt(it) }
+        ui.segment(all.take(1)) { it.tag as Int }
+        ui.segment(all.drop(1)) { it.tag as Int }
 
         countText.text = when {
             loading && subs == null -> "Looking for folders…"
@@ -449,14 +485,14 @@ class FolderPickerActivity : Activity() {
             selected += docId
             selected.removeAll { inside(it, docId) } // marcar a pasta de cima já inclui as de dentro
         }
-        render()
+        render(animate = true)
     }
 
     private fun toggleAll() {
         val open = listings[path.last().docId].orEmpty().filter { stateOf(it.docId) == null }
         if (open.all { it.docId in selected }) open.forEach { selected.remove(it.docId) }
         else open.forEach { s -> selected += s.docId; selected.removeAll { inside(it, s.docId) } }
-        render()
+        render(animate = true)
     }
 
     /** O que será adicionado: o que foi marcado, sem o que já está no app e sem pastas dentro de outras marcadas. */

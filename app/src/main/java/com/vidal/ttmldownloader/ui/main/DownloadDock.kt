@@ -21,19 +21,28 @@ internal class DownloadDock(private val a: MainActivity) {
     /**
      * Lixeira fora do download; pausar/continuar durante ele, nas cores das pills (laranja e verde).
      *
-     * A troca da lixeira com a pausa tinha a própria animação na fileira dos botões. No começo e no
-     * fim do download (ou do Fix), o cartão inteiro também anima ([animateDock]) no mesmo quadro:
-     * as duas animações mexiam nos mesmos botões e uma deixava a outra pela metade (botão
-     * Download cortado em "Dow", a pausa no lugar da lixeira, as pills por cima dos botões).
-     * Agora, com o cartão animando, a troca entra na animação dele.
+     * A troca anima só dentro da fileira dos botões; o resto do cartão (conteúdo de cima, altura)
+     * anima por conta própria ([Ui.swapIn], [Ui.expand]). Antes, uma transição na tela inteira
+     * brigava com a da fileira e deixava botões cortados e conteúdo flutuando.
      */
     fun updateDockButtons(): Unit = with(a) {
         // Fora do download: Download, seleção e lixeira. Durante ele: Stop e
         // Pause/Resume, com texto. As trocas entram na animação do cartão quando ele anima
         val swap = (deleteButton.visibility == View.VISIBLE) == running
-        if (swap && buttonsRow.isLaidOut && !dockAnimating) android.transition.TransitionManager.beginDelayedTransition(buttonsRow,
-            android.transition.AutoTransition().setDuration(300).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(300))
-                .setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER))
+        // Troca dos botões (Download ⇄ Stop + Pause, a lixeira saindo ou voltando), só dentro da
+        // fileira: os que ficam deslizam e mudam de largura, os que entram ou saem fazem fade (300 ms,
+        // mola). Quando o botão de download cresce (volta a "Download lyrics"), ele já fica do
+        // tamanho final e é revelado por um recorte que cresce: o texto nunca aparece cortado ("Do…").
+        // Com o relatório na tela (fileira escondida), troca sem animar
+        if (swap && buttonsRow.isLaidOut && buttonsRow.visibility == View.VISIBLE && buttonsRow.getTag(R.id.fade_target) != false) {
+            android.transition.TransitionManager.endTransitions(buttonsRow)
+            android.transition.TransitionManager.beginDelayedTransition(buttonsRow, android.transition.TransitionSet().apply {
+                ordering = android.transition.TransitionSet.ORDERING_TOGETHER
+                addTransition(android.transition.Fade(android.transition.Fade.OUT).setDuration(120))
+                addTransition(android.transition.ChangeBounds().apply { resizeClip = !running }.setDuration(300).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(300)))
+                addTransition(android.transition.Fade(android.transition.Fade.IN).setStartDelay(100).setDuration(200))
+            })
+        }
         val idle = if (running) View.GONE else View.VISIBLE
         deleteButton.visibility = idle
         // Parando: só o botão de "Stopping…"
@@ -54,14 +63,6 @@ internal class DownloadDock(private val a: MainActivity) {
         progressBar.waving = !paused
     }
 
-    /** Ícone de seleção: cheio na cor principal com músicas selecionadas (tocar de novo limpa). */
-    fun updateSelectButton(): Unit = with(a) {
-        val on = adapter.selecting
-        val tone = if (on) Tone(p.primary, p.onPrimary) else Tone(0x00000000, p.onPrimaryContainer)
-        ui.toneTo(selectButton, tone, 50) { fg -> selectButton.drawable?.setTint(fg) }
-        selectButton.contentDescription = if (on) "Clear selection" else "Select all songs shown"
-    }
-
     fun setDownloadButton(): Unit = with(a) {
         when {
             running && stop -> ui.setTone(download, Tone(p.surfaceVariant, p.onSurfaceVariant), "Stopping after this song…", R.drawable.ic_hourglass)
@@ -73,8 +74,8 @@ internal class DownloadDock(private val a: MainActivity) {
 
     /**
      * Cartão flutuante preso embaixo da tela: em cima, um espaço que muda conforme a situação
-     * ([renderDock]); embaixo, os botões Download e apagar. [animateDock] anima o cartão mudando de
-     * tamanho e o conteúdo entrando e saindo.
+     * ([renderDock]); embaixo, os botões Download e apagar. O conteúdo troca dentro do cartão
+     * ([Ui.swapIn]) e a fileira dos botões recolhe ou volta ([Ui.expand]).
      */
     fun buildDock(): Unit = with(a) {
         // Progresso: porcentagem grande (números "emphasized"), o que está fazendo e a barra ondulada
@@ -122,7 +123,6 @@ internal class DownloadDock(private val a: MainActivity) {
                 addView(deleteButton)
             })
         }
-        updateSelectButton()
         fabBox = ui.vertical().apply {
             setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
             clipToPadding = false
@@ -138,7 +138,11 @@ internal class DownloadDock(private val a: MainActivity) {
     }
 
     /** O que o espaço de cima do cartão flutuante mostra agora. */
+    /** Cena de teste do laboratório de movimento ([MotionLab]): o painel a mostrar. */
+    var labPanel: Panel? = null
+
     fun dockMode(): Panel = with(a) {
+        labPanel?.let { return it }
         val idle = !scanning && folders.isNotEmpty()
         return when {
             running -> Panel.PROGRESS
@@ -152,22 +156,21 @@ internal class DownloadDock(private val a: MainActivity) {
     fun renderDock(force: Boolean = false): Unit = with(a) {
         if (!panelReady) return
         val mode = dockMode()
-        if (mode != panelMode || force) animateDock()
         if (mode != Panel.REPORT) report.reportCat = null
-        // Com o relatório na tela, os botões (Download, seleção e lixeira) somem até ele ser fechado
-        buttonsRow.visibility = if (mode == Panel.REPORT) View.GONE else View.VISIBLE
-        report.applyReportOpen()
+        // Com o relatório na tela, os botões (Download e lixeira) recolhem até ele ser fechado: a
+        // fileira encolhe e some com fade, e o cartão acompanha
+        ui.expand(buttonsRow, mode != Panel.REPORT)
         if (mode != panelMode || force) {
             panelMode = mode
-            panel.removeAllViews()
-            when (mode) {
-                Panel.PROGRESS -> { (progressView.parent as? ViewGroup)?.removeView(progressView); panel.addView(progressView) }
-                Panel.REPORT -> panel.addView(report.reportView())
-                Panel.FIX -> panel.addView(report.fixView())
-                Panel.NONE -> {}
+            val content = when (mode) {
+                Panel.PROGRESS -> progressView
+                Panel.REPORT -> report.reportView()
+                Panel.FIX -> report.fixView()
+                Panel.NONE -> null
             }
-            panel.visibility = if (mode == Panel.NONE) View.GONE else View.VISIBLE
-        }
+            // O conteúdo troca dentro do cartão, com a altura animada ([Ui.swapIn])
+            ui.swapIn(panel, content) { report.applyReportOpen() }
+        } else report.applyReportOpen()
         if (mode == Panel.PROGRESS) updateProgress()
         paintDock(if (mode == Panel.REPORT || mode == Panel.FIX) p.surfaceLow else p.primaryContainer)
     }
@@ -190,55 +193,19 @@ internal class DownloadDock(private val a: MainActivity) {
         }
     }
 
-    /**
-     * Começa uma animação com mola (400 ms) para a próxima mudança do cartão flutuante: ele cresce ou
-     * encolhe e o que entra ou sai aparece ou some em fade. A lista de músicas da tela fica de fora.
-     */
-
-    /** O cartão começou uma animação neste quadro ([animateDock]); a troca dos botões entra nela. */
-    var dockAnimating = false
-
-    fun animateDock(): Unit = with(a) {
-        if (!rootReady || !root.isLaidOut) return
-        // Uma animação do cartão ou dos botões ainda rodando termina antes (senão as duas brigam)
-        android.transition.TransitionManager.endTransitions(buttonsRow)
-        android.transition.TransitionManager.endTransitions(root)
-        dockAnimating = true
-        root.post { dockAnimating = false }
-        val t = android.transition.TransitionSet().apply {
-            ordering = android.transition.TransitionSet.ORDERING_TOGETHER
-            addTransition(android.transition.ChangeBounds())
-            addTransition(android.transition.Fade())
-            // Mola do M3 Expressive (passa um pouco do ponto e assenta)
-            duration = 400
-            interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(400)
-            excludeTarget(list, true)
-            excludeChildren(list, true)
-            // No fim (ou interrompida), refaz o layout do cartão: o ChangeBounds deixa os tamanhos
-            // do meio da animação nos botões até o próximo layout (o "Dow" do botão cortado)
-            addListener(object : android.transition.Transition.TransitionListener {
-                override fun onTransitionEnd(tr: android.transition.Transition) { dock.requestLayout() }
-                override fun onTransitionCancel(tr: android.transition.Transition) { dock.requestLayout() }
-                override fun onTransitionStart(tr: android.transition.Transition) {}
-                override fun onTransitionPause(tr: android.transition.Transition) {}
-                override fun onTransitionResume(tr: android.transition.Transition) {}
-            })
-        }
-        android.transition.TransitionManager.beginDelayedTransition(root, t)
-    }
-
     /** Progresso do download (ou do Fix) em andamento ([Job]). */
     fun updateProgress(): Unit = with(a) {
         val done = Job.done; val total = Job.total; val current = Job.current
         progressBar.setProgress(if (total == 0) 0f else done / total.toFloat(), animate = true)
         progressBar.waving = !Job.paused
         progressPercent.text = if (total == 0) "" else "${done * 100 / total}%"
-        progressTitle.text = when {
+        // Downloading → Paused → Stopping: o título troca com fade
+        ui.setTextFade(progressTitle, when {
             stop -> "Stopping after this song…"
             Job.paused -> "Paused"
             Job.fixing -> "Fixing censored words…"
             else -> "Downloading lyrics…"
-        }
+        })
         progressDetail.text = "${nf.format(done)} of ${nf.format(total)}" + (current?.let { "  ·  ${it.shownTitle}" } ?: "")
     }
 }

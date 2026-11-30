@@ -18,22 +18,45 @@ import com.vidal.ttmldownloader.ui.Ui
 /** Topo da tela inicial (logo, Rescan, Settings, busca, ordem e resumo da biblioteca) e o rodapé com a mensagem de lista vazia. Usa o estado da [MainActivity]. */
 internal class LibraryHeader(private val a: MainActivity) {
 
-    /** O cabeçalho da lista (para saber quanto ele rolou). */
-    lateinit var headerView: View
+    /** Cabeçalho fixo da tela inicial (fica no topo; a lista rola por baixo dele). */
+    lateinit var pinned: LinearLayout
+    /** Linha do nome do app: sobe e some ao rolar. */
+    private lateinit var appRow: LinearLayout
+    /** Rescan e Settings da linha do nome do app e os da linha do "Songs" (aparecem ao rolar). */
+    private lateinit var topGroup: View
+    private lateinit var songsGroup: View
+    var songsRescan: ImageView? = null
 
+    /** Começo da lista (rola com ela): o cartão do Now playing. */
+    fun buildListTop(): View = with(a) {
+        ui.vertical().apply {
+            setPadding(0, ui.dp(4), 0, 0)
+            // Now playing: o que outro app está tocando (com a opção ligada e o acesso a notificações)
+            addView(npCard.build(), ui.lp())
+        }
+    }
+
+    /**
+     * Cabeçalho fixo: nome do app (com Rescan e Settings), "Songs", o resumo, a busca e os chips.
+     * Fica no topo enquanto a lista rola por baixo. Ao rolar ([onScrolled]), a linha do nome do app
+     * sobe e some junto com o dedo e o Rescan e o Settings aparecem na linha do "Songs".
+     */
     fun buildHeader(): View = with(a) {
-        ui.vertical().also { headerView = it }.apply {
-            clipChildren = false // a faixa de chips passa da margem da lista até as bordas da tela
-            // Topo: logo, nome, uma frase e a engrenagem (Settings)
-            addView(ui.horizontal().apply {
-                setPadding(ui.dp(4), ui.dp(22), 0, ui.dp(20))
+        ui.vertical().also { pinned = it }.apply {
+            setBackgroundColor(p.bg)
+            clipChildren = false // a faixa de chips passa da margem até as bordas da tela
+            setPadding(ui.dp(16), 0, ui.dp(16), 0)
+            // Topo: logo, nome, uma frase e o grupo Rescan + Settings
+            appRow = ui.horizontal().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(ui.dp(4), ui.dp(14), 0, ui.dp(14))
                 addView(ImageView(context).apply {
                     setImageDrawable(getDrawable(R.drawable.ic_logo))
                     layoutParams = LinearLayout.LayoutParams(ui.dp(44), ui.dp(44))
                     contentDescription = getString(R.string.app_name)
                 })
                 addView(ui.hgap(12))
-                // Título e frase numa linha só, para caber ao lado do botão de Settings
+                // Título e frase numa linha só, para caber ao lado dos botões
                 addView(ui.vertical().apply {
                     addView(ui.text(getString(R.string.app_name), 20f, p.onSurface, ui.bold).apply {
                         // Encolhe o título (de 20 até 15 sp) para caber numa linha em telas estreitas
@@ -46,22 +69,19 @@ internal class LibraryHeader(private val a: MainActivity) {
                 // pontas, pequenos no meio; cada um na sua cor (secondary e tertiary)
                 rescanButton = rescanIcon(48)
                 settingsButton = settingsIcon(48)
-                addView(ui.buttonGroup(listOf(rescanButton, settingsButton)))
-            })
+                topGroup = ui.buttonGroup(listOf(rescanButton, settingsButton))
+                addView(topGroup)
+            }
+            addView(appRow)
 
-            // Now playing: o que outro app está tocando (com a opção ligada e o acesso a notificações)
-            addView(npCard.build(), ui.lp().apply { bottomMargin = ui.dp(14) })
             // Biblioteca: título, resumo e filtros (somem quando não há pasta escolhida)
             libraryHeader = ui.vertical()
             addView(libraryHeader)
             libraryHeader.addView(ui.horizontal().apply {
                 setPadding(ui.dp(4), ui.dp(4), ui.dp(4), 0)
-                // "Songs" grande, na tipografia "emphasized"; encolhe ao rolar ([onScrolled])
-                songsTitle = ui.text("Songs", 34f, p.onSurface, ui.display).apply {
-                    letterSpacing = -0.01f
-                    pivotX = 0f
-                }
-                addView(songsTitle, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                gravity = Gravity.CENTER_VERTICAL
+                // "Songs" grande, na tipografia "emphasized"
+                addView(ui.text("Songs", 34f, p.onSurface, ui.display).apply { letterSpacing = -0.01f }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 // Indicador de carregamento do M3 Expressive (forma de "sol") durante o scan
                 scanSpinner = ImageView(context).apply {
                     setImageDrawable(com.vidal.ttmldownloader.ui.LoadingDrawable(p.primary))
@@ -69,6 +89,11 @@ internal class LibraryHeader(private val a: MainActivity) {
                     contentDescription = "Looking for songs"
                 }
                 addView(scanSpinner, LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)))
+                // Rescan e Settings que aparecem nesta linha quando a do nome do app sai ao rolar
+                songsRescan = rescanIcon(44)
+                songsGroup = ui.buttonGroup(listOf(songsRescan!!, settingsIcon(44))).apply { alpha = 0f; visibility = View.INVISIBLE }
+                addView(ui.hgap(8))
+                addView(songsGroup)
             })
             // Resumo à esquerda e, durante o scan, a contagem de músicas subindo à direita
             librarySummary = ui.text("", 13.5f, p.onSurfaceVariant)
@@ -255,7 +280,7 @@ internal class LibraryHeader(private val a: MainActivity) {
                 if (on) addView(ui.icon(R.drawable.ic_check, p.onSecondaryContainer, 20))
                 contentDescription = s.label + if (on) ", selected" else ""
                 setOnClickListener {
-                    if (adapter.effectiveSort != s) { adapter.sort = s; adapter.ascending = s.natural; saveSort() }
+                    if (adapter.effectiveSort != s) { adapter.setSort(s, s.natural); saveSort() }
                     popup.dismiss()
                 }
             }, ui.lp().apply { topMargin = ui.dp(2) })
@@ -277,7 +302,8 @@ internal class LibraryHeader(private val a: MainActivity) {
         val n = tracks.size
         ui.fade(scanSpinner, scanning)
         showScanCount()
-        librarySummary.text = when {
+        val kind = if (scanning) 0 else if (n == 0) 1 else 2
+        val summary = when {
             scanning -> "Looking for songs in your folders…"
             n == 0 -> "No songs yet."
             // Números em destaque (tipografia "emphasized"), na cor principal
@@ -285,6 +311,9 @@ internal class LibraryHeader(private val a: MainActivity) {
                 nf.format(tracks.count { it.ttmlId != null }) + " with TTML  ·  " +
                 nf.format(tracks.count { it.lrcId != null }) + " with LRC", 1.25f, p.onSurface)
         }
+        // De "procurando" para os números (ou para "nenhuma música"): o texto troca com fade; os
+        // números mudando durante o download trocam direto (piscaria a cada música)
+        if (kind != summaryKind) { summaryKind = kind; ui.setTextFade(librarySummary, summary) } else librarySummary.text = summary
         chipBar.renderChips()
         val noFolders = folders.isEmpty()
         val showEmpty = adapter.count == 0
@@ -308,11 +337,62 @@ internal class LibraryHeader(private val a: MainActivity) {
     /** Rescan cinza e sem efeito durante a procura de músicas. */
     fun updateRescanButton(): Unit = with(a) {
         if (!rescanButtonReady) return
-        val tone = if (scanning) Tone(ui.alpha(p.secondaryContainer, 0.5f), ui.alpha(p.onSecondaryContainer, 0.38f)) else Tone(p.secondaryContainer, p.onSecondaryContainer)
+        // Procurando: o botão fica mais claro (sem toque), mas o ícone continua forte o bastante
+        // para mostrar que está girando
+        val tone = if (scanning) Tone(ui.alpha(p.secondaryContainer, 0.5f), ui.alpha(p.onSecondaryContainer, 0.7f)) else Tone(p.secondaryContainer, p.onSecondaryContainer)
         // O Rescan do topo e o da barra fina andam juntos
-        for (b in listOfNotNull(rescanButton, compactRescan)) {
+        for (b in listOfNotNull(rescanButton, songsRescan)) {
             b.isEnabled = !scanning
             ui.toneTo(b, tone, 50) { fg -> b.drawable?.setTint(fg) }
+        }
+        spin(scanning)
+    }
+
+    private var spinAnim: android.animation.ValueAnimator? = null
+    private var summaryKind = -1
+    private var spinLevel = 0f
+
+    /**
+     * Ícone do Rescan girando enquanto a procura roda: uma volta por segundo, em velocidade
+     * constante, no ícone só (o fundo do botão não gira). Ao terminar, completa a volta em que está
+     * e assenta com uma mola (até 500 ms), em vez de parar no meio ou voltar.
+     */
+    private fun spin(on: Boolean) {
+        val icons = listOfNotNull(a.rescanButton, songsRescan).mapNotNull { it.drawable as? android.graphics.drawable.RotateDrawable }
+        if (icons.isEmpty()) return
+        fun set(turns: Float) { spinLevel = turns; val lv = ((turns % 1f) * 10000).toInt(); icons.forEach { it.level = lv } }
+        val running = spinAnim?.let { it.isRunning && it.repeatCount == android.animation.ValueAnimator.INFINITE } == true
+        if (on == running) return
+        spinAnim?.cancel()
+        val from = spinLevel % 1f
+        spinAnim = if (on) android.animation.ValueAnimator.ofFloat(from, from + 1f).apply {
+            duration = 1000
+            interpolator = android.view.animation.LinearInterpolator()
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            addUpdateListener { set(it.animatedValue as Float) }
+            start()
+        } else if (from == 0f) null else android.animation.ValueAnimator.ofFloat(from, 1f).apply {
+            duration = (250 + 250 * (1f - from)).toLong()
+            interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(duration)
+            addUpdateListener { set(it.animatedValue as Float) }
+            start()
+        }
+    }
+
+    /**
+     * Toque no Rescan: o ícone dá uma volta inteira já no toque (600 ms, mola), mesmo que a procura
+     * comece um instante depois; se ela começar, o giro continua dali sem emenda.
+     */
+    private fun kick() {
+        if (a.scanning) return
+        val icons = listOfNotNull(a.rescanButton, songsRescan).mapNotNull { it.drawable as? android.graphics.drawable.RotateDrawable }
+        spinAnim?.cancel()
+        val from = spinLevel % 1f
+        spinAnim = android.animation.ValueAnimator.ofFloat(from, 1f).apply {
+            duration = 600
+            interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(600)
+            addUpdateListener { val t = it.animatedValue as Float; spinLevel = t; icons.forEach { d -> d.level = ((t % 1f) * 10000).toInt() } }
+            start()
         }
     }
 
@@ -321,7 +401,14 @@ internal class LibraryHeader(private val a: MainActivity) {
         ui.iconButton(R.drawable.ic_refresh, p.onSecondaryContainer, "Rescan all folders", p.secondaryContainer, size).apply {
             setTag(R.id.tone_now, Tone(p.secondaryContainer, p.onSecondaryContainer))
             layoutParams = LinearLayout.LayoutParams(ui.dp(size + 4), ui.dp(size))
-            setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); rescan(full = true) }
+            // Ícone que pode girar sem girar o fundo (o botão tem cantos de grupo, não é um círculo)
+            setImageDrawable(android.graphics.drawable.RotateDrawable().apply {
+                drawable = getDrawable(R.drawable.ic_refresh)!!.mutate()
+                fromDegrees = 0f; toDegrees = 360f
+                isPivotXRelative = true; pivotX = 0.5f; isPivotYRelative = true; pivotY = 0.5f
+                setTint(p.onSecondaryContainer)
+            })
+            setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); kick(); rescan(full = true) }
         }
     }
 
@@ -330,65 +417,50 @@ internal class LibraryHeader(private val a: MainActivity) {
         ui.iconButton(R.drawable.ic_settings, p.onTertiaryContainer, "Settings", p.tertiaryContainer, size).apply {
             setTag(R.id.tone_now, Tone(p.tertiaryContainer, p.onTertiaryContainer))
             layoutParams = LinearLayout.LayoutParams(ui.dp(size + 4), ui.dp(size))
-            setOnClickListener { openSettings() }
+            val gear = android.graphics.drawable.RotateDrawable().apply {
+                drawable = getDrawable(R.drawable.ic_settings)!!.mutate()
+                fromDegrees = 0f; toDegrees = 360f
+                isPivotXRelative = true; pivotX = 0.5f; isPivotYRelative = true; pivotY = 0.5f
+                setTint(p.onTertiaryContainer)
+            }
+            setImageDrawable(gear)
+            // A engrenagem gira 90° no toque (250 ms, mola) enquanto a tela de Settings abre
+            setOnClickListener {
+                android.animation.ValueAnimator.ofInt(0, 2500).apply {
+                    duration = 250; interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(250)
+                    addUpdateListener { gear.level = it.animatedValue as Int }
+                    start()
+                }
+                openSettings()
+            }
         }
     }
 
-    // ---------------------------------------------------------------- barra flexível
+    // ---------------------------------------------------------------- cabeçalho fixo
 
-    /**
-     * Barra fina do topo (app bar flexível do M3 Expressive): aparece quando o "Songs" grande sai
-     * da tela ao rolar, com o título pequeno, a busca e os botões Rescan e Settings em grupo.
-     */
-    fun buildCompactBar(): LinearLayout = with(a) {
-        ui.horizontal().apply {
-            setBackgroundColor(p.bg)
-            elevation = ui.dp(3).toFloat()
-            visibility = View.GONE
-            setPadding(ui.dp(20), ui.dp(8), ui.dp(12), ui.dp(8))
-            addView(ui.text("Songs", 22f, p.onSurface, ui.titleFace), ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            // Busca: volta ao topo e abre o teclado no campo de busca
-            addView(ui.iconButton(R.drawable.ic_search, p.onSurfaceVariant, "Search songs", p.surfaceVariant, 44).apply {
-                setOnClickListener { focusSearch() }
-            })
-            addView(ui.hgap(8))
-            compactRescan = rescanIcon(44)
-            addView(ui.buttonGroup(listOf(compactRescan!!, settingsIcon(44))))
-        }
-    }
-
-    /** Volta ao topo da lista e põe o cursor na busca, com o teclado aberto. */
-    fun focusSearch(): Unit = with(a) {
-        list.setSelection(0)
-        searchBox.requestFocus()
-        searchBox.post {
-            (getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
-                .showSoftInput(searchBox, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-        }
-    }
-
-    /** Distância de [v] até o topo de [ancestor], somando as views do meio. */
-    private fun topIn(v: View, ancestor: View): Int {
-        var y = 0; var c: View? = v
-        while (c != null && c !== ancestor) { y += c.top; c = c.parent as? View }
-        return y
+    /** Quanto a lista rolou desde o topo (em px; muito, se a primeira linha já saiu da tela). */
+    private fun scrolledPx(): Int = with(a) {
+        if (list.childCount == 0) return 0
+        return if (list.firstVisiblePosition == 0) list.paddingTop - list.getChildAt(0).top else Int.MAX_VALUE
     }
 
     /**
-     * A lista rolou: o "Songs" grande encolhe e some aos poucos e, quando ele sai da tela, a barra
-     * fina aparece no topo.
+     * A lista rolou: a linha do nome do app sobe junto com o dedo (o cabeçalho anda para cima a
+     * altura dela) e fica transparente; na mesma medida, o Rescan e o Settings aparecem na linha do
+     * "Songs". Voltando ao topo, tudo volta. O resto do cabeçalho continua na tela.
      */
     fun onScrolled(): Unit = with(a) {
-        if (!this@LibraryHeader::headerView.isInitialized || !compactReady) return
-        if (songsTitle.height == 0) return // antes do primeiro layout
-        val first = list.firstVisiblePosition
-        val head = headerView
-        val scrolled = if (first == 0 && head.parent === list) list.paddingTop - head.top else Int.MAX_VALUE
-        val titleTop = topIn(songsTitle, head)
-        val f = if (scrolled == Int.MAX_VALUE) 1f else ((scrolled - titleTop + songsTitle.height / 2f) / songsTitle.height).coerceIn(0f, 1f)
-        songsTitle.alpha = 1f - f
-        songsTitle.scaleX = 1f - 0.2f * f; songsTitle.scaleY = songsTitle.scaleX
-        ui.slideBar(compactBar, f >= 1f && folders.isNotEmpty() && !adapter.selecting)
+        if (!this@LibraryHeader::pinned.isInitialized || appRow.height == 0) return
+        val h = appRow.height
+        val f = (scrolledPx().coerceAtMost(h).coerceAtLeast(0) / h.toFloat())
+        if (pinned.translationY == -f * h && songsGroup.alpha == f) return
+        pinned.translationY = -f * h
+        appRow.alpha = 1f - f
+        topGroup.isEnabled = f < 0.5f
+        songsGroup.alpha = f
+        songsGroup.visibility = if (f > 0f && libraryHeader.visibility == View.VISIBLE) View.VISIBLE else View.INVISIBLE
+        (songsGroup as? ViewGroup)?.let { g -> for (i in 0 until g.childCount) g.getChildAt(i).isClickable = f > 0.5f }
+        (topGroup as? ViewGroup)?.let { g -> for (i in 0 until g.childCount) g.getChildAt(i).isClickable = f <= 0.5f }
     }
 
     /**
@@ -404,8 +476,4 @@ internal class LibraryHeader(private val a: MainActivity) {
         settingsButton.requestLayout()
     }
 
-    /** Rescan da barra fina (pintado junto com o do topo). */
-    var compactRescan: ImageView? = null
-
-    lateinit var songsTitle: android.widget.TextView
 }

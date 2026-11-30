@@ -6,6 +6,17 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.57" to listOf(
+            "The top of the list stays on screen while you scroll: the app name moves away and Rescan and Settings move next to Songs.",
+            "The Now playing card shows the lyrics type, keeps its buttons on a row below the song name and has an X to close it until the next track.",
+            "The current lyrics line now sits at the top of the lyrics screen, just below the song details.",
+            "Opening, closing and filtering the list no longer leaves rows covered or hidden for a moment.",
+            "Developer tool: tools/motion-check records each animation on the phone over adb and points out broken ones.",
+        ),
+        "3.52" to listOf(
+            "The Now playing card no longer disappears for a moment when the player changes tracks.",
+            "Changing the sort order or a filter applies to the list in one step, even when a chip changes two filters at once.",
+        ),
         "3.50" to listOf(
             "Fixed the app closing when opening lyrics.",
             "Fixed Show and Hide in the Music folders card: the folders open and close without the rest of the card flashing.",
@@ -28,7 +39,7 @@ object ReleaseNotes {
             "TTML: reads dur, times in hours, minutes, frames, ticks and SMPTE, mixed time counting, lines timed only by their words, line breaks, single quotes, comments and CDATA.",
             "Lyrics in UTF-16, Latin-1 or GBK and files with a BOM are read correctly.",
             "Finds lyrics saved as .xml, .elrc, .yrc, .vtt, .srt or .txt, and lyrics with a slightly different name, like Song.en.lrc.",
-            "Songs without a lyrics file open the lyrics embedded in the music file, when there are any.",
+            "The lyrics screen can show lyrics embedded in the music file.",
         ),
         // Release com as notas de todas as versões sem release desde a 2.53
         "3.29" to listOf(

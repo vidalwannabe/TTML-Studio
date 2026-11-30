@@ -321,7 +321,8 @@ class Ui(val ctx: Context, val p: Palette) {
     fun setTone(b: LinearLayout, tone: Tone, label: String? = null, res: Int? = null) {
         val labelView = b.findViewWithTag<TextView>("label")
         val iconView = b.findViewWithTag<ImageView>("icon")
-        if (label != null) labelView?.text = label
+        // Rótulo novo (Download → Download 3 lyrics → Stop): entra com fade curto
+        if (label != null && labelView != null) { if (labelView.text.toString() != label) setTextFade(labelView, label) }
         if (res != null) iconView?.setImageDrawable(ctx.getDrawable(res)!!.mutate())
         toneTo(b, tone, 50) { fg -> labelView?.setTextColor(fg); iconView?.drawable?.setTint(fg) }
     }
@@ -413,6 +414,151 @@ class Ui(val ctx: Context, val p: Palette) {
             bar.animate().translationY(-bar.height.toFloat()).setDuration(200).setInterpolator(Motion.effects(200))
                 .withEndAction { bar.visibility = View.GONE; bar.translationY = 0f; kids.forEach { it.alpha = 1f } }.start()
         }
+    }
+
+    /**
+     * Mostra ou esconde um bloco empurrando o que está embaixo: a altura vai de 0 à altura dele (ou
+     * volta) em 320 ms com a mola espacial, e a lista ou a página abaixo acompanha a cada passo.
+     * A opacidade entra depois de 60 ms, em 200 ms; ao sair, some em 160 ms. Se a tela ainda não
+     * está montada (abrindo ou voltando ao app), espera ela ficar pronta e então anima, em vez de
+     * trocar de uma vez. Use só esta função para mudar a visibilidade de [v].
+     */
+    fun expand(v: View, show: Boolean, tries: Int = 0) {
+        val wanted = v.getTag(R.id.fade_target) as? Boolean ?: (v.visibility == View.VISIBLE)
+        if (wanted == show && tries == 0) return
+        v.setTag(R.id.fade_target, show)
+        (v.getTag(R.id.bg_anim) as? android.animation.Animator)?.cancel()
+        v.animate().cancel()
+        val parent = v.parent as? View
+        // Pronta = montada e com a janela em foco (depois da transição de abrir ou voltar ao app)
+        val ready = v.isAttachedToWindow && parent != null && parent.isLaidOut && parent.width > 0 && v.hasWindowFocus()
+        if (!ready) {
+            if (v.isAttachedToWindow && parent != null && tries < 25) {
+                v.postDelayed({ if (v.getTag(R.id.fade_target) == show) expand(v, show, tries + 1) }, 120)
+                return
+            }
+            v.visibility = if (show) View.VISIBLE else View.GONE; v.alpha = 1f
+            v.layoutParams = v.layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }; return
+        }
+        parent!!
+        val lp = v.layoutParams
+        v.measure(View.MeasureSpec.makeMeasureSpec(parent.width - parent.paddingLeft - parent.paddingRight, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val from = if (v.visibility == View.VISIBLE) v.height else 0
+        val to = if (show) v.measuredHeight else 0
+        // A altura começa já na de partida (sem isso, o primeiro quadro mostrava o bloco inteiro)
+        lp.height = from; v.layoutParams = lp
+        if (show) { v.visibility = View.VISIBLE; if (from == 0) v.alpha = 0f }
+        v.animate().alpha(if (show) 1f else 0f).setStartDelay(if (show) 60 else 0).setDuration(if (show) 200 else 160).start()
+        // A lista (ListView) que tem este bloco no cabeçalho precisa medir de novo a cada passo
+        var list: View? = parent
+        while (list != null && list !is android.widget.AbsListView) list = list.parent as? View
+        val anim = android.animation.ValueAnimator.ofInt(from, to).apply {
+            duration = 320
+            interpolator = Motion.spatial(320)
+            addUpdateListener { lp.height = maxOf(0, it.animatedValue as Int); v.layoutParams = lp; list?.requestLayout() }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (cancelled) return
+                    if (!show) v.visibility = View.GONE
+                    lp.height = ViewGroup.LayoutParams.WRAP_CONTENT; v.layoutParams = lp
+                }
+            })
+            start()
+        }
+        v.setTag(R.id.bg_anim, anim)
+    }
+
+    /**
+     * Troca o conteúdo de [box] (cartão do download, lista do relatório) sem sair dele:
+     * 1. o conteúdo antigo some com fade em 90 ms, com a altura parada;
+     * 2. o novo entra (fade de 180 ms, depois de 60 ms) enquanto a altura vai da antiga para a nova
+     *    em 300 ms com a mola espacial; sem conteúdo novo, a altura vai a zero e o [box] some.
+     * Tudo acontece dentro do [box] (e do cartão, que corta pelos cantos): nada fica desenhado por
+     * cima da tela. Antes, a transição automática do Android deixava o conteúdo que saía
+     * flutuando sobre a lista enquanto o fundo do cartão já tinha encolhido.
+     */
+    fun swapIn(box: ViewGroup, content: View?, onPlace: (() -> Unit)? = null) {
+        val token = Any()
+        box.setTag(R.id.fade_target, token)
+        (box.getTag(R.id.bg_anim) as? android.animation.Animator)?.cancel()
+        val lp = box.layoutParams
+        fun place() {
+            for (i in 0 until box.childCount) box.getChildAt(i).animate().cancel()
+            box.removeAllViews()
+            if (content != null) { (content.parent as? ViewGroup)?.removeView(content); content.alpha = 1f; box.addView(content) }
+            onPlace?.invoke()
+        }
+        val parent = box.parent as? View
+        val ready = box.isAttachedToWindow && parent != null && parent.isLaidOut && parent.width > 0
+        if (!ready) {
+            place(); box.visibility = if (content == null) View.GONE else View.VISIBLE
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT; box.layoutParams = lp; return
+        }
+        val fromH = if (box.visibility == View.VISIBLE) box.height else 0
+        lp.height = fromH; box.layoutParams = lp
+        val grow = Runnable {
+            if (box.getTag(R.id.fade_target) !== token) return@Runnable
+            val from = if (box.visibility == View.VISIBLE) box.height else 0
+            place()
+            box.visibility = View.VISIBLE
+            val w = if (box.width > 0) box.width else parent!!.width - parent.paddingLeft - parent.paddingRight
+            box.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            val to = if (content == null) 0 else box.measuredHeight
+            content?.let { c -> c.alpha = 0f; c.animate().alpha(1f).setStartDelay(60).setDuration(180).start() }
+            val anim = android.animation.ValueAnimator.ofInt(from, to).apply {
+                duration = 300
+                interpolator = Motion.spatial(300)
+                addUpdateListener { lp.height = maxOf(0, it.animatedValue as Int); box.layoutParams = lp }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    private var cancelled = false
+                    override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (cancelled) return
+                        if (content == null) box.visibility = View.GONE
+                        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT; box.layoutParams = lp
+                    }
+                })
+                start()
+            }
+            box.setTag(R.id.bg_anim, anim)
+        }
+        if (content == null && fromH > 0) {
+            // Só sumir: o conteúdo some com fade (120 ms) enquanto a altura já vai a zero (300 ms),
+            // sem o cartão ficar um instante vazio e parado
+            for (i in 0 until box.childCount) box.getChildAt(i).animate().alpha(0f).setStartDelay(0).setDuration(120).start()
+            val anim = android.animation.ValueAnimator.ofInt(fromH, 0).apply {
+                duration = 300
+                interpolator = Motion.spatial(300)
+                addUpdateListener { lp.height = maxOf(0, it.animatedValue as Int); box.layoutParams = lp }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    private var cancelled = false
+                    override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (cancelled) return
+                        place(); box.visibility = View.GONE
+                        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT; box.layoutParams = lp
+                    }
+                })
+                start()
+            }
+            box.setTag(R.id.bg_anim, anim)
+        } else if (fromH == 0 || box.childCount == 0) grow.run()
+        else {
+            for (i in 0 until box.childCount) box.getChildAt(i).animate().alpha(0f).setStartDelay(0).setDuration(90).start()
+            box.postDelayed(grow, 90)
+        }
+    }
+
+    /** Troca o texto de [tv] com um fade curto (o novo entra em 160 ms); sem a tela pronta, troca na hora. */
+    fun setTextFade(tv: TextView, text: CharSequence) {
+        if (tv.text.toString() == text.toString()) return
+        tv.text = text
+        if (!tv.isLaidOut || !tv.isShown) return
+        tv.animate().cancel()
+        tv.alpha = 0f
+        tv.animate().alpha(1f).setDuration(160).start()
     }
 
     /** Pequeno "pulo" de escala, para chamar atenção para uma troca (chip escolhido, ícone que mudou). */

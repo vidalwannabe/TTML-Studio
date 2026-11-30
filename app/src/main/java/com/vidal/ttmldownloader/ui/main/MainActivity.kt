@@ -72,7 +72,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     /** Pausar / continuar (com texto), ao lado do Stop durante o download. */
     internal lateinit var pauseButton: LinearLayout
     /** Botão de selecionar as músicas mostradas. */
-    internal lateinit var selectButton: ImageView
     /** Botões Download e lixeira do cartão flutuante (somem com a lista de uma categoria aberta). */
     internal lateinit var buttonsRow: LinearLayout
     internal lateinit var covers: CoverLoader
@@ -98,10 +97,10 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     internal lateinit var librarySummary: TextView
     internal lateinit var scanCount: TextView
     internal lateinit var scanSpinner: ImageView
-    /** Campo de busca e barra fina do topo (aparece ao rolar; [LibraryHeader.onScrolled]). */
+    /** Campo de busca do cabeçalho fixo. */
     internal lateinit var searchBox: android.widget.EditText
-    internal lateinit var compactBar: LinearLayout
-    internal val compactReady get() = ::compactBar.isInitialized
+    /** Faixa da cor do fundo atrás da barra de status (o cabeçalho fixo sobe por baixo dela). */
+    private lateinit var statusScrim: View
     /** Cartão do Now playing no topo da lista. */
     internal val npCard = NowPlayingCard(this)
     internal lateinit var chips: LinearLayout
@@ -119,7 +118,10 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     /** Procurando músicas ([ScanJob], fora da tela) ou apagando letras. */
     internal val scanning get() = ScanJob.running || deleting
     internal var wasRunning = false
-    internal val running get() = Job.running
+    internal val running get() = labRunning ?: Job.running
+    /** Cena de teste do laboratório de movimento ([MotionLab]): finge um download rodando ou parado. */
+    internal var labRunning: Boolean? = null
+    private var labReceiver: android.content.BroadcastReceiver? = null
     internal val stop get() = Job.stop
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -163,17 +165,11 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
                 if (running) stopDownload() else startDownload()
             }
         }
-        list.addHeaderView(header.buildHeader(), null, false)
+        val pinnedHeader = header.buildHeader()
+        list.addHeaderView(header.buildListTop(), null, false)
         list.addFooterView(header.buildFooter(), null, false)
         list.adapter = adapter
         adapter.listView = list
-        // Selecionar todas as músicas mostradas (de novo: limpa a seleção)
-        selectButton = ui.iconButton(R.drawable.ic_check, p.onPrimaryContainer, "Select all songs shown", 0x00000000, 48).apply {
-            setOnClickListener {
-                it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                if (adapter.selecting) adapter.clearSelection() else adapter.selectAllVisible()
-            }
-        }
         // Apagar as letras: só o ícone, em vermelho
         deleteButton = ui.iconButton(R.drawable.ic_delete, p.error, "Delete all lyrics", p.errorContainer, 48).apply {
             setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmDeleteLyrics() }
@@ -207,8 +203,10 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             setBackgroundColor(p.bg)
             addView(list, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(fabBox, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
-            compactBar = header.buildCompactBar()
-            addView(compactBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+            // Cabeçalho fixo por cima da lista (ela rola por baixo dele) e a faixa da barra de status
+            addView(pinnedHeader, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+            statusScrim = View(this@MainActivity).apply { setBackgroundColor(p.bg) }
+            addView(statusScrim, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP))
             addView(selBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
         }
         setContentView(root)
@@ -217,12 +215,18 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         ui.edgeToEdge(this)
         ui.onInsets(root) { b ->
             root.setPadding(b.left, 0, b.right, 0)
-            list.setPadding(list.paddingLeft, b.top, list.paddingRight, list.paddingBottom)
+            header.pinned.setPadding(ui.dp(16), b.top, ui.dp(16), 0)
+            statusScrim.layoutParams = statusScrim.layoutParams.apply { height = b.top }
             selBar.setPadding(ui.dp(8), ui.dp(6) + b.top, ui.dp(12), ui.dp(6))
-            compactBar.setPadding(ui.dp(20), ui.dp(8) + b.top, ui.dp(12), ui.dp(8))
             fabBox.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12) + b.bottom)
         }
-        // App bar flexível: o "Songs" grande encolhe ao rolar e a barra fina aparece
+        // A lista começa logo abaixo do cabeçalho fixo e acompanha a altura dele (chips que abrem
+        // uma segunda fileira empurram a lista junto)
+        header.pinned.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            val h = bottom - top
+            if (list.paddingTop != h) { list.setPadding(list.paddingLeft, h, list.paddingRight, list.paddingBottom); header.onScrolled() }
+        }
+        // Rolando: a linha do nome do app sobe e some; Rescan e Settings vão para a linha do "Songs"
         list.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
             override fun onScrollStateChanged(v: android.widget.AbsListView?, state: Int) {}
             override fun onScroll(v: android.widget.AbsListView?, first: Int, visible: Int, total: Int) { header.onScrolled() }
@@ -303,10 +307,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     internal fun renderSelection() {
         val n = adapter.selected.size
         slideSelBar(n > 0)
-        header.onScrolled() // a barra fina fica escondida atrás da barra de seleção
         selText.text = plural(n, "lyric selected", "lyrics selected")
         deleteButton.contentDescription = if (n > 0) "Delete the selected lyrics" else "Delete all lyrics"
-        dockCard.updateSelectButton()
         dockCard.setDownloadButton()
     }
 
@@ -342,7 +344,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         libraryHeader.visibility = if (none) View.GONE else View.VISIBLE
         rescanButton.visibility = if (none) View.GONE else View.VISIBLE
         header.updateTopGroup()
-        if (none && compactReady) ui.slideBar(compactBar, false)
         dockCard.renderDock()
         header.updateRescanButton()
         if (::empty.isInitialized) header.renderLibrary()
@@ -435,7 +436,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     /** A procura terminou ([ScanJob] já pôs as músicas em [Job.tracks]). */
     override fun onScanDone(r: Scanner.Result, full: Boolean) {
         adapter.invalidate()
-        adapter.refresh()
+        // A lista nova entra animada (as linhas que continuam deslizam, as novas sobem com fade)
+        adapter.refreshAnimated()
         // Agrupando por tags: lê as tags das músicas novas (no Rescan, pedindo ao Android que releia as que mudaram)
         loadTags(refresh = full)
         adapter.prewarm()
@@ -459,7 +461,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             // Músicas relidas pelo Android: as capas embutidas dos álbuns delas (sem imagem na
             // pasta) são lidas de novo, com a miniatura nova
             for (t in r.reread.filter { it.coverId == null }.distinctBy { it.albumKey }) covers.forget(t.albumKey, null)
-            adapter.invalidate(); adapter.refresh(); header.renderLibrary()
+            adapter.invalidate(); adapter.refreshAnimated(); header.renderLibrary()
         }
     }
 
@@ -629,6 +631,12 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
 
     override fun onStart() {
         super.onStart()
+        // Laboratório de movimento: só o adb (permissão DUMP, que apps comuns não têm) aciona as cenas
+        labReceiver = MotionLab.receiver(this).also { r ->
+            val f = android.content.IntentFilter(MotionLab.ACTION)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(r, f, android.Manifest.permission.DUMP, null, RECEIVER_EXPORTED)
+            else registerReceiver(r, f, android.Manifest.permission.DUMP, null)
+        }
         // Preto puro mudou em Settings: recria a tela com as cores novas (a procura e o download
         // continuam fora da tela)
         if (prefs.getBoolean("black", false) != blackAtCreate || prefs.getBoolean("dynamic", false) != dynamicAtCreate) { recreate(); return }
@@ -660,6 +668,9 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
 
     override fun onStop() {
         super.onStop()
+        labReceiver?.let { try { unregisterReceiver(it) } catch (_: Exception) { } }
+        labReceiver = null
+        if (labRunning != null || dockCard.labPanel != null || npCard.demo != null) MotionLab.reset(this)
         npCard.stop()
         Updater.onScreenStop(this)
         if (Job.listener === this) Job.listener = null

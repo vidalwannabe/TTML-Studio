@@ -25,7 +25,8 @@ internal class RoundReport(private val a: MainActivity) {
      */
     fun applyReportOpen(): Unit = with(a) {
         val open = reportCat != null
-        dock.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), if (open) 0 else ui.dp(12))
+        // O cartão mantém o espaço de baixo (antes ele sumia ao abrir uma categoria e o cartão pulava 12 dp)
+        dock.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
         // Sem os botões embaixo (relatório na tela), o painel não precisa do espaço até eles
         val report = dockCard.panelMode == Panel.REPORT || dockCard.dockMode() == Panel.REPORT
         panel.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), if (open || report) 0 else ui.dp(12))
@@ -33,15 +34,11 @@ internal class RoundReport(private val a: MainActivity) {
 
     /** Abre a lista da categoria [cat] do relatório (ou fecha, com null), com animação. */
     fun showReportCat(cat: String?): Unit = with(a) {
-        dockCard.animateDock()
         reportCat = cat
         applyReportOpen()
         fillReportPills()
-        reportListBox?.let { box ->
-            box.removeAllViews()
-            if (cat != null) box.addView(categoryList(categoryTracks(cat)))
-            box.visibility = if (cat != null) View.VISIBLE else View.GONE
-        }
+        // A lista entra, sai ou troca dentro do cartão, com a altura animada ([Ui.swapIn])
+        reportListBox?.let { box -> ui.swapIn(box, if (cat != null) categoryList(categoryTracks(cat)) else null) }
     }
 
     /** Pills e espaço da lista do relatório aberto (mudam sem refazer o cartão, em [showReportCat]). */
@@ -93,8 +90,36 @@ internal class RoundReport(private val a: MainActivity) {
     }
 
     /** Pills do relatório (a da lista aberta fica com as cores invertidas). Cada pill abre ou fecha a lista. */
+    private var lastOpenPill: String? = null
+
+    /** Quais pills o relatório mostra agora (as que têm número, ou que sempre aparecem). */
+    private fun pillSig(): String = with(a) {
+        val c = Job.counts
+        val all = if (Job.fixing) listOf("fully fixed" to 1, "words fixed" to c.uncensored, "couldn't fix" to c.notFixed)
+        else listOf("TTML" to 1, "LRC" to 1, "missing" to c.none, "instrumental" to c.instrumental, "kept LRC" to c.hasLrc + c.keptLrc,
+            "words fixed" to c.uncensored, "skipped, had lyrics" to Job.skippedHasLyrics)
+        return (all + ("errors" to c.errors)).filter { it.second > 0 }.joinToString("|") { it.first }
+    }
+
     fun fillReportPills(): Unit = with(a) {
         val pills = reportPills ?: return
+        // As mesmas pills de antes: só as cores trocam, no lugar e animadas (a da lista aberta inverte
+        // as cores em 200 ms), em vez de refazer tudo de uma vez
+        val existing = (0 until pills.childCount).mapNotNull { pills.getChildAt(it) as? android.widget.TextView }
+        if (existing.isNotEmpty() && existing.all { it.getTag(R.id.anim_row) is String }) {
+            val sigNow = existing.joinToString("|") { it.getTag(R.id.anim_row) as String }
+            if (sigNow == pillSig()) {
+                for (tv in existing) {
+                    val label = tv.getTag(R.id.anim_row) as String
+                    val base = tv.getTag(R.id.seg_radii) as? Tone ?: continue
+                    val on = reportCat == label
+                    ui.toneTo(tv, if (on) Tone(base.content, base.container) else base, 50) { fg -> tv.setTextColor(fg) }
+                    tv.contentDescription = tv.contentDescription.toString().substringBefore(", list open") + if (on) ", list open" else ""
+                }
+                lastOpenPill = reportCat
+                return
+            }
+        }
         pills.removeAllViews()
         val c = Job.counts
         fun add(n: Int, label: String, t: Tone, always: Boolean = false) {
@@ -102,6 +127,10 @@ internal class RoundReport(private val a: MainActivity) {
             if (pills.childCount > 0) pills.addView(ui.hgap(6))
             val on = reportCat == label
             pills.addView(ui.pill("$label  ${nf.format(n)}", if (on) Tone(t.content, t.container) else t).apply {
+                setTag(R.id.anim_row, label); setTag(R.id.seg_radii, t)
+                setTag(R.id.tone_now, if (on) Tone(t.content, t.container) else t)
+                // A pill que acabou de abrir a lista dá um "pulo" (as cores invertem junto)
+                if (on && label != lastOpenPill) post { ui.pulse(this) }
                 isClickable = n > 0
                 contentDescription = "$label, ${nf.format(n)}" + if (on) ", list open" else ""
                 setOnClickListener {
@@ -126,6 +155,7 @@ internal class RoundReport(private val a: MainActivity) {
             add(Job.skippedHasLyrics, "skipped, had lyrics", neutral)
         }
         add(c.errors, "errors", Tone(p.errorContainer, p.error))
+        lastOpenPill = reportCat
     }
 
     /** Músicas de uma categoria do relatório (pelo texto da pill). */

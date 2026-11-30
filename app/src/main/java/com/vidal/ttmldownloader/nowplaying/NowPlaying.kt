@@ -40,7 +40,8 @@ class NowPlayingTrack(
     /** Endereço da música no MediaStore, quando o player informa (liga direto com a biblioteca). */
     val mediaUri: String?,
     val mediaId: String?,
-    val controller: MediaController,
+    /** O player (nulo só nas cenas de teste do laboratório de movimento, [com.vidal.ttmldownloader.ui.main.MotionLab]). */
+    val controller: MediaController?,
 ) {
     /** Mesma música (para não refazer a tela a cada mudança de posição ou de capa). */
     val key get() = listOf(packageName, title, artist, album, durationMs).joinToString("|")
@@ -195,7 +196,7 @@ object NowPlaying {
 
     private fun publish(t: NowPlayingTrack?) {
         // A capa costuma chegar numa segunda atualização; uma sessão nova do mesmo player também conta
-        val key = t?.let { listOf(it.key, it.artwork != null, it.controller.sessionToken) }
+        val key = t?.let { listOf(it.key, it.artwork != null, it.controller?.sessionToken) }
         if (key == lastKey) return
         lastKey = key
         current = t

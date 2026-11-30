@@ -41,27 +41,46 @@ class TrackAdapter(
 
     /** Filtro escolhido entre All, With lyrics e Missing (um por vez). */
     var filter = Filter.ALL
-        set(v) { field = v; refresh() }
+        set(v) { field = v; if (!suppress) changed() }
     /**
      * Chips escolhidos juntos (todos menos All, With lyrics e Missing). Com algum, [filter] fica em
      * All: os do mesmo grupo somam e grupos diferentes se cruzam ([Filter.group]).
      */
     var multi: List<Filter> = emptyList()
-        set(v) { field = v; refresh() }
+        set(v) { field = v; if (!suppress) changed() }
+    /** Ordem e direção de uma vez (uma animação só). */
+    fun setSort(s: Sort, asc: Boolean) {
+        if (s == sort && asc == ascending) return
+        val lv = listView
+        val apply = { suppress = true; sort = s; ascending = asc; suppress = false; rebuild() }
+        if (lv == null || !lv.isLaidOut || !lv.isShown) apply() else { lastFlipAt = android.os.SystemClock.uptimeMillis(); animator.flip(enterNew = true) { apply() } }
+    }
+
+    /** Troca os dois de uma vez (um chip só muda a lista uma vez, com uma animação só). */
+    fun setFilters(f: Filter, m: List<Filter>) {
+        if (f.key == filter.key && m.map { it.key } == multi.map { it.key }) return
+        val lv = listView
+        val apply = { filterField(f); multiField(m); rebuild() }
+        if (lv == null || !lv.isLaidOut || !lv.isShown) apply() else { lastFlipAt = android.os.SystemClock.uptimeMillis(); animator.flip(enterNew = true) { apply() } }
+    }
+    private fun filterField(f: Filter) { suppress = true; filter = f; suppress = false }
+    private fun multiField(m: List<Filter>) { suppress = true; multi = m; suppress = false }
+    private var suppress = false
+
     /** Chaves dos filtros valendo agora. */
     val activeKeys: Set<String> get() = if (multi.isEmpty()) setOf(filter.key) else multi.map { it.key }.toSet()
     /** Algum filtro escolhido depende da leitura das letras (a lista muda enquanto ela anda). */
     val slowFilter get() = filter.slow || multi.any { it.slow }
 
     var query = ""
-        set(v) { field = v.trim(); normQuery = Track.norm(field); refresh() }
+        set(v) { val t = v.trim(); if (t == field) return; field = t; normQuery = Track.norm(field); changed() }
     private var normQuery = ""
 
     var sort = Sort.ALBUM
-        set(v) { field = v; refresh() }
+        set(v) { field = v; if (!suppress) changed() }
     /** Crescente: A→Z, mais antigo primeiro, menos músicas (ou menos letras faltando) primeiro. */
     var ascending = true
-        set(v) { field = v; refresh() }
+        set(v) { field = v; if (!suppress) changed() }
     /** "Group using tags" (Tweaks): artista → álbuns → músicas, pelas tags; desligado, um grupo por pasta. */
     var byTags = false
         set(v) { field = v; com.vidal.ttmldownloader.model.Track.useTags = v; invalidate(); refresh() }
@@ -114,6 +133,9 @@ class TrackAdapter(
 
     /** Seleciona todas as músicas visíveis (com o filtro e a busca de agora). */
     fun selectAllVisible() { all.filter { matches(it) }.forEach { selected += keyOf(it) }; notifyDataSetChanged(); onSelectionChanged() }
+
+    /** Laboratório de movimento ([MotionLab]): marca ou desmarca a n-ésima música da lista. */
+    fun labToggleSong(n: Int) { rows.filterIsInstance<Row.Song>().getOrNull(n)?.let { toggle(it.track) } }
 
     private fun toggle(t: Track) {
         if (!canSelect()) return
@@ -226,7 +248,38 @@ class TrackAdapter(
         }
     }
 
+    /**
+     * A lista mudou de conteúdo (filtro, busca, ordem): as linhas que continuam deslizam para o
+     * lugar novo e as que chegam entram com fade, em vez de a lista trocar de uma vez.
+     */
+    private fun changed() {
+        val lv = listView
+        if (lv == null || !lv.isLaidOut || !lv.isShown) { rebuild(); return }
+        lastFlipAt = android.os.SystemClock.uptimeMillis()
+        animator.flip(enterNew = true) { rebuild() }
+    }
+
     fun refresh() {
+        // Lista vazia ganhando músicas (fim do scan, pastas novas): as linhas entram com fade e um
+        // deslize curto, uma depois da outra, em vez de surgirem de uma vez
+        val lv = listView
+        if (rows.isEmpty() && !refreshing && lv != null && lv.isLaidOut && lv.isShown && all.isNotEmpty()) {
+            refreshing = true
+            try { animator.flip(enterNew = true) { rebuild() } } finally { refreshing = false }
+            return
+        }
+        // Lista vazia ganhando músicas antes de a tela estar montada (abrindo o app): entra no primeiro desenho
+        val firstFill = rows.isEmpty() && all.isNotEmpty() && lv != null && !lv.isLaidOut
+        rebuild()
+        if (firstFill && rows.isNotEmpty()) animator.entranceOnFirstDraw()
+    }
+
+    /** Atualiza a lista animando a mudança (fim do scan, tags lidas): as linhas deslizam e as novas entram. */
+    fun refreshAnimated() = changed()
+
+    private var refreshing = false
+
+    private fun rebuild() {
         regroup()
         val out = mutableListOf<Row>()
         val open = query.isNotEmpty()
@@ -314,6 +367,7 @@ class TrackAdapter(
     // ---------------------------------------------------------------- cabeçalho do grupo (artista ou álbum)
 
     private class GroupHolder(val row: LinearLayout, val cover: ImageView, val title: TextView, val sub: TextView, val pill: LinearLayout, val chevron: ImageView) {
+        var lastPill = ""
         var lastKey: String? = null
     }
 
@@ -376,10 +430,12 @@ class TrackAdapter(
         h.chevron.alpha = if (searching) 0.38f else 1f
         h.chevron.isEnabled = !searching
         // Etiqueta de estado durante o download (baixando agora ou com erro)
+        val working = r.tracks.any { it.state == State.WORKING }
+        val errors = r.tracks.count { it.state == State.ERROR }
         h.pill.removeAllViews()
         when {
-            r.tracks.any { it.state == State.WORKING } -> h.pill.addView(ui.pill("Downloading", Tone(p.primaryContainer, p.onPrimaryContainer)))
-            r.tracks.any { it.state == State.ERROR } -> h.pill.addView(ui.pill("${r.tracks.count { it.state == State.ERROR }} errors", Tone(p.errorContainer, p.error)))
+            working -> h.pill.addView(ui.pill("Downloading", Tone(p.primaryContainer, p.onPrimaryContainer)))
+            errors > 0 -> h.pill.addView(ui.pill("$errors errors", Tone(p.errorContainer, p.error)))
         }
         // Capa: a do álbum (no artista, a do primeiro álbum)
         covers.load(first.albumKey, first.tree, first.coverId, first.docId, h.cover, mediaId = if (byTags) first.media?.id else null, placeholder = {
@@ -395,21 +451,33 @@ class TrackAdapter(
         val shown = r.tracks.filter { matches(it) }
         val sel = shown.count { keyOf(it) in selected }
         val allSel = sel > 0 && sel == shown.size
-        fillSegment(row, if (allSel) p.primaryContainer else p.surface, segment, Ui.BIG, animate = sameGroup)
+        fillSegment(row, if (allSel) p.primaryContainer else p.surface, segment, Ui.BIG, animate = sameGroup, rowKey = "g:" + r.key)
         if (sel > 0 && !allSel) { h.pill.removeAllViews(); h.pill.addView(ui.pill("$sel selected", Tone(p.primaryContainer, p.onPrimaryContainer))) }
         if (allSel) { h.pill.removeAllViews(); h.pill.addView(ui.icon(R.drawable.ic_check, p.onPrimaryContainer, 22)) }
+        // Etiqueta nova no mesmo grupo (Downloading, erros, selecionadas, o visto): entra com fade e
+        // um "pulo" de 85% a 100% (220 ms); a que some sai com fade (antes, tudo trocava de uma vez)
+        val pillSig = when { allSel -> "all"; sel > 0 -> "sel$sel"; working -> "dl"; errors > 0 -> "err$errors"; else -> "" }
+        if (sameGroup && pillSig != h.lastPill && h.pill.isLaidOut) {
+            h.pill.animate().cancel()
+            if (pillSig.isNotEmpty()) {
+                h.pill.alpha = 0f; h.pill.scaleX = 0.85f; h.pill.scaleY = 0.85f
+                h.pill.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(com.vidal.ttmldownloader.ui.Motion.bouncy(220)).start()
+            }
+        } else if (!sameGroup) { h.pill.animate().cancel(); h.pill.alpha = 1f; h.pill.scaleX = 1f; h.pill.scaleY = 1f }
+        h.lastPill = pillSig
         val expand = {
             if (query.isEmpty()) {
                 if (!expanded.remove(r.key)) {
                     expanded += r.key
-                    openedKey = r.key; openedAt = android.os.SystemClock.uptimeMillis()
+                    openedKey = r.key; openedAt = android.os.SystemClock.uptimeMillis(); lastFlipAt = openedAt
                     animated.clear()
                     onAlbumOpened(shown)
-                    animator.flip { refresh() }
+                    animator.flip(RowAnimator.Kind.OPEN) { refresh() }
                 } else {
                     openedKey = null
+                    lastFlipAt = android.os.SystemClock.uptimeMillis()
                     animated.clear()
-                    animator.flip { refresh() }
+                    animator.flip(RowAnimator.Kind.CLOSE) { refresh() }
                 }
             }
         }
@@ -430,6 +498,7 @@ class TrackAdapter(
         var lastState: State? = null
         var lastSelKey: String? = null
         var lastSel = false
+        var lastStatusKey: String? = null
     }
 
     /** Cor de uma letra pela sincronia, qualquer que seja o formato: verde, azul ou laranja. */
@@ -554,11 +623,24 @@ class TrackAdapter(
      * álbum, pequenos entre as músicas. Só troca quando a cor ou o lugar mudam.
      */
     /**
-     * Fundo da linha na cor do estado (selecionada ou não), com os cantos do lugar dela no grupo.
-     * Com [animate] (a mesma música, só a seleção mudou), a cor passa da antiga para a nova em 150 ms
-     * em vez de trocar de uma vez.
+     * Fundo da linha na cor do estado (selecionada ou não), com os cantos do lugar dela no grupo
+     * (sozinha: todos grandes; primeira, do meio ou última de um grupo aberto: pequenos onde encosta
+     * nas vizinhas). Com [animate] (a mesma linha, só o estado ou o lugar mudou), a cor passa da
+     * antiga para a nova em 150 ms e os cantos mudam de tamanho em 300 ms, com a mesma mola do
+     * deslize das linhas ao abrir ou fechar um grupo (antes, os cantos trocavam de uma vez).
      */
-    private fun fillSegment(row: View, color: Int, segment: Int, bigDp: Int = 20, animate: Boolean = false) {
+    /** Cantos e cor mostrados por último em cada linha (pela chave), para animar mesmo se a lista trocar a view. */
+    private val segShown = HashMap<String, Pair<FloatArray, Int>>()
+    /** Quando a lista mudou por um toque (abrir ou fechar grupo, filtro, ordem). */
+    private var lastFlipAt = 0L
+
+    private fun fillSegment(row: View, color: Int, segment: Int, bigDp: Int = 20, animate: Boolean = false, rowKey: String? = null) {
+        // A linha veio de outra view logo depois de um toque que mexeu na lista: parte do que estava antes
+        val prev = rowKey?.let { segShown[it] }
+        val recent = android.os.SystemClock.uptimeMillis() - lastFlipAt < 500
+        if (rowKey != null && prev != null && !animate && recent) {
+            row.setTag(R.id.seg_radii, prev.first); row.setTag(R.id.tone_now, (prev.second.toLong() shl 4) or 15L)
+        }
         val key = (color.toLong() shl 4) or segment.toLong()
         val oldKey = row.getTag(R.id.tone_now) as? Long
         if (oldKey == key) return
@@ -570,15 +652,32 @@ class TrackAdapter(
             2 -> ui.segmentRadii(1, 3, bigDp, Ui.SMALL)
             else -> ui.segmentRadii(2, 3, bigDp, Ui.SMALL)
         }
-        val bg = android.graphics.drawable.GradientDrawable().apply { cornerRadii = radii }
+        val oldRadii = (row.getTag(R.id.seg_radii) as? FloatArray)?.copyOf()
+        val fromColor = oldKey?.let { (it shr 4).toInt() }
+        row.setTag(R.id.seg_radii, radii)
+        val bg = android.graphics.drawable.GradientDrawable()
         row.background = bg
-        val from = oldKey?.let { (it shr 4).toInt() }
-        if (!animate || from == null || from == color || !row.isLaidOut) { bg.setColor(color); return }
-        bg.setColor(from)
-        row.setTag(R.id.bg_anim, android.animation.ValueAnimator.ofArgb(from, color).apply {
-            duration = 150
-            interpolator = com.vidal.ttmldownloader.ui.Motion.effects(150)
-            addUpdateListener { bg.setColor(it.animatedValue as Int) }
+        rowKey?.let { segShown[it] = radii to color }
+        val anim = animate || (prev != null && recent)
+        val moveCorners = anim && oldRadii != null && !oldRadii.contentEquals(radii)
+        val moveColor = anim && fromColor != null && fromColor != color
+        if (!row.isLaidOut || (!moveCorners && !moveColor)) { bg.setColor(color); bg.cornerRadii = radii; return }
+        val r0 = if (moveCorners) oldRadii!! else radii
+        val c0 = if (moveColor) fromColor!! else color
+        val now = FloatArray(8)
+        val argb = android.animation.ArgbEvaluator()
+        bg.setColor(c0); bg.cornerRadii = r0
+        row.setTag(R.id.bg_anim, android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = if (moveCorners) RowAnimator.ANIM_MS else 150
+            interpolator = if (moveCorners) RowAnimator.EASE else com.vidal.ttmldownloader.ui.Motion.effects(150)
+            addUpdateListener {
+                val f = it.animatedValue as Float
+                // A cor termina em 150 ms mesmo quando os cantos levam 300
+                val fc = if (moveCorners) (f * duration / 150f).coerceAtMost(1f) else f
+                bg.setColor(argb.evaluate(fc, c0, color) as Int)
+                for (i in 0 until 8) now[i] = (r0[i] + (radii[i] - r0[i]) * f).coerceAtLeast(0f)
+                bg.cornerRadii = now
+            }
             start()
         })
     }
@@ -649,7 +748,9 @@ class TrackAdapter(
         h.lastKey = t.docId; h.lastState = t.state
         h.title.text = titleText(t)
         h.status.visibility = if (t.status.isEmpty()) View.GONE else View.VISIBLE
-        h.status.text = t.status
+        // Status novo da mesma música (durante o download): troca com fade curto
+        if (h.lastStatusKey == t.docId && h.status.text.toString() != t.status) ui.setTextFade(h.status, t.status) else h.status.text = t.status
+        h.lastStatusKey = t.docId
         h.status.setTextColor(if (t.state == State.PENDING) p.onSurfaceVariant else tone.content)
         // Etiquetas TTML e LRC, cada uma com a sincronia (e a cor) do próprio arquivo
         val k = keyOf(t)
@@ -665,9 +766,10 @@ class TrackAdapter(
         val isSel = keyOf(t) in selected
         // A mesma música mudou de seleção: o fundo troca de cor animado e o ícone dá um "pulo"
         val sameSong = h.lastSelKey == k
+        val sameSel = sameSong
         if (sameSong && h.lastSel != isSel) ui.pulse(h.badge)
         h.lastSelKey = k; h.lastSel = isSel
-        fillSegment(row, if (isSel) p.primaryContainer else p.surface, segment, animate = sameSong)
+        fillSegment(row, if (isSel) p.primaryContainer else p.surface, segment, animate = sameSong, rowKey = "s:" + k)
         if (isSel) {
             // Selecionada: o ícone vira um "visto" na cor principal
             h.badge.setImageDrawable(ui.ctx.getDrawable(R.drawable.ic_check)!!.mutate().apply { setTint(p.onPrimary) })
@@ -677,10 +779,25 @@ class TrackAdapter(
         row.isClickable = true
         // A letra abre pelo lápis (antes, pelo toque no card inteiro). Selecionando, o lápis some e
         // o toque no card marca a música. Toque longo: marca a música.
-        h.edit.visibility = if (hasLyrics && !selecting) View.VISIBLE else View.GONE
+        // Lápis: ao entrar ou sair da seleção (a mesma música), encolhe e some, ou volta crescendo
+        // (160 ms); só depois sai do lugar, para o título não pular antes da hora
+        val showEdit = hasLyrics && !selecting
+        val editWas = h.edit.getTag(R.id.fade_target) as? Boolean ?: (h.edit.visibility == View.VISIBLE)
+        h.edit.setTag(R.id.fade_target, showEdit)
+        if (sameSel && editWas != showEdit && row.isLaidOut) {
+            h.edit.animate().cancel()
+            if (showEdit) {
+                h.edit.visibility = View.VISIBLE; h.edit.scaleX = 0.5f; h.edit.scaleY = 0.5f; h.edit.alpha = 0f
+                h.edit.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(200).setInterpolator(com.vidal.ttmldownloader.ui.Motion.bouncy(200)).withEndAction(null).start()
+            } else h.edit.animate().scaleX(0.5f).scaleY(0.5f).alpha(0f).setDuration(160)
+                .withEndAction { if (h.edit.getTag(R.id.fade_target) == false) { h.edit.visibility = View.GONE; h.edit.scaleX = 1f; h.edit.scaleY = 1f; h.edit.alpha = 1f } }.start()
+        } else if (editWas != showEdit || h.edit.visibility != (if (showEdit) View.VISIBLE else View.GONE)) {
+            h.edit.animate().cancel(); h.edit.scaleX = 1f; h.edit.scaleY = 1f; h.edit.alpha = 1f
+            h.edit.visibility = if (showEdit) View.VISIBLE else View.GONE
+        }
         h.edit.setOnClickListener { if (selecting) toggle(t) else onSongClick(t) }
-        // Sem arquivo de letra: o toque abre a tela de letra com a letra embutida na música (se houver)
-        row.setOnClickListener { if (selecting) toggle(t) else if (!hasLyrics) onSongClick(t) }
+        // Toque no card: só marca durante a seleção (música sem letra não abre nada)
+        row.setOnClickListener { if (selecting) toggle(t) }
         row.setOnLongClickListener { if (!canSelect()) return@setOnLongClickListener false; it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); toggle(t); true }
         return outer
     }

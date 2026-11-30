@@ -136,7 +136,7 @@ class LyricsPreviewActivity : Activity() {
         follow = intent.getBooleanExtra("follow", false)
         if (follow) {
             followed = NowPlaying.current
-            if (followed == null) { finish(); return }
+            if (followed?.controller == null) { finish(); return }
         }
         val audio = DocumentsContract.buildDocumentUriUsingTree(tree, audioId)
         val hasFile = lyricsId.isNotEmpty()
@@ -185,6 +185,9 @@ class LyricsPreviewActivity : Activity() {
         buildLines()
         scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false; addView(body)
+            // As linhas que já passaram somem aos poucos sob o cabeçalho, em vez de cortadas na borda
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(ui.dp(28))
             // Rolar com o dedo para a rolagem automática que estiver em andamento
             setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN) scrollAnim?.cancel(); false }
         }
@@ -305,7 +308,7 @@ class LyricsPreviewActivity : Activity() {
             bottom.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(20) + b.bottom)
         }
 
-        playback = if (follow) RemotePlayback(followed!!.controller) else try {
+        playback = if (follow) RemotePlayback(followed!!.controller!!) else try {
             LocalPlayback(MediaPlayer().apply {
                 setDataSource(this@LyricsPreviewActivity, audio)
                 setOnCompletionListener { setPlayIcon(false) }
@@ -346,7 +349,8 @@ class LyricsPreviewActivity : Activity() {
                     r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
                 } finally { r.release() }
             } catch (_: Exception) { null }
-            if (tag != null) runOnUiThread { if (!isDestroyed && view.text.toString() != tag) view.text = tag }
+            // O título da tag troca o do nome do arquivo com fade (antes, trocava de uma vez)
+            if (tag != null) runOnUiThread { if (!isDestroyed && view.text.toString() != tag) ui.setTextFade(view, tag) }
         }.start()
     }
 
@@ -453,7 +457,18 @@ class LyricsPreviewActivity : Activity() {
                     }
                 }
                 val start = l.startMs
-                if (start != null && !l.isGap) setOnClickListener { playback?.seekTo(maxOf(0L, start + offsetMs)); update() }
+                if (start != null && !l.isGap) {
+                    setOnClickListener { playback?.seekTo(maxOf(0L, start + offsetMs)); update() }
+                    // Dedo na linha: ela fica mais clara (100 ms) e volta ao soltar (200 ms). Não usa
+                    // a escala, que é do zoom da linha do momento
+                    setOnTouchListener { v, e ->
+                        when (e.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> v.animate().alpha(0.55f).setDuration(100).start()
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().alpha(1f).setDuration(200).start()
+                        }
+                        false
+                    }
+                }
             }
             lineViews += tv
             body.addView(tv, ui.lp())
@@ -766,11 +781,12 @@ class LyricsPreviewActivity : Activity() {
     }
 
     /**
-     * Rola a letra até a linha (um terço abaixo do topo), com uma mola: tanto na troca de linha
-     * quanto depois de tocar numa linha distante, a letra desliza até lá em vez de pular.
+     * Rola a letra até a linha, que fica no alto da área da letra, logo abaixo do cabeçalho (com
+     * 8 dp de folga), com uma mola: tanto na troca de linha quanto depois de tocar numa linha
+     * distante, a letra desliza até lá em vez de pular.
      */
     private fun scrollTo(tv: View) {
-        val target = maxOf(0, tv.top - scroll.height / 3)
+        val target = maxOf(0, tv.top - ui.dp(8))
         val from = scroll.scrollY
         if (from == target) return
         scrollAnim?.cancel()
