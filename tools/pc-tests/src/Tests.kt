@@ -816,9 +816,42 @@ private fun testConvert() {
     }
 }
 
+private fun testMerge() {
+    section("Download and replace soma o que a letra atual tem (LyricsMerge, 4.0)")
+    val head1 = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\" xmlns:lrc=\"http://lrc.red/lyric-ttml-internal\" lrc:timing=\"Line\"><head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/></metadata></head><body dur=\"20.000\">"
+    val newTtml = std(head1 + "<div begin=\"5.000\" end=\"14.000\"><p begin=\"5.000\" end=\"7.000\" ttm:agent=\"v1\">First singer here</p><p begin=\"8.000\" end=\"10.000\" ttm:agent=\"v1\">What the f*** is this</p><p begin=\"11.000\" end=\"13.000\" ttm:agent=\"v1\">All of us together</p></div></body></tt>")
+    val oldLrc = "[00:05.00]First singer here\n[00:05.00]Primeiro cantor aqui\n[00:08.00]v2: What the fuck is this\n[00:11.00]D: All of us together\n"
+    test("TTML novo de um cantor e censurado, LRC atual com dueto, grupo e tradução: tudo entra") {
+        val r = LyricsMerge.merge(newTtml, true, "x.lrc", oldLrc, voices = true)
+        val lines = LyricsTimeline.parseText("x.ttml", r.text)
+        eq(lines.map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT, LyricsTimeline.Side.CENTER), "cantores")
+        eq(lines[0].translation, "Primeiro cantor aqui", "tradução")
+        eq(lines[1].text, "What the fuck is this", "palavra censurada")
+        eq(r.uncensored, 1)
+        eq(TtmlInfo.of(r.text).sync, Sync.LINE, "tempos")
+        yes(!LyricsFormat.ttmlUnknown(r.text) && !LyricsFormat.ttmlUnknown(TtmlStandard.toApple(r.text)), "o app lê (padrão e Apple)")
+    }
+    val newLrc = "[00:05.00]<00:05.00>First <00:05.50>singer <00:06.00>here\n[00:08.00]<00:08.00>What <00:08.50>the <00:09.00>fuck\n"
+    val oldLrc2 = "[00:05.00]First singer here\n[bg: (here)]\n[00:05.00]Primeiro cantor aqui\n[00:08.00]v2: What the fuck\n"
+    test("LRC novo por palavra, LRC atual com fundo, segundo cantor e tradução: entram sem mudar os tempos") {
+        val r = LyricsMerge.merge(newLrc, false, "x.lrc", oldLrc2, voices = true)
+        val lines = LyricsTimeline.parseText("x.lrc", r.text)
+        eq(lines.map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT), "cantores")
+        eq(lines[0].bgText, "(here)", "fundo")
+        eq(lines[0].translation, "Primeiro cantor aqui", "tradução")
+        eq(LrcInfo.of(r.text).sync, Sync.WORD, "tempos")
+        eq(r.added, listOf("singers", "background vocals", "translations"))
+    }
+    test("Convertida para LRC (sem cantores e fundo, como pede o Lyrics type): só a tradução entra") {
+        val r = LyricsMerge.merge(newLrc, false, "x.lrc", oldLrc2, voices = false)
+        eq(r.added, listOf("translations"))
+        yes(!r.text.contains("v2:") && !r.text.contains("[bg:"), "sem cantores e fundo")
+    }
+}
+
 fun main(args: Array<String>) {
     println("Testes do TTML Downloader no computador (código do app, sem o Android)")
-    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testNewFormats(); testShift(); testAppMark(); testFormat(); testConvert()
+    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testNewFormats(); testShift(); testAppMark(); testFormat(); testConvert(); testMerge()
     if ("--online" in args) { testLrclibOnline(); testLrcRedSearchOnline() } else println("\n(sem --online: pulei os pedidos reais ao LRCLIB e ao lrc.red)")
     if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
     println("\nResultado: $pass ok, $fail com falha")

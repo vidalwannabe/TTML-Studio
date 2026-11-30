@@ -6,6 +6,26 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        // Release com as notas de todas as versões sem release desde a 3.29, resumidas
+        "4.0" to listOf(
+            "New Now playing card (Settings › Tweaks) shows the song playing in other apps, from your library only.",
+            "Tap the Now playing card to see the lyrics in sync with that player, and adjust the timing live.",
+            "Download missing lyrics straight from the Now playing card.",
+            "The lyrics screen shows who sings, background vocals, translations and romanizations.",
+            "New download button on the lyrics screen to get the lyrics for that song again.",
+            "Lyrics follow when you drag the song position.",
+            "The lyrics screen shows lyrics embedded in the music file.",
+            "New Sync preference and Lyrics type options, with automatic conversion.",
+            "Download and replace keeps your lyrics when the new ones are worse, and carries over singers, translations and uncensored words from them.",
+            "Stop now stops right away.",
+            "Select songs to download their lyrics.",
+            "Combine filter chips, plus a new Instrumental filter.",
+            "Rescan and Settings stay at hand while you scroll.",
+            "The list appears in one step after a scan.",
+            "Search groups can be closed, and tapping outside the search closes the keyboard.",
+            "Reads many more LRC and TTML features, other text encodings, and lyrics saved as .xml, .elrc, .yrc, .vtt, .srt or .txt.",
+            "New Appearance section in Settings: Light, Dark or Follow system, Dynamic colors and Pure black.",
+        ),
         "3.115" to listOf(
             "The Now playing card no longer shows up for songs that aren't in your library.",
             "After a scan, the song list shows up once, with names and covers already loaded, instead of changing right after appearing.",

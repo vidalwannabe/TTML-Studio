@@ -11,6 +11,7 @@ import com.vidal.ttmldownloader.info.TrackInfoReader
 import com.vidal.ttmldownloader.lyrics.AppMark
 import com.vidal.ttmldownloader.lyrics.LrcInfo
 import com.vidal.ttmldownloader.lyrics.LyricsConvert
+import com.vidal.ttmldownloader.lyrics.LyricsMerge
 import com.vidal.ttmldownloader.lyrics.Sync
 import com.vidal.ttmldownloader.lyrics.TtmlInfo
 import com.vidal.ttmldownloader.lyrics.TtmlStandard
@@ -431,6 +432,13 @@ class Downloader(private val ctx: Context) {
             update(t, State.HAS_LRC, "Kept the existing lyrics ($why)")
             return
         }
+        // "Download and replace": o que só a letra atual tem passa para a nova (palavras sem censura,
+        // quem canta, vozes de fundo, traduções). Convertida para LRC por Lyrics type, quem canta e
+        // as vozes de fundo ficam de fora, como na conversão
+        if (force) body = mergeExisting(t, body, ttml, voices = !(converted && !ttml)).let { (merged, kept) ->
+            if (kept.isNotEmpty()) note += ", kept " + kept.joinToString(", ") + " from the current lyrics"
+            merged
+        }
         val oldTtmlName = t.ttmlFile
         val oldLrcName = t.lrcFile
         if (ttml) {
@@ -481,6 +489,30 @@ class Downloader(private val ctx: Context) {
             if (newVoices < oldTtmlInfo.voiceScore) return "the new lyrics have fewer singers or background vocals"
         }
         return null
+    }
+
+    /**
+     * Junta à letra nova ([text], no formato final) o que os arquivos de letra atuais da música têm
+     * e ela não ([LyricsMerge]). Devolve a letra e o que entrou.
+     */
+    private fun mergeExisting(t: Track, text: String, ttml: Boolean, voices: Boolean): Pair<String, List<String>> {
+        var out = text
+        val kept = linkedSetOf<String>()
+        var uncensored = 0
+        val olds = listOfNotNull(
+            t.ttmlId?.let { id -> readDecoded(t, id)?.let { t.ttmlFile to it } },
+            t.lrcId?.let { id -> readDecoded(t, id)?.let { t.lrcFile to it } },
+        )
+        for ((name, old) in olds) {
+            val r = try { LyricsMerge.merge(out, ttml, name, old, voices) } catch (_: Exception) { continue }
+            out = r.text; uncensored += r.uncensored
+            kept += r.added.filter { !it.endsWith("censored word") && !it.endsWith("censored words") }
+        }
+        if (uncensored > 0) {
+            c.uncensored += uncensored; Job.uncensoredTracks += t
+            kept += "$uncensored uncensored " + if (uncensored == 1) "word" else "words"
+        }
+        return out to kept.toList()
     }
 
     private fun syncOf(text: String, isTtml: Boolean): Sync =
@@ -623,6 +655,11 @@ class Downloader(private val ctx: Context) {
 
     private fun readText(t: Track, id: String): String? = try {
         resolver.openInputStream(doc(t, id))?.use { String(it.readBytes(), Charsets.UTF_8) }
+    } catch (_: Exception) { null }
+
+    /** Texto de um arquivo de letra em qualquer codificação que o app lê (UTF-16, Latin-1, GBK…). */
+    private fun readDecoded(t: Track, id: String): String? = try {
+        resolver.openInputStream(doc(t, id))?.use { com.vidal.ttmldownloader.lyrics.LyricsText.decode(it.readBytes()) }
     } catch (_: Exception) { null }
 
     /** Grava pelo [SafeWrite], na pasta da música. Devolve o id do arquivo novo. */
