@@ -318,11 +318,15 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         dockCard.updateVisibility()
     }
 
+    /** Toques que começam na barra de navegação não chegam ao app ([com.vidal.ttmldownloader.ui.NavDeadZone]). */
+    private val deadZone = com.vidal.ttmldownloader.ui.NavDeadZone(this)
+
     /**
      * Toque em qualquer lugar fora da busca: ela perde o foco e o teclado fecha. O toque continua
      * valendo para o que foi tocado.
      */
     override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+        if (deadZone.swallow(e)) return false
         if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && ::searchBox.isInitialized && searchBox.hasFocus()) {
             val r = android.graphics.Rect()
             searchBox.getGlobalVisibleRect(r)

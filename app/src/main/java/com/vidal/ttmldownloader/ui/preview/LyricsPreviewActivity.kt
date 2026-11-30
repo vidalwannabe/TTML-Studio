@@ -65,6 +65,9 @@ import kotlin.math.abs
 class LyricsPreviewActivity : Activity() {
 
     private lateinit var ui: Ui
+    /** Toques que começam na barra de navegação não chegam ao app ([com.vidal.ttmldownloader.ui.NavDeadZone]). */
+    private val deadZone = com.vidal.ttmldownloader.ui.NavDeadZone(this)
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean = !deadZone.swallow(e) && super.dispatchTouchEvent(e)
     private val p get() = ui.p
     private var playback: Playback? = null
     private var lines: List<LyricsTimeline.Line> = emptyList()

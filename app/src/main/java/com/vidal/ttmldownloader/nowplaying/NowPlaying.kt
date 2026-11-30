@@ -42,6 +42,12 @@ class NowPlayingTrack(
     val mediaId: String?,
     /** O player (nulo só nas cenas de teste do laboratório de movimento, [com.vidal.ttmldownloader.ui.main.MotionLab]). */
     val controller: MediaController?,
+    /**
+     * O outro título que o player informa, quando é diferente de [title] (ex.: o Symfonium põe em
+     * METADATA_KEY_TITLE a linha da letra que está tocando e deixa o nome da música no título de
+     * exibição). Usado só como segunda tentativa em [NowPlaying.match].
+     */
+    val altTitle: String? = null,
 ) {
     /** Mesma música (para não refazer a tela a cada mudança de posição ou de capa). */
     val key get() = listOf(packageName, title, artist, album, durationMs).joinToString("|")
@@ -232,7 +238,17 @@ object NowPlaying {
 
     private fun first(vararg v: String?) = v.firstOrNull { !it.isNullOrBlank() }?.trim()
 
-    private fun titleOf(m: MediaMetadata?) = m?.let { first(it.getString(MediaMetadata.METADATA_KEY_TITLE), it.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)) }
+    /** Selos no começo do título ("🅴 " de explícito no Symfonium): não fazem parte do nome. */
+    private val BADGES = Regex("^[\\p{So}\\p{Sk}\\s]+")
+
+    private fun clean(s: String?) = s?.replace(BADGES, "")?.trim()?.takeIf { it.isNotEmpty() }
+
+    /**
+     * O nome da música: o título de exibição primeiro. Alguns players (Symfonium com a letra nos
+     * metadados) trocam METADATA_KEY_TITLE pela linha da letra enquanto tocam; o título de exibição
+     * continua com o nome, e a música não "muda" a cada linha.
+     */
+    private fun titleOf(m: MediaMetadata?) = m?.let { first(clean(it.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)), clean(it.getString(MediaMetadata.METADATA_KEY_TITLE))) }
 
     private fun toTrack(c: MediaController): NowPlayingTrack? {
         val m = c.metadata ?: return null
@@ -248,6 +264,7 @@ object NowPlaying {
             first(m.getString(MediaMetadata.METADATA_KEY_MEDIA_URI)),
             first(m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)),
             c,
+            altTitle = clean(m.getString(MediaMetadata.METADATA_KEY_TITLE))?.takeIf { it != title },
         )
     }
 
@@ -298,11 +315,14 @@ object NowPlaying {
      * diferença). Com mais de uma possível e sem a duração para separar, nenhuma (para não abrir a
      * letra errada).
      */
-    fun match(np: NowPlayingTrack, tracks: List<Track>): Track? {
+    fun match(np: NowPlayingTrack, tracks: List<Track>): Track? =
+        matchTitle(np, np.title, tracks) ?: np.altTitle?.let { matchTitle(np, it, tracks) }
+
+    private fun matchTitle(np: NowPlayingTrack, title: String, tracks: List<Track>): Track? {
         val id = (np.mediaUri?.takeIf { it.startsWith("content://media/") } ?: np.mediaId?.takeIf { it.all(Char::isDigit) })
             ?.let { ID_AT_END.find(it)?.groupValues?.get(1)?.toLongOrNull() }
         if (id != null) tracks.firstOrNull { it.media?.id == id }?.let { return it }
-        val wanted = norm(np.title)
+        val wanted = norm(title)
         if (wanted.isEmpty()) return null
         val npArtist = words(np.artist)
         val found = tracks.filter { t ->

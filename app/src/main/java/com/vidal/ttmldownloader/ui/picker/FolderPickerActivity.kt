@@ -33,6 +33,9 @@ import java.util.Locale
  */
 class FolderPickerActivity : Activity() {
 
+    /** Toques que começam na barra de navegação não chegam ao app ([com.vidal.ttmldownloader.ui.NavDeadZone]). */
+    private val deadZone = com.vidal.ttmldownloader.ui.NavDeadZone(this)
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean = !deadZone.swallow(e) && super.dispatchTouchEvent(e)
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private val nf = NumberFormat.getIntegerInstance(Locale.US)
     private lateinit var ui: Ui

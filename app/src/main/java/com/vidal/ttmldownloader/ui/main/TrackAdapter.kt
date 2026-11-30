@@ -320,16 +320,33 @@ class TrackAdapter(
             }
         }
         if (byTags) {
-            for ((artist, albumsInside) in artistGroups) {
+            for ((artist, albumsInside) in searchRanked()) {
                 val (key, group) = artist
                 if (group.none { matches(it) }) continue
                 out += Row.Group(key, group, 0, true, null)
-                if (isOpen(key)) albums(albumsInside, 1, key)
+                if (isOpen(key)) albums(albumRanked(albumsInside), 1, key)
             }
         } else albums(albumGroups, 0, null)
         rows = out
         notifyDataSetChanged()
     }
+
+    /**
+     * Pesquisa com "Group using tags": primeiro os artistas cujo nome tem o termo, depois os que têm
+     * um álbum com ele e por último os que só têm músicas com ele. Dentro de cada parte, a ordem
+     * escolhida continua (a ordenação é estável).
+     */
+    private fun searchRanked() = if (normQuery.isEmpty()) artistGroups else artistGroups.sortedBy { (artist, albumsInside) ->
+        when {
+            artist.value.first().artistSort.contains(normQuery) -> 0
+            albumsInside.any { it.value.first().albumSort.contains(normQuery) } -> 1
+            else -> 2
+        }
+    }
+
+    /** Álbuns de um artista na pesquisa: os que têm o termo no nome primeiro. */
+    private fun albumRanked(albums: List<Map.Entry<String, List<Track>>>) =
+        if (normQuery.isEmpty()) albums else albums.sortedBy { if (it.value.first().albumSort.contains(normQuery)) 0 else 1 }
 
     override fun getCount() = rows.size
     override fun getItem(position: Int): Any = rows[position]
@@ -523,8 +540,8 @@ class TrackAdapter(
                 }
             }
         }
-        // A seta faz o mesmo que o toque na linha (selecionando, marca o grupo)
-        h.chevron.setOnClickListener { if (selecting) toggleGroup(r.tracks) else expand() }
+        // A seta sempre abre e fecha o grupo, também selecionando (o toque no resto da linha é que marca)
+        h.chevron.setOnClickListener { expand() }
         row.contentDescription = "${h.title.text}, ${h.sub.text}, " + (if (open) "expanded" else "collapsed") +
             (if (allSel) ", selected" else if (sel > 0) ", $sel selected" else "") + ". Long press to select"
         // Toque: abre/fecha (ou, selecionando, marca o grupo). Toque longo: marca o grupo inteiro.

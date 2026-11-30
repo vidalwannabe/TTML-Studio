@@ -6,6 +6,12 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.122" to listOf(
+            "The Now playing card and the lyrics screen that follows the player no longer close while the song plays in players that show the lyrics in the song title, like Symfonium.",
+            "While selecting, the arrow opens and closes artists and albums; tapping the rest of the row selects them.",
+            "With Group using tags, search shows matching artists first, then albums, then songs.",
+            "Swipes that start on the navigation bar no longer tap the app.",
+        ),
         // Release com as notas de todas as versões sem release desde a 3.29, resumidas
         "4.0" to listOf(
             "New Now playing card (Settings › Tweaks) shows the song playing in other apps, from your library only.",
