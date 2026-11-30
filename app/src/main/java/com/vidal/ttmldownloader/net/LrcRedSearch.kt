@@ -24,7 +24,8 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
         val main = Lrclib.mainArtist(artist)
         // 1. Artista e título juntos; 2. só o título (às vezes o artista vem escrito diferente)
         for (q in listOf("$main $t", t)) {
-            pick(request(q), title, artist, durationSec)?.let { return it.isrc }
+            // Só um ISRC válido entra no endereço do lrc.red (lrc.red/s/<isrc>.ttml)
+            pick(request(q), title, artist, durationSec)?.let { h -> h.isrc.trim().uppercase().takeIf { com.vidal.ttmldownloader.scan.Tags.isIsrc(it) }?.let { return it } }
         }
         return null
     }

@@ -18,6 +18,8 @@ class Filter(val key: String, val label: String, val slow: Boolean = false, val 
         val WITH = Filter("with", "With lyrics", hideEmpty = true) { it.hasLyrics }
         val WITHOUT = Filter("missing", "Missing", hideEmpty = true) { !it.hasLyrics }
         val ERRORS = Filter("errors", "Errors", hideEmpty = true) { it.state == State.ERROR }
+        /** Sem letra e instrumental no LRCLIB (a mesma regra da pill rosa da lista). */
+        val INSTRUMENTAL = Filter("instrumental", "Instrumental", hideEmpty = true) { !it.hasLyrics && (it.instrumental || it.state == State.INSTRUMENTAL) }
         val TTML = Filter("ttml", "TTML", hideEmpty = true, group = "format") { it.ttmlId != null }
         val LRC = Filter("lrc", "LRC", hideEmpty = true, group = "format") { it.lrcId != null }
         val BOTH = Filter("both", "Both", hideEmpty = true, group = "format") { it.ttmlId != null && it.lrcId != null }
@@ -28,7 +30,7 @@ class Filter(val key: String, val label: String, val slow: Boolean = false, val 
         val CENSORED = Filter("censored", "Censored", slow = true, hideEmpty = true) { it.lyricsRead && it.censored }
 
         /** Filtros fixos, na ordem dos chips. Os filtros por pasta vêm depois ([folder]). */
-        val FIXED = listOf(ALL, WITH, WITHOUT, ERRORS, TTML, LRC, BOTH, WORD, LINE, PLAIN, UNKNOWN, CENSORED)
+        val FIXED = listOf(ALL, WITH, WITHOUT, INSTRUMENTAL, ERRORS, TTML, LRC, BOTH, WORD, LINE, PLAIN, UNKNOWN, CENSORED)
 
         /** Só as músicas de uma das pastas escolhidas. */
         fun folder(f: MusicFolder) = Filter("folder:" + f.docId, f.name, hideEmpty = true, group = "folder") { it.root == f.docId }

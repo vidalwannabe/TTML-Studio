@@ -73,7 +73,16 @@ class TrackAdapter(
     val slowFilter get() = filter.slow || multi.any { it.slow }
 
     var query = ""
-        set(v) { val t = v.trim(); if (t == field) return; field = t; normQuery = Track.norm(field); changed() }
+        set(v) {
+            val t = v.trim(); if (t == field) return; field = t; normQuery = Track.norm(field)
+            // Pesquisa nova: todos os grupos abrem de novo
+            searchClosed.clear()
+            changed()
+        }
+    /** Grupos fechados à mão durante a pesquisa (com ela, os outros ficam abertos). */
+    private val searchClosed = mutableSetOf<String>()
+    /** O grupo [key] está aberto: na pesquisa, todos menos os fechados à mão; sem ela, os abertos à mão. */
+    private fun isOpen(key: String) = if (query.isNotEmpty()) key !in searchClosed else key in expanded
     private var normQuery = ""
 
     var sort = Sort.ALBUM
@@ -282,13 +291,12 @@ class TrackAdapter(
     private fun rebuild() {
         regroup()
         val out = mutableListOf<Row>()
-        val open = query.isNotEmpty()
         fun albums(groups: List<Map.Entry<String, List<Track>>>, depth: Int, parent: String?) {
             for ((key, group) in groups) {
                 val shown = group.filter { matches(it) }
                 if (shown.isEmpty()) continue
                 out += Row.Group(key, group, depth, false, parent)
-                if (key in expanded || open) shown.forEach { out += Row.Song(it, depth + 1, key, parent) }
+                if (isOpen(key)) shown.forEach { out += Row.Song(it, depth + 1, key, parent) }
             }
         }
         if (byTags) {
@@ -296,7 +304,7 @@ class TrackAdapter(
                 val (key, group) = artist
                 if (group.none { matches(it) }) continue
                 out += Row.Group(key, group, 0, true, null)
-                if (key in expanded || open) albums(albumsInside, 1, key)
+                if (isOpen(key)) albums(albumsInside, 1, key)
             }
         } else albums(albumGroups, 0, null)
         rows = out
@@ -406,7 +414,7 @@ class TrackAdapter(
         val row = h.row
         val first = r.tracks.first()
         val withLyrics = r.tracks.count { it.hasLyrics }
-        val open = r.key in expanded || query.isNotEmpty()
+        val open = isOpen(r.key)
         val counts = "$withLyrics of ${r.tracks.size} with lyrics"
         if (r.artist) {
             h.title.text = artistOf(first)
@@ -419,7 +427,7 @@ class TrackAdapter(
         // Seta: gira 90° (para baixo) quando o grupo abre e volta quando fecha, com a mesma mola do
         // deslize das linhas. O último ângulo de cada grupo fica guardado: mesmo que a lista dê
         // outra linha para o grupo depois de abrir (reciclagem), a seta parte de onde estava em vez
-        // de pular. Durante a busca os grupos ficam todos abertos: a seta fica apagada e sem toque
+        // de pular. Na busca os grupos começam abertos e também fecham com o toque
         val sameGroup = h.lastKey == r.key
         val target = if (open) 90f else 0f
         val from = if (sameGroup) h.chevron.rotation else chevronAngle[r.key] ?: target
@@ -428,9 +436,9 @@ class TrackAdapter(
         if (from != target) h.chevron.animate().rotation(target).setDuration(RowAnimator.ANIM_MS).setInterpolator(RowAnimator.EASE).start()
         chevronAngle[r.key] = target
         h.lastKey = r.key
-        val searching = query.isNotEmpty()
-        h.chevron.alpha = if (searching) 0.38f else 1f
-        h.chevron.isEnabled = !searching
+        // Na pesquisa os grupos também abrem e fecham (antes a seta ficava apagada)
+        h.chevron.alpha = 1f
+        h.chevron.isEnabled = true
         // Etiqueta de estado durante o download (baixando agora ou com erro)
         val working = r.tracks.any { it.state == State.WORKING }
         val errors = r.tracks.count { it.state == State.ERROR }
@@ -476,14 +484,18 @@ class TrackAdapter(
         } else if (!sameGroup) { h.pill.animate().cancel(); h.pill.alpha = 1f; h.pill.scaleX = 1f; h.pill.scaleY = 1f }
         h.lastPill = pillSig
         val expand = {
-            if (query.isEmpty()) {
-                if (!expanded.remove(r.key)) {
-                    expanded += r.key
+            // Na pesquisa, abrir e fechar mexe em [searchClosed]; sem ela, em [expanded]
+            val opening = !isOpen(r.key)
+            if (query.isNotEmpty()) { if (opening) searchClosed.remove(r.key) else searchClosed += r.key }
+            run {
+                if (opening) {
+                    if (query.isEmpty()) expanded += r.key
                     openedKey = r.key; openedAt = android.os.SystemClock.uptimeMillis(); lastFlipAt = openedAt
                     animated.clear()
                     onAlbumOpened(shown)
                     animator.flip(RowAnimator.Kind.OPEN) { refresh() }
                 } else {
+                    if (query.isEmpty()) expanded.remove(r.key)
                     openedKey = null
                     lastFlipAt = android.os.SystemClock.uptimeMillis()
                     animated.clear()
@@ -827,7 +839,7 @@ class TrackAdapter(
             }
             State.WORKING -> Triple(R.drawable.ic_hourglass, Tone(p.primaryContainer, p.onPrimaryContainer), "downloading")
             State.TTML -> Triple(R.drawable.ic_check, lyrics, "has TTML")
-            State.LRC, State.HAS_LRC -> Triple(R.drawable.ic_lyrics, lyrics, "has LRC")
+            State.LRC, State.HAS_LRC -> Triple(R.drawable.ic_lyrics, lyrics, "has lyrics")
             State.NONE -> Triple(R.drawable.ic_remove, Tone(p.warningContainer, p.warning), "no lyrics found")
             State.NOT_FIXED -> Triple(R.drawable.ic_lyrics, Tone(p.warningContainer, p.warning), "couldn't fix censored words")
             State.INSTRUMENTAL -> Triple(R.drawable.ic_music, pink, "instrumental")

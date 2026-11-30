@@ -46,7 +46,7 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            Job.stop = true
+            Job.stopNow()
             Job.main.post { Job.listener?.onProgress() }
             notifyProgress()
             return START_NOT_STICKY

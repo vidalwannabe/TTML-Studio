@@ -371,6 +371,9 @@ class LyricsPreviewActivity : Activity() {
     private fun onPlayerChanged(np: NowPlayingTrack?) {
         val old = followed ?: return
         if (np == null || np.key == old.key) return
+        // Com o app em segundo plano, nada abre: abrir a tela da música nova trazia o app para a
+        // frente, por cima do player. A troca fica para quando a tela voltar ([onResume])
+        if (!resumedNow) { playerChangedWhileAway = true; return }
         val t = NowPlaying.match(np, Job.tracks.toList())
         if (t != null && t.hasLyrics) startActivity(intent(this, t, follow = true))
         finish()
@@ -789,6 +792,8 @@ class LyricsPreviewActivity : Activity() {
      */
     private fun downloadHere() {
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
+        // Uma busca de músicas terminando no meio troca a lista que o download está lendo
+        if (com.vidal.ttmldownloader.scan.ScanJob.running) { toast("Wait for the song search to finish."); return }
         val prefs = getSharedPreferences("app", MODE_PRIVATE)
         if (!prefs.getBoolean("lrcred", true) && !prefs.getBoolean("lrclib", true)) {
             toast("lrc.red and LRCLIB are both off. Turn on at least one of them in Settings."); return
@@ -950,6 +955,12 @@ class LyricsPreviewActivity : Activity() {
             val ok = try { DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) { false }
             runOnUiThread {
                 if (!ok) { toast("Couldn't delete these lyrics."); return@runOnUiThread }
+                // A música na lista esquece o arquivo apagado na hora (antes, o id ficava até o
+                // Rescan, e baixar de novo dava "Failed to determine if … is child of …")
+                val key = (intent.getStringExtra("tree") ?: "") + "|" + audioId
+                Job.tracks.firstOrNull { it.key == key }?.let { t ->
+                    if (t.ttmlId == lyricsId) t.ttmlId = null else if (t.lrcId == lyricsId) t.lrcId = null
+                }
                 Job.needsRescan = true
                 Toast.makeText(this, "Lyrics deleted", Toast.LENGTH_SHORT).show()
                 finish()
@@ -1091,9 +1102,10 @@ class LyricsPreviewActivity : Activity() {
             // Pulos para trás ou para frente: repinta todas (as que passaram, a do momento e as próximas)
             restyle()
             if (animate) zoom()
-            if (!dragging) lineViews.getOrNull(idx)?.let { scrollTo(it) }
+            // Também arrastando o slider: a letra vai de linha em linha (a do momento fica no topo
+            // até acabar). Com a rolagem contínua, a linha já estava atrás do cabeçalho no fim dela
+            lineViews.getOrNull(idx)?.let { scrollTo(it) }
         }
-        if (dragging) dragScroll(pos)
         // Por palavra: as palavras já cantadas ficam na cor de destaque; as outras, no cinza das próximas linhas
         val line = lines.getOrNull(idx) ?: return
         if (line.words.isEmpty()) return
@@ -1124,32 +1136,6 @@ class LyricsPreviewActivity : Activity() {
             addUpdateListener { scroll.scrollTo(0, it.animatedValue as Int) }
             start()
         }
-    }
-
-    /**
-     * Rolagem contínua enquanto o slider é arrastado: entre duas linhas, a letra fica no ponto do
-     * caminho que corresponde ao tempo (na metade do tempo entre a linha 5 e a 6, na metade da
-     * distância entre elas). Antes da primeira linha, vai do topo até ela.
-     */
-    private fun dragScroll(pos: Long) {
-        // Letra sem tempos: não há para onde rolar (a pessoa rola com o dedo)
-        if (lineViews.isEmpty() || lines.none { it.startMs != null }) return
-        val idx = LyricsTimeline.currentLine(lines, pos)
-        fun startOf(i: Int) = lines.getOrNull(i)?.startMs
-        fun topOf(i: Int) = lineViews.getOrNull(i)?.top?.toFloat()
-        val fromY: Float; val toY: Float; val fromT: Long; val toT: Long?
-        if (idx < 0) {
-            fromY = ui.dp(8).toFloat(); toY = topOf(0) ?: return; fromT = 0L; toT = startOf(0)
-        } else {
-            fromY = topOf(idx) ?: return; fromT = startOf(idx) ?: return
-            // Próxima linha com tempo (linhas sem tempo não entram na conta)
-            var j = idx + 1
-            while (j < lines.size && startOf(j) == null) j++
-            toY = topOf(j) ?: fromY; toT = startOf(j)
-        }
-        val frac = if (toT != null && toT > fromT) ((pos - fromT).toFloat() / (toT - fromT)).coerceIn(0f, 1f) else 0f
-        scrollAnim?.cancel()
-        scroll.scrollTo(0, maxOf(0, (fromY + (toY - fromY) * frac).toInt() - ui.dp(8)))
     }
 
     // ---------------------------------------------------------------- animação das letras
@@ -1263,7 +1249,16 @@ class LyricsPreviewActivity : Activity() {
         }
     }
 
-    override fun onResume() { super.onResume(); handler.post(tick) }
+    /** A tela está na frente; o player trocou de música com ela em segundo plano. */
+    private var resumedNow = false
+    private var playerChangedWhileAway = false
+
+    override fun onResume() {
+        super.onResume()
+        resumedNow = true
+        handler.post(tick)
+        if (playerChangedWhileAway) { playerChangedWhileAway = false; onPlayerChanged(NowPlaying.current) }
+    }
 
     override fun onStart() { super.onStart(); Updater.onScreenStart(this, ui) }
 
@@ -1271,6 +1266,7 @@ class LyricsPreviewActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        resumedNow = false
         handler.removeCallbacks(tick)
         // O player do app para ao sair da tela; o de outro app continua tocando
         if (!follow) playback?.let { if (it.isPlaying()) { it.pause(); setPlayIcon(false) } }

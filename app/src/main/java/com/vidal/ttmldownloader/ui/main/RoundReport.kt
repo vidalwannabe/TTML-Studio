@@ -94,7 +94,7 @@ internal class RoundReport(private val a: MainActivity) {
     private fun pillSig(): String = with(a) {
         val c = Job.counts
         val all = if (Job.fixing) listOf("fully fixed" to 1, "words fixed" to c.uncensored, "couldn't fix" to c.notFixed)
-        else combos().map { it.first to it.third.size } + listOf("missing" to c.none, "instrumental" to c.instrumental, "kept LRC" to c.hasLrc + c.keptLrc,
+        else combos().map { it.first to it.third.size } + listOf("missing" to c.none, "instrumental" to c.instrumental, "kept existing" to c.hasLrc + c.keptLrc,
             "words fixed" to c.uncensored, "skipped, had lyrics" to Job.skippedHasLyrics)
         return (all + ("errors" to c.errors)).filter { it.second > 0 }.joinToString("|") { it.first }
     }
@@ -153,7 +153,7 @@ internal class RoundReport(private val a: MainActivity) {
             })
             add(c.none, "missing", Tone(p.warningContainer, p.warning))
             add(c.instrumental, "instrumental", Tone(p.pinkContainer, p.pink))
-            add(c.hasLrc + c.keptLrc, "kept LRC", neutral)
+            add(c.hasLrc + c.keptLrc, "kept existing", neutral)
             add(c.uncensored, "words fixed", okTone)
             add(Job.skippedHasLyrics, "skipped, had lyrics", neutral)
         }
@@ -193,7 +193,7 @@ internal class RoundReport(private val a: MainActivity) {
             "fully fixed" -> round.filter { it.state == State.TTML }
             "missing" -> round.filter { it.state == State.NONE }
             "instrumental" -> round.filter { it.state == State.INSTRUMENTAL }
-            "kept LRC" -> round.filter { it.state == State.HAS_LRC }
+            "kept existing" -> round.filter { it.state == State.HAS_LRC }
             "words fixed" -> round.filter { it in Job.uncensoredTracks }
             "couldn't fix" -> round.filter { it.state == State.NOT_FIXED }
             "skipped, had lyrics" -> Job.skippedTracks

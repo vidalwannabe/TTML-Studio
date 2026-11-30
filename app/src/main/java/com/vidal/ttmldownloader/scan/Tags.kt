@@ -34,8 +34,13 @@ object Tags {
                 lower.endsWith(".opus") || lower.endsWith(".ogg") -> ogg(DataInputStream(it.buffered()))
                 else -> null
             }
-        } catch (_: java.io.EOFException) { null }
+        } catch (_: java.io.EOFException) { null
+        } catch (_: IndexOutOfBoundsException) { null // tags corrompidas (FLAC): a música vai para a busca por título
+        } catch (_: IllegalArgumentException) { null }
     }.let { valid(it) }
+
+    /** O texto é um ISRC válido (12 caracteres: país, registrante, ano e número). */
+    fun isIsrc(s: String): Boolean = s.matches(ISRC)
 
     private fun valid(s: String?): String? = s?.trim()?.uppercase()?.takeIf { it.matches(ISRC) }
 

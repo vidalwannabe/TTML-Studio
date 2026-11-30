@@ -178,6 +178,7 @@ internal class NowPlayingCard(private val a: MainActivity) {
         val sKey = when {
             t == null -> "out"
             t.hasLyrics -> listOf(t.ttmlId != null, t.ttmlName, t.ttmlFacts?.sync, t.ttmlFacts?.unknown, t.ttmlFacts?.converted, t.lrcId != null, t.lrcName, t.lrcFacts?.sync, t.lrcFacts?.unknown, t.lrcFacts?.converted).joinToString("|")
+            t.instrumental || t.state == com.vidal.ttmldownloader.model.State.INSTRUMENTAL -> "instr"
             else -> "dl"
         }
         if (sKey == statusKey) return
@@ -195,6 +196,9 @@ internal class NowPlayingCard(private val a: MainActivity) {
                     if (t.lrcId != null) pills.addView(lyricPill(formatOf(t.lrcName, "LRC"), t.lrcFacts, "LRC"))
                     status.addView(pills, ui.lp())
                 }
+                // Instrumental no LRCLIB: a pill rosa da lista, no lugar do botão de baixar
+                t.instrumental || t.state == com.vidal.ttmldownloader.model.State.INSTRUMENTAL ->
+                    status.addView(ui.pill("Instrumental", Tone(p.pinkContainer, p.pink)))
                 else -> status.addView(ui.button("Download", R.drawable.ic_download, Tone(p.primary, p.onPrimary), 40, 14f).apply {
                     setPadding(ui.dp(14), 0, ui.dp(16), 0)
                     contentDescription = "Download lyrics for this song"

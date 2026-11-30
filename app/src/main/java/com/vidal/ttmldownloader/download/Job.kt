@@ -37,6 +37,19 @@ object Job {
     }
 
     fun resume() { paused = false; Net.blocked = false }
+
+    /**
+     * Stop: além de marcar o fim, fecha as conexões e acorda a thread de qualquer espera (limite do
+     * lrc.red, Retry-After do LRCLIB, timeouts), como a pausa. Antes, o Stop só valia quando a
+     * espera acabava (minutos, ou até uma hora). Gravando um arquivo, a thread não é interrompida.
+     */
+    fun stopNow() {
+        stop = true
+        if (!running) return
+        Net.blocked = true
+        Net.abortAll()
+        if (!writing) worker?.interrupt()
+    }
     /** Só estas músicas (chave = pasta mãe + id); null = todas. */
     @Volatile var only: Set<String>? = null
     /**

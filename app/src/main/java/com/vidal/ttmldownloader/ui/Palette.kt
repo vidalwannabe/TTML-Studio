@@ -16,8 +16,13 @@ import android.os.Build
  * Tem versão clara, escura e com o fundo preto puro (Pure black).
  */
 class Palette(ctx: Context) {
-    val dark = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     private val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
+    /** Modo escuro: o escolhido em Settings › Appearance (Light, Dark) ou o do sistema (Follow system). */
+    val dark = when (prefs.getString(THEME, "system")) {
+        "light" -> false
+        "dark" -> true
+        else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
     private val dynamic = Build.VERSION.SDK_INT >= 31 && prefs.getBoolean("dynamic", false)
     private val roles = dynamic && Build.VERSION.SDK_INT >= 34
 
@@ -137,4 +142,9 @@ class Palette(ctx: Context) {
     /** Instrumental (rosa). */
     val pink = pick(0xFFA3376E.toInt(), 0xFFFFB0D3.toInt())
     val pinkContainer = pick(0xFFFFD9E8.toInt(), 0xFF5A1D3D.toInt())
+
+    companion object {
+        /** Preferência do tema: "system" (padrão), "light" ou "dark". */
+        const val THEME = "theme"
+    }
 }

@@ -39,9 +39,15 @@ object SafeWrite {
      */
     fun write(resolver: ContentResolver, tree: Uri, dirId: String, name: String, data: ByteArray, existingId: String?): String {
         val dir = doc(tree, dirId)
-        val names = children(resolver, tree, dirId)
-        // Sobras de uma gravação interrompida
-        for (stale in listOf("$name.part", "$name.old")) names[stale]?.let { DocumentsContract.deleteDocument(resolver, doc(tree, it)) }
+        var names = children(resolver, tree, dirId)
+        // Sobras de uma gravação interrompida. Um ".old" sem o arquivo original é a única cópia da
+        // letra (a gravação anterior falhou e não conseguiu devolver o nome): volta ao nome original
+        names["$name.part"]?.let { DocumentsContract.deleteDocument(resolver, doc(tree, it)) }
+        names["$name.old"]?.let { oldId ->
+            if (names[name] == null) DocumentsContract.renameDocument(resolver, doc(tree, oldId), name)
+            else DocumentsContract.deleteDocument(resolver, doc(tree, oldId))
+            names = children(resolver, tree, dirId)
+        }
 
         val part = DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
             ?: error("could not create $name.part")
@@ -54,10 +60,17 @@ object SafeWrite {
             throw e
         }
 
-        val oldId = existingId ?: names[name]
+        // O id guardado pode ser de um arquivo que não existe mais (apagado na tela de letra, por
+        // exemplo): vale só se ainda estiver na pasta
+        val oldId = existingId?.takeIf { it in names.values } ?: names[name]
         var oldUri: Uri? = null
         if (oldId != null) {
-            oldUri = DocumentsContract.renameDocument(resolver, doc(tree, oldId), "$name.old") ?: error("could not rename the old $name")
+            oldUri = try {
+                DocumentsContract.renameDocument(resolver, doc(tree, oldId), "$name.old") ?: error("could not rename the old $name")
+            } catch (e: Exception) {
+                try { DocumentsContract.deleteDocument(resolver, part) } catch (_: Exception) { }
+                throw e
+            }
         }
         val final = try {
             DocumentsContract.renameDocument(resolver, part, name) ?: error("could not rename $name.part")

@@ -61,6 +61,8 @@ class SettingsActivity : Activity() {
     /** Alcance do slider de ajuste de tempo da prévia, em segundos (de 5 s a 4 min, de 5 em 5). */
     private var shiftRange = 5
     private var black = false
+    private var theme = "system"
+    private var themeShown = "system"
     /** Cores dinâmicas (do papel de parede); desligado, as cores do ícone do app. */
     private var dynamic = false
     /** Agrupar por tags (artista e álbum do MediaStore) em vez das pastas. */
@@ -92,6 +94,8 @@ class SettingsActivity : Activity() {
         autoUpdate = prefs.getBoolean("autoUpdate", false)
         shiftRange = prefs.getInt("shiftRange", 5)
         black = prefs.getBoolean("black", false)
+        theme = prefs.getString(com.vidal.ttmldownloader.ui.Palette.THEME, "system") ?: "system"
+        themeShown = theme
         dynamic = prefs.getBoolean("dynamic", false)
         dynamicShown = dynamic
         byTags = prefs.getBoolean("byTags", false)
@@ -170,6 +174,19 @@ class SettingsActivity : Activity() {
             ui.addRow(this, backupRow)
         })
 
+        // Aparência: tema (claro, escuro ou o do sistema) e Pure black
+        content.addView(ui.sectionHeader("Appearance"))
+        content.addView(ui.toggleCard().apply {
+            val themeValues = listOf("system", "light", "dark")
+            ui.addRow(this, ui.choiceRow(
+                "Theme",
+                "",
+                listOf("Follow system", "Light", "Dark"),
+                themeValues.indexOf(theme).coerceAtLeast(0),
+            ) { theme = themeValues[it]; commit() })
+            ui.addRow(this, ui.switchRow("Pure black", "Black background in dark mode, for AMOLED screens.", black) { black = it; commit() })
+        })
+
         // Ajustes finos
         content.addView(ui.sectionHeader("Tweaks"))
         content.addView(ui.toggleCard().apply {
@@ -217,7 +234,6 @@ class SettingsActivity : Activity() {
             }
             ui.addRow(this, npRow)
             ui.addRow(this, ui.switchRow("Animate lyrics", "On the lyrics screen, zoom into the line being sung and fill word synced lyrics as they're sung.", animateLyrics) { animateLyrics = it; commit() })
-            ui.addRow(this, ui.switchRow("Pure black", "Black background in dark mode, for AMOLED screens.", black) { black = it; commit() })
             // Cores do papel de parede (Android 12+) ou as do ícone do app
             if (android.os.Build.VERSION.SDK_INT >= 31) ui.addRow(this, ui.switchRow("Dynamic colors", "Use colors from your wallpaper. Turn off to use the app's own colors.", dynamic) { dynamic = it; commit() })
         })
@@ -306,17 +322,18 @@ class SettingsActivity : Activity() {
             .putBoolean("autoUpdate", autoUpdate)
             .putInt("shiftRange", shiftRange)
             .putBoolean("black", black)
+            .putString(com.vidal.ttmldownloader.ui.Palette.THEME, theme)
             .putBoolean("dynamic", dynamic)
             .putBoolean("byTags", byTags)
             .putBoolean("animateLyrics", animateLyrics)
             .putBoolean(com.vidal.ttmldownloader.nowplaying.NowPlaying.PREF, nowPlaying)
             .apply()
         if (updateTurnedOn) Updater.checkAndOffer(this, ui, quiet = false)
-        if (black != blackShown || dynamic != dynamicShown) {
+        if (black != blackShown || dynamic != dynamicShown || theme != themeShown) {
             // Cores mudaram: abre a tela de novo com as cores novas, num fade rápido, no mesmo
             // ponto da rolagem e com as pastas abertas ou fechadas como estavam (depois de a
             // chave terminar de mexer: a animação dela dura ~300 ms)
-            blackShown = black; dynamicShown = dynamic
+            blackShown = black; dynamicShown = dynamic; themeShown = theme
             scroll.postDelayed({
                 if (isFinishing) return@postDelayed
                 startActivity(Intent(this, SettingsActivity::class.java)

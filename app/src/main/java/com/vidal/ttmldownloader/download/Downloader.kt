@@ -81,6 +81,12 @@ class Downloader(private val ctx: Context) {
     /** A música foi interrompida pela pausa (não é um erro: ela é baixada de novo ao continuar). */
     private class Paused : RuntimeException("paused")
 
+    /** A música foi interrompida pelo Stop (não é um erro: ela fica como estava). */
+    private class Stopped : RuntimeException("stopped")
+
+    /** Erro ao ler ou gravar um arquivo do aparelho (não é queda de rede: não espera a rede nem tenta de novo). */
+    private class LocalError(message: String, cause: Throwable) : RuntimeException(message, cause)
+
     /**
      * Passa por [list] uma música por vez, com pausa: se a pausa interromper uma música, os
      * temporários dela são apagados e, ao continuar ([Job.resume]), ela é feita de novo.
@@ -93,7 +99,11 @@ class Downloader(private val ctx: Context) {
                 if (Job.stop) return
                 Job.current = t
                 progress()
-                val finished = try { work(t); true } catch (e: Exception) { if (Job.paused) false else throw e }
+                val finished = try { work(t); true } catch (e: Exception) {
+                    // Stop no meio da música (de uma espera ou de uma conexão fechada): ela fica como estava
+                    if (Job.stop && e !is LocalError) { Thread.interrupted(); cleanupTemp(t); update(t, State.PENDING, "Stopped"); return }
+                    if (Job.paused) false else throw e
+                }
                 Thread.interrupted() // limpa o aviso da pausa, se ele chegou depois da música terminar
                 if (finished) break
                 cleanupTemp(t)
@@ -134,12 +144,14 @@ class Downloader(private val ctx: Context) {
             var attempt = 0
             while (true) {
                 try { fix(t, lib); break } catch (e: IOException) {
+                    if (Job.stop) throw Stopped()
                     if (Job.paused) throw Paused()
                     if (Job.stop || ++attempt > 3) { c.errors++; update(t, State.ERROR, "Network error: ${e.message}"); break }
                     update(t, State.WORKING, "No connection, waiting for the network…")
                     waitForNetwork()
                     Thread.sleep(2000L * attempt)
                 } catch (e: Exception) {
+                    if (Job.stop && e !is LocalError) throw Stopped()
                     if (Job.paused) throw Paused()
                     c.errors++; update(t, State.ERROR, "Error: ${e.message}"); break
                 }
@@ -197,8 +209,9 @@ class Downloader(private val ctx: Context) {
                 process(t)
                 return
             } catch (e: IOException) {
+                if (Job.stop) throw Stopped()
                 if (Job.paused) throw Paused()
-                if (Job.stop || ++attempt > 3) {
+                if (++attempt > 3) {
                     c.errors++; update(t, State.ERROR, "Network error: ${e.message}")
                     return
                 }
@@ -206,6 +219,7 @@ class Downloader(private val ctx: Context) {
                 waitForNetwork()
                 Thread.sleep(2000L * attempt)
             } catch (e: Exception) {
+                if (Job.stop && e !is LocalError) throw Stopped()
                 if (Job.paused) throw Paused()
                 c.errors++; update(t, State.ERROR, "Error: ${e.message}")
                 return
@@ -248,7 +262,12 @@ class Downloader(private val ctx: Context) {
 
     private fun process(t: Track) {
         if (!useLrcRed) { fallback(t, "LRCLIB only (lrc.red is off)"); return }
-        val tagIsrc = t.isrc ?: Tags.isrc(t.name, resolver.openInputStream(doc(t, t.docId))!!) { n -> tail(doc(t, t.docId), n) }
+        val tagIsrc = t.isrc ?: try {
+            Tags.isrc(t.name, resolver.openInputStream(doc(t, t.docId)) ?: throw java.io.FileNotFoundException(t.name)) { n -> tail(doc(t, t.docId), n) }
+        } catch (e: IOException) {
+            // Música movida ou pasta sem permissão: erro do arquivo, não da rede
+            throw LocalError("Couldn't read the song file (${e.message})", e)
+        }
         t.isrc = tagIsrc
         var via = ""
         var body: ByteArray
@@ -292,7 +311,8 @@ class Downloader(private val ctx: Context) {
                 when (val code = con.responseCode) {
                     200 -> {
                         val body = con.inputStream.use { it.readBytes() }
-                        if (!String(body, 0, minOf(body.size, 200), Charsets.UTF_8).contains("<tt")) {
+                        // A tag <tt pode vir depois de um comentário ou cabeçalho longo
+                        if (!String(body, 0, minOf(body.size, 65536), Charsets.UTF_8).contains("<tt")) {
                             c.errors++; update(t, State.ERROR, "Invalid response from lrc.red"); return null
                         }
                         return body
@@ -401,9 +421,18 @@ class Downloader(private val ctx: Context) {
         // A música já tem uma letra no formato final: só o "Download and replace" troca
         if (!force && (if (ttml) t.ttmlId != null && converted else t.lrcId != null)) {
             c.keptLrc++
-            update(t, if (ttml) State.TTML else State.HAS_LRC, "Kept the existing " + (if (ttml) "TTML" else "LRC") + " (it would be replaced$note)")
+            update(t, State.HAS_LRC, "Kept the existing " + (if (ttml) "TTML" else "LRC") + " (it would be replaced$note)")
             return
         }
+        // "Download and replace": uma letra pior que a que a música já tem não entra (menos sincronia
+        // ou, entre dois TTML com a mesma sincronia, menos vozes)
+        if (force) worseThanExisting(t, text, isTtml, before)?.let { why ->
+            c.keptLrc++
+            update(t, State.HAS_LRC, "Kept the existing lyrics ($why)")
+            return
+        }
+        val oldTtmlName = t.ttmlFile
+        val oldLrcName = t.lrcFile
         if (ttml) {
             // As decisões usam o padrão TTML; o formato Apple é aplicado só na hora de gravar.
             // Marca do app ([AppMark]), para a lista mostrar que a letra foi baixada por ele
@@ -413,7 +442,7 @@ class Downloader(private val ctx: Context) {
             // A sincronia da letra gravada já é conhecida: marca sem ler o arquivo de novo
             t.ttmlFacts = TrackInfoReader.ttmlFacts(out)
             changed += t
-            if (force) t.lrcId = deleteOld(t, t.lrcId) // a letra nova substitui o .lrc antigo
+            if (force) t.lrcId = deleteOld(t, t.lrcId, oldLrcName) // a letra nova substitui o .lrc antigo
             c.ttml++
             // Mostra só o formato final do arquivo, sem a conversão intermediária para o padrão
             update(t, State.TTML, "$from, saved in " + (if (apple) "Apple Music format" else "standard TTML format") + how + note)
@@ -423,10 +452,35 @@ class Downloader(private val ctx: Context) {
             t.lrcId = writeSafely(t, t.base + ".lrc", out.toByteArray(Charsets.UTF_8), t.lrcId.takeIf { t.lrcName == null })
             t.lrcFacts = TrackInfoReader.lrcFacts(out)
             changed += t
-            if (force) t.ttmlId = deleteOld(t, t.ttmlId) // a letra nova substitui o .ttml antigo
+            if (force) t.ttmlId = deleteOld(t, t.ttmlId, oldTtmlName) // a letra nova substitui o .ttml antigo
             if (after == Sync.NONE) c.lrcPlain++ else c.lrcSynced++
             update(t, State.LRC, from + how + note)
         }
+    }
+
+    /**
+     * No "Download and replace": diz por que a letra nova é pior que a melhor que a música já tem,
+     * ou null se ela pode entrar. Compara a sincronia da letra nova antes da conversão de Sync
+     * preference ([newSync]) com a dos arquivos atuais e, entre dois TTML com a mesma sincronia, as
+     * vozes ([TtmlInfo.voiceScore]).
+     */
+    private fun worseThanExisting(t: Track, text: String, isTtml: Boolean, newSync: Sync): String? {
+        fun rank(s: Sync) = when (s) { Sync.WORD -> 2; Sync.LINE -> 1; else -> 0 }
+        val oldTtml = t.ttmlId?.takeIf { t.ttmlName == null || t.ttmlFile.endsWith(".xml", true) }?.let { readText(t, it) }
+        val oldLrc = t.lrcId?.let { readText(t, it) }?.takeIf { t.lrcFile.endsWith(".lrc", true) || t.lrcFile.endsWith(".elrc", true) }
+        // No padrão do app (como a letra nova), para as vozes de um TTML no formato Apple contarem igual
+        val oldTtmlInfo = oldTtml?.let { o ->
+            try { TtmlInfo.of(String(TtmlStandard.standardize(o.toByteArray(Charsets.UTF_8)).data, Charsets.UTF_8)) }
+            catch (_: Exception) { try { TtmlInfo.of(o) } catch (_: Exception) { null } }
+        }
+        val oldBest = maxOf(oldTtmlInfo?.let { rank(it.sync) } ?: -1, oldLrc?.let { rank(LrcInfo.of(it).sync) } ?: -1)
+        if (oldBest < 0) return null
+        if (rank(newSync) < oldBest) return "the new lyrics have less sync"
+        if (isTtml && oldTtmlInfo != null && rank(newSync) == rank(oldTtmlInfo.sync)) {
+            val newVoices = try { TtmlInfo.of(text).voiceScore } catch (_: Exception) { return null }
+            if (newVoices < oldTtmlInfo.voiceScore) return "the new lyrics have fewer singers or background vocals"
+        }
+        return null
     }
 
     private fun syncOf(text: String, isTtml: Boolean): Sync =
@@ -454,8 +508,12 @@ class Downloader(private val ctx: Context) {
                     writeLrc(t, l.text.trimEnd() + "\n", "")
                 }
             }
-            Lrclib.Outcome.Instrumental -> { c.instrumental++; Instrumentals.mark(ctx, t, true); update(t, State.INSTRUMENTAL, "$reason; instrumental on LRCLIB") }
-            Lrclib.Outcome.NotFound -> { c.none++; update(t, State.NONE, if (reason == "Not on lrc.red") "Not on lrc.red or LRCLIB" else "$reason; not on LRCLIB") }
+            // A música já tem letra (Download and replace): nada melhor foi achado, a letra fica e
+            // não conta como instrumental nem como letra faltando no relatório
+            Lrclib.Outcome.Instrumental -> if (t.hasLyrics) { c.keptLrc++; update(t, State.HAS_LRC, "Kept the existing lyrics (LRCLIB lists it as instrumental)") }
+                else { c.instrumental++; Instrumentals.mark(ctx, t, true); update(t, State.INSTRUMENTAL, "$reason; instrumental on LRCLIB") }
+            Lrclib.Outcome.NotFound -> if (t.hasLyrics) { c.keptLrc++; update(t, State.HAS_LRC, "Kept the existing lyrics (nothing better found)") }
+                else { c.none++; update(t, State.NONE, if (reason == "Not on lrc.red") "Not on lrc.red or LRCLIB" else "$reason; not on LRCLIB") }
         }
     }
 
@@ -502,7 +560,8 @@ class Downloader(private val ctx: Context) {
         try {
             val dir = backupDir(t)
             t.ttmlId?.let { id -> moveTo(t, id, t.ttmlFile, dir); t.ttmlId = null }
-            t.lrcId?.let { id -> moveTo(t, id, t.lrcFile, dir); t.lrcId = null }
+            // Um .txt, .srt ou .vtt alternativo não é letra baixada pelo app: fica onde está
+            t.lrcId?.takeIf { t.lrcFile.substringAfterLast('.', "").lowercase() in setOf("lrc", "elrc") }?.let { id -> moveTo(t, id, t.lrcFile, dir); t.lrcId = null }
             changed += t
         } finally { Job.writing = false }
     }
@@ -536,8 +595,15 @@ class Downloader(private val ctx: Context) {
         DocumentsContract.deleteDocument(resolver, doc(t, id))
     }
 
-    private fun deleteOld(t: Track, id: String?): String? {
-        if (id != null) try { DocumentsContract.deleteDocument(resolver, doc(t, id)) } catch (_: Exception) { }
+    /**
+     * Apaga a letra antiga [id] (de nome [name]) no "Download and replace". Só apaga .ttml, .xml,
+     * .lrc e .elrc: um .txt, .srt ou .vtt com o nome da música (que o Scanner aceita como
+     * alternativo) fica. Devolve o id que continua valendo (null se apagou).
+     */
+    private fun deleteOld(t: Track, id: String?, name: String): String? {
+        if (id == null) return null
+        if (name.substringAfterLast('.', "").lowercase() !in setOf("ttml", "xml", "lrc", "elrc")) return id
+        try { DocumentsContract.deleteDocument(resolver, doc(t, id)) } catch (_: Exception) { }
         return null
     }
 
@@ -563,7 +629,9 @@ class Downloader(private val ctx: Context) {
     private fun writeSafely(t: Track, name: String, data: ByteArray, existingId: String?): String {
         // A pausa não interrompe a thread no meio da gravação (o arquivo nunca fica pela metade)
         Job.writing = true
-        try { return SafeWrite.write(resolver, t.tree, t.dirId, name, data, existingId) } finally { Job.writing = false }
+        try { return SafeWrite.write(resolver, t.tree, t.dirId, name, data, existingId) }
+        catch (e: IOException) { throw LocalError("Couldn't save $name (${e.message})", e) }
+        finally { Job.writing = false }
     }
 
     private fun update(t: Track, state: State, s: String): Boolean {

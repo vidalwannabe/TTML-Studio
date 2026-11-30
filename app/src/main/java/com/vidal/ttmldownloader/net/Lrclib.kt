@@ -129,7 +129,8 @@ class Lrclib(private val userAgent: String) {
                     404 -> return null
                     429 -> {
                         if (++tries > 3) throw IOException("LRCLIB rate limit")
-                        val s = con.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 60L
+                        // No máximo 2 minutos (um Retry-After de uma hora deixava o download parado)
+                        val s = (con.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 60L).coerceIn(1L, 120L)
                         Thread.sleep((s * 1000 * (1 + Random.nextDouble(0.3))).toLong())
                     }
                     else -> throw IOException("LRCLIB returned HTTP $code")

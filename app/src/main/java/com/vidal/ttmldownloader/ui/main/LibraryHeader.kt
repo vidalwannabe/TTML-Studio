@@ -45,6 +45,8 @@ internal class LibraryHeader(private val a: MainActivity) {
         ui.vertical().also { pinned = it }.apply {
             setBackgroundColor(p.bg)
             clipChildren = false // a faixa de chips passa da margem até as bordas da tela
+            // Sem isto, o cabeçalho cortava a faixa de chips na margem de 16 dp (e não na borda da tela)
+            clipToPadding = false
             setPadding(ui.dp(16), 0, ui.dp(16), 0)
             // Topo: logo, nome, uma frase e o grupo Rescan + Settings
             appRow = ui.horizontal().apply {

@@ -77,6 +77,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     internal lateinit var covers: CoverLoader
     /** Preto puro (Tweaks) quando a tela foi criada: mudou em Settings, a tela é recriada. */
     internal var blackAtCreate = false
+    internal var themeAtCreate: String? = "system"
     internal var dynamicAtCreate = true
     internal lateinit var selBar: LinearLayout
     internal lateinit var selText: TextView
@@ -132,6 +133,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         if (!prefs.contains("groupAsked") && folders.isNotEmpty()) prefs.edit().putBoolean("groupAsked", true).apply()
 
         blackAtCreate = prefs.getBoolean("black", false)
+        themeAtCreate = prefs.getString(com.vidal.ttmldownloader.ui.Palette.THEME, "system")
         dynamicAtCreate = prefs.getBoolean("dynamic", false)
         covers = CoverLoader(this, ui.dp(52))
         adapter = TrackAdapter(ui, tracks, covers) { openPreview(it) }
@@ -313,6 +315,26 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         dockCard.updateVisibility()
     }
 
+    /**
+     * Toque em qualquer lugar fora da busca: ela perde o foco e o teclado fecha. O toque continua
+     * valendo para o que foi tocado.
+     */
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
+        if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && ::searchBox.isInitialized && searchBox.hasFocus()) {
+            val r = android.graphics.Rect()
+            searchBox.getGlobalVisibleRect(r)
+            if (!r.contains(e.rawX.toInt(), e.rawY.toInt())) {
+                // O foco vai para a tela (sem isso, o Android devolvia o foco para a própria busca)
+                root.isFocusableInTouchMode = true
+                root.requestFocus()
+                searchBox.clearFocus()
+                (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                    .hideSoftInputFromWindow(searchBox.windowToken, 0)
+            }
+        }
+        return super.dispatchTouchEvent(e)
+    }
+
     /** Voltar com músicas selecionadas: limpa a seleção em vez de sair. */
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
@@ -462,6 +484,11 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
             // pasta) são lidas de novo, com a miniatura nova
             for (t in r.reread.filter { it.coverId == null }.distinctBy { it.albumKey }) covers.forget(t.albumKey, null)
             adapter.invalidate(); adapter.refreshAnimated(); header.renderLibrary()
+            // Com as tags, os álbuns ganham outras chaves (a pré-carga do scan usou as das pastas):
+            // carrega de novo as capas de todos, por trás, para nenhuma aparecer depois ao rolar
+            val all = tracks.toList()
+            val app = applicationContext
+            Thread { try { com.vidal.ttmldownloader.ui.CoverLoader.prefetch(app, all) } catch (_: Throwable) { } }.apply { priority = Thread.MIN_PRIORITY }.start()
         }
     }
 
@@ -653,7 +680,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         }
         // Preto puro mudou em Settings: recria a tela com as cores novas (a procura e o download
         // continuam fora da tela)
-        if (prefs.getBoolean("black", false) != blackAtCreate || prefs.getBoolean("dynamic", false) != dynamicAtCreate) { recreate(); return }
+        if (prefs.getBoolean("black", false) != blackAtCreate || prefs.getBoolean("dynamic", false) != dynamicAtCreate ||
+            prefs.getString(com.vidal.ttmldownloader.ui.Palette.THEME, "system") != themeAtCreate) { recreate(); return }
         reloadFolders() // podem ter mudado em Settings
         Updater.onScreenStart(this, ui) // voltou para o app: procura atualização (com Auto update ligado)
         Job.listener = this

@@ -6,6 +6,18 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.111" to listOf(
+            "New Appearance section in Settings: choose Light, Dark or Follow system, and Pure black moved there.",
+            "While searching, artists and albums can be closed again; changing the search opens them all.",
+            "Tapping anywhere outside the search box closes the keyboard.",
+            "New Instrumental filter, and the Now playing card shows when a song is instrumental.",
+            "With Download and replace, the app keeps the lyrics you already have when the new ones have less sync or fewer singers, and songs that kept their lyrics no longer show up as instrumental or missing in the summary.",
+            "Download and replace no longer deletes .txt, .srt or .vtt files that share the song's name.",
+            "Stop now stops right away, even while the app waits for lrc.red or LRCLIB.",
+            "Errors reading or saving a file no longer show up as network errors.",
+            "Fixed an error when downloading lyrics again after deleting them on the lyrics screen.",
+            "The lyrics screen following another player no longer brings the app to the front when the song changes.",
+        ),
         "3.92" to listOf(
             "Lyrics downloaded on the lyrics screen replace the old ones on the same screen, without reopening it.",
             "The download card on the home screen only shows up when songs are selected. To download lyrics, select the songs first.",
