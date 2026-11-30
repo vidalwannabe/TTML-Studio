@@ -120,6 +120,7 @@ object NowPlaying {
             m.addOnActiveSessionsChangedListener(sessionsListener, component(c), main)
             manager = m; appCtx = c
             watch(m.getActiveSessions(component(c)))
+            main.removeCallbacks(poll); main.postDelayed(poll, POLL_MS)
             true
         } catch (_: SecurityException) {
             users--; publish(null); false
@@ -132,7 +133,26 @@ object NowPlaying {
         if (users > 0) return
         manager?.removeOnActiveSessionsChangedListener(sessionsListener)
         manager = null
+        main.removeCallbacks(poll)
         unwatch()
+    }
+
+    /**
+     * Conferência a cada segundo, com uma tela aberta: o cartão não depende só dos avisos do
+     * Android (que às vezes não chegam, por exemplo depois de a tela apagar e acender). Pede de novo
+     * a lista de players; mudou, passa a acompanhar a nova; senão, relê o estado de cada um.
+     */
+    private const val POLL_MS = 1000L
+    private val poll: Runnable = object : Runnable {
+        override fun run() {
+            val m = manager ?: return
+            val c = appCtx ?: return
+            try {
+                val list = m.getActiveSessions(component(c))
+                if (list.map { it.sessionToken } != watched.map { it.first.sessionToken }) watch(list) else refresh()
+            } catch (_: SecurityException) { }
+            if (manager != null) main.postDelayed(this, POLL_MS)
+        }
     }
 
     private fun watch(controllers: List<MediaController>) {

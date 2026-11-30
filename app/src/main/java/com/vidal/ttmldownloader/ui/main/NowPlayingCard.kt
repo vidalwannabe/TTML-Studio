@@ -20,6 +20,8 @@ import com.vidal.ttmldownloader.ui.preview.LyricsPreviewActivity
  */
 internal class NowPlayingCard(private val a: MainActivity) {
 
+    private companion object { const val COVER_DP = 96 }
+
     lateinit var view: LinearLayout
     /** Moldura do cartão com o espaço de baixo por dentro: é ela que cresce e encolhe. */
     lateinit var frame: android.widget.FrameLayout
@@ -63,25 +65,27 @@ internal class NowPlayingCard(private val a: MainActivity) {
         view = ui.vertical().apply {
             isClickable = true
             background = ui.touchable(p.secondaryContainer, 24, p.onSecondaryContainer)
-            setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(10))
-            // Em cima: capa e textos, com a largura toda para o nome da música
+            setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
+            // Capa à esquerda, do tamanho do bloco de textos; à direita, de cima para baixo: o nome
+            // da música, artista e álbum, o player e as etiquetas da letra (ou o botão de baixar) com o X
             addView(ui.horizontal().apply {
                 gravity = android.view.Gravity.CENTER_VERTICAL
-                addView(cover, LinearLayout.LayoutParams(ui.dp(56), ui.dp(56)))
-                addView(ui.hgap(12))
+                addView(cover, LinearLayout.LayoutParams(ui.dp(COVER_DP), ui.dp(COVER_DP)))
+                addView(ui.hgap(14))
                 texts = ui.vertical().apply {
-                    addView(player)
                     addView(titleView)
                     addView(artist)
+                    addView(player, ui.lp().apply { topMargin = ui.dp(2) })
                 }
-                addView(texts, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.vertical().apply {
+                    addView(texts, ui.lp())
+                    addView(ui.horizontal().apply {
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        addView(status, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                        addView(close)
+                    }, ui.lp().apply { topMargin = ui.dp(6) })
+                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             })
-            // Embaixo: a etiqueta da letra (ou o botão de baixar) e o X
-            addView(ui.horizontal().apply {
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                addView(status, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(close)
-            }, ui.lp().apply { topMargin = ui.dp(8) })
             setOnClickListener { open() }
         }
         frame = android.widget.FrameLayout(this).apply {
@@ -155,7 +159,7 @@ internal class NowPlayingCard(private val a: MainActivity) {
             val placeholder = {
                 cover.setImageDrawable(getDrawable(R.drawable.ic_music)!!.mutate().apply { setTint(p.onSurfaceVariant) })
                 cover.scaleType = ImageView.ScaleType.CENTER
-                cover.background = ui.rounded(p.surfaceVariant, 14)
+                cover.background = ui.rounded(p.surfaceVariant, 18)
             }
             when {
                 art != null -> { cover.background = null; cover.scaleType = ImageView.ScaleType.CENTER_CROP; cover.setImageBitmap(art) }
@@ -171,7 +175,11 @@ internal class NowPlayingCard(private val a: MainActivity) {
             else -> ". No lyrics yet"
         }
         // O estado só é refeito quando muda (o cartão é atualizado a cada mudança da lista)
-        val sKey = when { t == null -> "out"; t.hasLyrics -> "l" + t.unknownFormat + t.lyricSync; else -> "dl" }
+        val sKey = when {
+            t == null -> "out"
+            t.hasLyrics -> listOf(t.ttmlId != null, t.ttmlName, t.ttmlFacts?.sync, t.ttmlFacts?.unknown, t.lrcId != null, t.lrcName, t.lrcFacts?.sync, t.lrcFacts?.unknown).joinToString("|")
+            else -> "dl"
+        }
         if (sKey == statusKey) return
         val first = statusKey == null
         statusKey = sKey
@@ -180,9 +188,12 @@ internal class NowPlayingCard(private val a: MainActivity) {
             when {
                 t == null -> status.addView(ui.pill("Not in your library", Tone(p.surfaceVariant, p.onSurfaceVariant)))
                 t.hasLyrics -> {
-                    val label = when { t.unknownFormat -> "Unknown format"; t.lyricSync == Sync.WORD -> "Word synced"; t.lyricSync == Sync.LINE -> "Line synced"; t.lyricSync == Sync.NONE -> "Plain lyrics"; else -> "Lyrics" }
-                    val tone = when { t.unknownFormat -> Tone(p.surfaceVariant, p.onSurfaceVariant); t.lyricSync == Sync.WORD -> Tone(p.successContainer, p.success); t.lyricSync == Sync.LINE -> Tone(p.infoContainer, p.info); else -> Tone(p.warningContainer, p.warning) }
-                    status.addView(ui.pill(label, tone))
+                    // As mesmas etiquetas das linhas da lista: o formato do arquivo e a sincronia,
+                    // na cor da sincronia; uma para cada arquivo (TTML e LRC)
+                    val pills = com.vidal.ttmldownloader.ui.FlowRow(this, ui.dp(6), ui.dp(6))
+                    if (t.ttmlId != null) pills.addView(lyricPill(formatOf(t.ttmlName, "TTML"), t.ttmlFacts))
+                    if (t.lrcId != null) pills.addView(lyricPill(formatOf(t.lrcName, "LRC"), t.lrcFacts))
+                    status.addView(pills, ui.lp())
                 }
                 else -> status.addView(ui.button("Download", R.drawable.ic_download, Tone(p.primary, p.onPrimary), 40, 14f).apply {
                     setPadding(ui.dp(14), 0, ui.dp(16), 0)
@@ -215,6 +226,39 @@ internal class NowPlayingCard(private val a: MainActivity) {
     private fun showCard(show: Boolean) {
         view.removeCallbacks(hideLater)
         if (show) a.ui.expand(frame, true) else view.postDelayed(hideLater, 1500)
+    }
+
+    /** Nome do formato: o padrão (TTML, LRC) ou o do arquivo no lugar dele (SRT, VTT, YRC…), como na lista. */
+    private fun formatOf(fileName: String?, default: String): String {
+        val ext = fileName?.substringAfterLast('.', "")?.uppercase()
+        return when (ext) { null, "", "XML", "TTML" -> default; else -> ext }
+    }
+
+    /** Etiqueta de uma letra igual à das linhas da lista: "TTML · Word synced", na cor da sincronia. */
+    private fun lyricPill(format: String, facts: Track.Facts?): View = with(a) {
+        val tone = when {
+            facts == null || facts.unknown -> Tone(p.surfaceVariant, p.onSurfaceVariant)
+            facts.sync == Sync.WORD -> Tone(p.successContainer, p.success)
+            facts.sync == Sync.LINE -> Tone(p.infoContainer, p.info)
+            else -> Tone(p.warningContainer, p.warning)
+        }
+        val sync = when {
+            facts == null -> null
+            facts.unknown -> "Unknown format"
+            facts.sync == Sync.WORD -> "Word synced"
+            facts.sync == Sync.LINE -> "Line synced"
+            else -> "Plain lyrics"
+        }
+        ui.horizontal().apply {
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            background = ui.rounded(tone.container, 50)
+            setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4))
+            addView(ui.text(format, 12.5f, tone.content, ui.medium))
+            if (sync != null) {
+                addView(ui.text("·", 12.5f, ui.alpha(tone.content, 0.6f), ui.medium), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = ui.dp(5); rightMargin = ui.dp(5) })
+                addView(ui.text(sync, 12.5f, ui.alpha(tone.content, 0.85f)))
+            }
+        }
     }
 
     private fun open() = with(a) {

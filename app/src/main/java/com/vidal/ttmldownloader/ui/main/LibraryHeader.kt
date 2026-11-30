@@ -39,7 +39,7 @@ internal class LibraryHeader(private val a: MainActivity) {
     /**
      * Cabeçalho fixo: nome do app (com Rescan e Settings), "Songs", o resumo, a busca e os chips.
      * Fica no topo enquanto a lista rola por baixo. Ao rolar ([onScrolled]), a linha do nome do app
-     * sobe e some junto com o dedo e o Rescan e o Settings aparecem na linha do "Songs".
+     * sobe e some junto com o dedo e o Rescan e o Settings descem para a linha do "Songs".
      */
     fun buildHeader(): View = with(a) {
         ui.vertical().also { pinned = it }.apply {
@@ -49,6 +49,8 @@ internal class LibraryHeader(private val a: MainActivity) {
             // Topo: logo, nome, uma frase e o grupo Rescan + Settings
             appRow = ui.horizontal().apply {
                 gravity = Gravity.CENTER_VERTICAL
+                // O grupo Rescan + Settings desce para a linha do "Songs" ao rolar: nada corta o caminho
+                clipChildren = false; clipToPadding = false
                 setPadding(ui.dp(4), ui.dp(14), 0, ui.dp(14))
                 addView(ImageView(context).apply {
                     setImageDrawable(getDrawable(R.drawable.ic_logo))
@@ -446,21 +448,51 @@ internal class LibraryHeader(private val a: MainActivity) {
 
     /**
      * A lista rolou: a linha do nome do app sobe junto com o dedo (o cabeçalho anda para cima a
-     * altura dela) e fica transparente; na mesma medida, o Rescan e o Settings aparecem na linha do
-     * "Songs". Voltando ao topo, tudo volta. O resto do cabeçalho continua na tela.
+     * altura dela) e o logo e o nome ficam transparentes. O grupo Rescan + Settings não some: desce,
+     * na mesma medida, até o lugar dele na linha do "Songs" (e encolhe de 48 para 44 dp). No fim do
+     * caminho, o grupo da linha do "Songs" (no mesmo lugar e do mesmo tamanho) passa a ser o
+     * mostrado e o que recebe os toques. Voltando ao topo, tudo volta.
      */
     fun onScrolled(): Unit = with(a) {
         if (!this@LibraryHeader::pinned.isInitialized || appRow.height == 0) return
         val h = appRow.height
         val f = (scrolledPx().coerceAtMost(h).coerceAtLeast(0) / h.toFloat())
-        if (pinned.translationY == -f * h && songsGroup.alpha == f) return
+        val moves = libraryHeader.visibility == View.VISIBLE && songsGroup.width > 0 && topGroup.width > 0
+        val arrived = moves && f >= 1f
+        if (pinned.translationY == -f * h && lastF == f && lastArrived == arrived) return
+        lastF = f; lastArrived = arrived
         pinned.translationY = -f * h
-        appRow.alpha = 1f - f
+        for (i in 0 until appRow.childCount) appRow.getChildAt(i).let { if (it !== topGroup) it.alpha = 1f - f }
+        if (moves) {
+            // Caminho do grupo de cima até o lugar do de baixo, em coordenadas do cabeçalho
+            val dx = offsetIn(songsGroup, pinned, true) - offsetIn(topGroup, pinned, true)
+            val dy = offsetIn(songsGroup, pinned, false) - offsetIn(topGroup, pinned, false)
+            val s = 1f + (songsGroup.height.toFloat() / topGroup.height - 1f) * f
+            topGroup.pivotX = 0f; topGroup.pivotY = 0f
+            topGroup.translationX = dx * f; topGroup.translationY = dy * f
+            topGroup.scaleX = s; topGroup.scaleY = s
+            topGroup.alpha = if (arrived) 0f else 1f
+            songsGroup.alpha = if (arrived) 1f else 0f
+            // Visível (mesmo transparente) para receber os toques depois da metade do caminho
+            songsGroup.visibility = if (f > 0.5f) View.VISIBLE else View.INVISIBLE
+        } else {
+            topGroup.translationX = 0f; topGroup.translationY = 0f; topGroup.scaleX = 1f; topGroup.scaleY = 1f
+            topGroup.alpha = 1f - f
+            songsGroup.alpha = 0f; songsGroup.visibility = View.INVISIBLE
+        }
         topGroup.isEnabled = f < 0.5f
-        songsGroup.alpha = f
-        songsGroup.visibility = if (f > 0f && libraryHeader.visibility == View.VISIBLE) View.VISIBLE else View.INVISIBLE
         (songsGroup as? ViewGroup)?.let { g -> for (i in 0 until g.childCount) g.getChildAt(i).isClickable = f > 0.5f }
         (topGroup as? ViewGroup)?.let { g -> for (i in 0 until g.childCount) g.getChildAt(i).isClickable = f <= 0.5f }
+    }
+
+    private var lastF = -1f
+    private var lastArrived = false
+
+    /** Posição de [v] dentro de [root] pelo layout (sem os deslocamentos de animação). */
+    private fun offsetIn(v: View, root: View, x: Boolean): Float {
+        var o = 0f; var c: View = v
+        while (c !== root) { o += if (x) c.left - (if (c !== v) c.scrollX else 0) else c.top - (if (c !== v) c.scrollY else 0); c = c.parent as? View ?: break }
+        return o
     }
 
     /**
@@ -474,6 +506,8 @@ internal class LibraryHeader(private val a: MainActivity) {
         settingsButton.background = ui.touchableShape(p.tertiaryContainer, r, p.onTertiaryContainer)
         (settingsButton.layoutParams as? LinearLayout.LayoutParams)?.leftMargin = if (alone) 0 else ui.dp(2)
         settingsButton.requestLayout()
+        // O caminho do grupo ao rolar muda com o tamanho dele: refaz depois do novo layout
+        pinned.post { lastF = -1f; onScrolled() }
     }
 
 }

@@ -41,11 +41,7 @@ class RowAnimator {
         for (i in 0 until lv.childCount) {
             val c = lv.getChildAt(i)
             val k = c.getTag(R.id.anim_row) as? String ?: continue
-            val shot = if (c.width > 0 && c.height > 0) try {
-                android.graphics.Bitmap.createBitmap(c.width, c.height, android.graphics.Bitmap.Config.ARGB_8888).also { bmp ->
-                    val cv = android.graphics.Canvas(bmp); c.draw(cv)
-                }
-            } catch (_: OutOfMemoryError) { null } else null
+            val shot = if (c.width > 0 && c.height > 0) try { snapshot(c) } catch (_: OutOfMemoryError) { null } else null
             before[k] = Before(c.top + c.translationY.toInt(), c.height, c.left, shot)
         }
         pendingIn.clear()
@@ -161,6 +157,51 @@ class RowAnimator {
                 return true
             }
         })
+    }
+
+    /**
+     * "Foto" de uma linha. O desenho num Canvas de bitmap ignora o `clipToOutline` (as capas saíam
+     * quadradas na foto): as views recortadas pelo contorno ficam de fora do desenho da linha e são
+     * desenhadas depois, uma a uma, dentro do mesmo contorno arredondado.
+     */
+    private fun snapshot(row: View): android.graphics.Bitmap {
+        val bmp = android.graphics.Bitmap.createBitmap(row.width, row.height, android.graphics.Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(bmp)
+        val clipped = ArrayList<View>()
+        fun collect(v: View) {
+            if (v.visibility != View.VISIBLE) return
+            if (v !== row && v.clipToOutline && v.outlineProvider != null) { clipped += v; return }
+            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) collect(v.getChildAt(i))
+        }
+        collect(row)
+        val alphas = clipped.map { it.alpha }
+        clipped.forEach { it.alpha = 0f }
+        try { row.draw(cv) } finally { clipped.forEachIndexed { i, v -> v.alpha = alphas[i] } }
+        val outline = android.graphics.Outline()
+        val rect = android.graphics.Rect()
+        for (v in clipped) {
+            if (v.width <= 0 || v.height <= 0 || v.alpha <= 0f) continue
+            // Posição da view dentro da linha (com os deslocamentos de cada nível)
+            var x = 0f; var y = 0f; var p: View = v
+            while (p !== row) {
+                x += p.left + p.translationX - (if (p !== v) p.scrollX else 0)
+                y += p.top + p.translationY - (if (p !== v) p.scrollY else 0)
+                p = p.parent as? View ?: break
+            }
+            outline.setEmpty()
+            v.outlineProvider.getOutline(v, outline)
+            cv.save()
+            cv.translate(x, y)
+            if (outline.getRect(rect)) {
+                val r = outline.radius
+                cv.clipPath(android.graphics.Path().apply { addRoundRect(android.graphics.RectF(rect), r, r, android.graphics.Path.Direction.CW) })
+            } else cv.clipRect(0, 0, v.width, v.height)
+            if (v.alpha < 1f) cv.saveLayerAlpha(0f, 0f, v.width.toFloat(), v.height.toFloat(), (v.alpha * 255).toInt())
+            v.draw(cv)
+            cv.restore()
+            if (v.alpha < 1f) cv.restore()
+        }
+        return bmp
     }
 
     /** Um flip vai rodar no próximo desenho (as linhas novas esperam por ele em [pendingIn]). */

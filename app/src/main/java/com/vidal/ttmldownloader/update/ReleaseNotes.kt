@@ -6,6 +6,10 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.66" to listOf(
+            "The Now playing card shows up as soon as a song starts playing, without waiting for something to change in the app.",
+            "The Now playing card shows the format of each lyrics file (TTML, LRC or another) with its sync, like the list does.",
+        ),
         "3.60" to listOf(
             "The download report shows how many lyrics came word synced, line synced or plain, and its pills wrap to new lines.",
             "Tapping the background of the player and timing cards on the lyrics screen no longer reaches the lyrics behind them.",

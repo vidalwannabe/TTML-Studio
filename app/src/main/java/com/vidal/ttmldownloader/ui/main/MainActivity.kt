@@ -678,6 +678,12 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         if (InfoJob.listener === this) InfoJob.listener = null
     }
 
+    /** A janela voltou ao foco (tela acesa de novo, painel de notificações fechado): confere o cartão do Now playing. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) npCard.render()
+    }
+
     internal fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     companion object {

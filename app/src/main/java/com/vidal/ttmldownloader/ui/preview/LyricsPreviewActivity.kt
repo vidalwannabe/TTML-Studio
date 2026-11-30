@@ -209,8 +209,9 @@ class LyricsPreviewActivity : Activity() {
         }
         time = ui.text("0:00", 13f, p.onSurfaceVariant).apply { fontFeatureSettings = "tnum" }
         val controls = ui.horizontal().apply {
-            // Cartão de verdade: tocar no fundo dele não passa para a letra de trás
-            isClickable = true
+            // Cartão de verdade: tocar no fundo dele não passa para a letra de trás. Sem ser
+            // "clicável", o toque não deixa o cartão e os filhos (slider, tempo) pressionados
+            blockTouches(this)
             background = ui.rounded(p.surface, 28)
             setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
             elevation = ui.dp(6).toFloat()
@@ -503,7 +504,7 @@ class LyricsPreviewActivity : Activity() {
         }
         offsetSeek = slider
         val block = ui.vertical().apply {
-            isClickable = true
+            blockTouches(this)
             background = ui.rounded(p.surface, 28)
             setPadding(ui.dp(16), ui.dp(8), ui.dp(8), ui.dp(10))
             elevation = ui.dp(6).toFloat()
@@ -923,6 +924,16 @@ class LyricsPreviewActivity : Activity() {
         handler.removeCallbacks(tick)
         // O player do app para ao sair da tela; o de outro app continua tocando
         if (!follow) playback?.let { if (it.isPlaying()) { it.pause(); setPlayIcon(false) } }
+    }
+
+    /**
+     * O toque no fundo de [v] para nele (não chega à letra de trás), sem efeito: um fundo
+     * "clicável" passava o estado pressionado aos filhos que não são botões (o slider reagia).
+     */
+    private fun blockTouches(v: View) {
+        v.isClickable = false
+        v.isSoundEffectsEnabled = false
+        v.setOnTouchListener { _, _ -> true }
     }
 
     override fun onDestroy() {
