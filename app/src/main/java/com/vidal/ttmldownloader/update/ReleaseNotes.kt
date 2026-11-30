@@ -6,6 +6,11 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.60" to listOf(
+            "The download report shows how many lyrics came word synced, line synced or plain, and its pills wrap to new lines.",
+            "Tapping the background of the player and timing cards on the lyrics screen no longer reaches the lyrics behind them.",
+            "Tapping a song without lyrics does nothing.",
+        ),
         "3.57" to listOf(
             "The top of the list stays on screen while you scroll: the app name moves away and Rescan and Settings move next to Songs.",
             "The Now playing card shows the lyrics type, keeps its buttons on a row below the song name and has an X to close it until the next track.",

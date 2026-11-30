@@ -209,6 +209,8 @@ class LyricsPreviewActivity : Activity() {
         }
         time = ui.text("0:00", 13f, p.onSurfaceVariant).apply { fontFeatureSettings = "tnum" }
         val controls = ui.horizontal().apply {
+            // Cartão de verdade: tocar no fundo dele não passa para a letra de trás
+            isClickable = true
             background = ui.rounded(p.surface, 28)
             setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
             elevation = ui.dp(6).toFloat()
@@ -501,6 +503,7 @@ class LyricsPreviewActivity : Activity() {
         }
         offsetSeek = slider
         val block = ui.vertical().apply {
+            isClickable = true
             background = ui.rounded(p.surface, 28)
             setPadding(ui.dp(16), ui.dp(8), ui.dp(8), ui.dp(10))
             elevation = ui.dp(6).toFloat()

@@ -42,7 +42,7 @@ internal class RoundReport(private val a: MainActivity) {
     }
 
     /** Pills e espaço da lista do relatório aberto (mudam sem refazer o cartão, em [showReportCat]). */
-    var reportPills: LinearLayout? = null
+    var reportPills: ViewGroup? = null
 
     var reportListBox: android.widget.FrameLayout? = null
 
@@ -74,13 +74,11 @@ internal class RoundReport(private val a: MainActivity) {
                     }
                 })
             })
-            val pills = ui.horizontal()
+            // Pills em várias linhas: as que não cabem descem para a linha de baixo
+            val pills = com.vidal.ttmldownloader.ui.FlowRow(context, ui.dp(6), ui.dp(6))
             reportPills = pills
             fillReportPills()
-            addView(HorizontalScrollView(context).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(pills)
-            }, ui.lp().apply { topMargin = ui.dp(10) })
+            addView(pills, ui.lp().apply { topMargin = ui.dp(10) })
             val box = android.widget.FrameLayout(context)
             reportListBox = box
             reportCat?.let { cat -> box.addView(categoryList(categoryTracks(cat))) }
@@ -97,6 +95,8 @@ internal class RoundReport(private val a: MainActivity) {
         val c = Job.counts
         val all = if (Job.fixing) listOf("fully fixed" to 1, "words fixed" to c.uncensored, "couldn't fix" to c.notFixed)
         else listOf("TTML" to 1, "LRC" to 1, "missing" to c.none, "instrumental" to c.instrumental, "kept LRC" to c.hasLrc + c.keptLrc,
+            "word synced" to syncCount(com.vidal.ttmldownloader.lyrics.Sync.WORD), "line synced" to syncCount(com.vidal.ttmldownloader.lyrics.Sync.LINE),
+            "plain lyrics" to syncCount(com.vidal.ttmldownloader.lyrics.Sync.NONE),
             "words fixed" to c.uncensored, "skipped, had lyrics" to Job.skippedHasLyrics)
         return (all + ("errors" to c.errors)).filter { it.second > 0 }.joinToString("|") { it.first }
     }
@@ -124,7 +124,6 @@ internal class RoundReport(private val a: MainActivity) {
         val c = Job.counts
         fun add(n: Int, label: String, t: Tone, always: Boolean = false) {
             if (n == 0 && !always) return
-            if (pills.childCount > 0) pills.addView(ui.hgap(6))
             val on = reportCat == label
             pills.addView(ui.pill("$label  ${nf.format(n)}", if (on) Tone(t.content, t.container) else t).apply {
                 setTag(R.id.anim_row, label); setTag(R.id.seg_radii, t)
@@ -151,12 +150,22 @@ internal class RoundReport(private val a: MainActivity) {
             add(c.none, "missing", Tone(p.warningContainer, p.warning))
             add(c.instrumental, "instrumental", Tone(p.pinkContainer, p.pink))
             add(c.hasLrc + c.keptLrc, "kept LRC", neutral)
+            // Como ficaram as letras baixadas nesta rodada
+            add(syncCount(com.vidal.ttmldownloader.lyrics.Sync.WORD), "word synced", okTone)
+            add(syncCount(com.vidal.ttmldownloader.lyrics.Sync.LINE), "line synced", Tone(p.infoContainer, p.info))
+            add(syncCount(com.vidal.ttmldownloader.lyrics.Sync.NONE), "plain lyrics", Tone(p.warningContainer, p.warning))
             add(c.uncensored, "words fixed", okTone)
             add(Job.skippedHasLyrics, "skipped, had lyrics", neutral)
         }
         add(c.errors, "errors", Tone(p.errorContainer, p.error))
         lastOpenPill = reportCat
     }
+
+    /** Letras baixadas nesta rodada com a sincronia [s]. */
+    private fun downloaded(s: com.vidal.ttmldownloader.lyrics.Sync): List<Track> =
+        Job.roundTracks.filter { (it.state == State.TTML || it.state == State.LRC) && it.lyricSync == s }
+
+    private fun syncCount(s: com.vidal.ttmldownloader.lyrics.Sync) = downloaded(s).size
 
     /** Músicas de uma categoria do relatório (pelo texto da pill). */
     fun categoryTracks(cat: String): List<Track> = with(a) {
@@ -171,6 +180,9 @@ internal class RoundReport(private val a: MainActivity) {
             "couldn't fix" -> round.filter { it.state == State.NOT_FIXED }
             "skipped, had lyrics" -> Job.skippedTracks
             "errors" -> round.filter { it.state == State.ERROR }
+            "word synced" -> downloaded(com.vidal.ttmldownloader.lyrics.Sync.WORD)
+            "line synced" -> downloaded(com.vidal.ttmldownloader.lyrics.Sync.LINE)
+            "plain lyrics" -> downloaded(com.vidal.ttmldownloader.lyrics.Sync.NONE)
             else -> emptyList()
         }
     }
