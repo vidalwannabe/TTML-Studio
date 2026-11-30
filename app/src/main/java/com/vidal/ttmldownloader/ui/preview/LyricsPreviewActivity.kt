@@ -1171,7 +1171,8 @@ class LyricsPreviewActivity : Activity() {
             if (tv.scaleX == target) continue
             val near = current >= 0 && abs(i - current) <= 2
             tv.animate().cancel()
-            if (near && tv.isLaidOut) tv.animate().scaleX(target).scaleY(target).setDuration(450)
+            // Arrastando o slider da música, o zoom muda na hora, junto com o dedo
+            if (near && tv.isLaidOut && !dragging) tv.animate().scaleX(target).scaleY(target).setDuration(450)
                 .setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(450)).start()
             else { tv.scaleX = target; tv.scaleY = target }
         }
@@ -1243,9 +1244,10 @@ class LyricsPreviewActivity : Activity() {
             // nele): trocar o texto de todas a cada linha pesava em letras longas
             if (i == coloredLine) { tv.text = r.text; coloredLine = -1 }
             tv.fills = if (fillNow) FloatArray(0) else null
-            // Perto da linha atual (as que estão na tela), a cor muda com uma animação curta
+            // Perto da linha atual (as que estão na tela), a cor muda com uma animação curta. Arrastando
+            // o slider da música, muda na hora (com a animação, o destaque ficava atrás do dedo)
             val near = current >= 0 && abs(i - current) <= 2
-            colorTo(tv, color, animate = near)
+            colorTo(tv, color, animate = near && !dragging)
         }
     }
 
