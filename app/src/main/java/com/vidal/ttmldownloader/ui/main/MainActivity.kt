@@ -327,6 +327,8 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
      */
     override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean {
         if (deadZone.swallow(e)) return false
+        // Um toque na tela solta a lista do topo (quem rola não pode ser puxado de volta)
+        if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) pinTopUntil = 0L
         if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && ::searchBox.isInitialized && searchBox.hasFocus()) {
             val r = android.graphics.Rect()
             searchBox.getGlobalVisibleRect(r)
@@ -713,6 +715,11 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         Updater.onScreenStart(this, ui) // voltou para o app: procura atualização (com Auto update ligado)
         Job.listener = this
         ScanJob.listener = this
+        if (leftAtTop && ::list.isInitialized) {
+            pinTopUntil = android.os.SystemClock.uptimeMillis() + 1500
+            list.viewTreeObserver.removeOnPreDrawListener(pinTop)
+            list.viewTreeObserver.addOnPreDrawListener(pinTop)
+        }
         npCard.start()
         InfoJob.listener = this
         // "Group using tags" mudou em Settings: regrupa (e, ligado, lê as tags do MediaStore)
@@ -735,7 +742,26 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         header.updateRescanButton()
     }
 
+    /**
+     * A lista estava no topo quando a tela saiu: ao voltar, ela continua no topo. Antes, voltando do
+     * segundo plano, o cartão do Now playing e as linhas eram refeitos e a lista parava um pouco
+     * rolada para baixo. Por 1,5 s depois de voltar, cada passada de layout que tirar a lista do
+     * topo a devolve antes de desenhar ([pinTop], a cada quadro).
+     */
+    private var leftAtTop = false
+    private var pinTopUntil = 0L
+    private val pinTop = android.view.ViewTreeObserver.OnPreDrawListener {
+        // A cada quadro (também quando a lista rola sem refazer o layout): fora do topo, volta e
+        // pula o desenho deste quadro, para o deslocamento não aparecer
+        if (android.os.SystemClock.uptimeMillis() > pinTopUntil) return@OnPreDrawListener true
+        val top = list.getChildAt(0)?.top ?: 0
+        if (list.firstVisiblePosition != 0 || top != 0) { list.setSelectionFromTop(0, 0); false } else true
+    }
+
+    private fun atTop() = ::list.isInitialized && list.firstVisiblePosition == 0 && (list.getChildAt(0)?.top ?: 0) == 0
+
     override fun onStop() {
+        leftAtTop = atTop()
         super.onStop()
         labReceiver?.let { try { unregisterReceiver(it) } catch (_: Exception) { } }
         labReceiver = null

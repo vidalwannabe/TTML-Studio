@@ -6,6 +6,9 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.123" to listOf(
+            "The list stays at the top when you come back to the app.",
+        ),
         "3.122" to listOf(
             "The Now playing card and the lyrics screen that follows the player no longer close while the song plays in players that show the lyrics in the song title, like Symfonium.",
             "While selecting, the arrow opens and closes artists and albums; tapping the rest of the row selects them.",
