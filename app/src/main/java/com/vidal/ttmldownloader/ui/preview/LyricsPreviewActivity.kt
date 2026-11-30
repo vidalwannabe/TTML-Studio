@@ -258,7 +258,17 @@ class LyricsPreviewActivity : Activity() {
                 alpha = 0f; visibility = View.GONE
                 addView(dlBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))
             }
-            dlBox = android.widget.FrameLayout(context).apply {
+            // A caixa tem sempre o tamanho do botão: a barra (que ocupa toda a largura que recebe)
+            // é medida na largura dele e não empurra o apagar para fora da tela
+            dlBox = object : android.widget.FrameLayout(context) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    dlButton.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(ui.dp(48), MeasureSpec.EXACTLY))
+                    val w = dlButton.measuredWidth
+                    val h = ui.dp(48)
+                    dlProgress.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+                    setMeasuredDimension(w, h)
+                }
+            }.apply {
                 addView(dlProgress, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 addView(dlButton, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(48)))
             }
@@ -302,7 +312,8 @@ class LyricsPreviewActivity : Activity() {
             if (text != null) addView(ui.vertical().apply {
                 // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
                 val converted = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.convertedTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.convertedLrc(text)
-                addView(ui.pill("$format  ·  $kind" + if (converted) "  ·  Converted to $format" else "", syncTone))
+                // Largura do próprio texto (sem isso, a pill fica na largura da "by app" e corta a sincronia)
+                addView(ui.pill("$format  ·  $kind" + if (converted) "  ·  Converted to $format" else "", syncTone), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                 val byApp = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.inTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.inLrc(text)
                 if (byApp) addView(ui.pill("by app", com.vidal.ttmldownloader.ui.Tone(ui.alpha(p.primary, 0.12f), p.primary)).apply {
                     contentDescription = "Downloaded by TTML Downloader"
