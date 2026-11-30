@@ -69,6 +69,8 @@ object ScanJob {
                         if (now - last >= 80) { last = now; Job.main.post { listener?.onScanProgress() } }
                     }
                 } catch (e: Throwable) { CrashLog.note(app, e); null }
+                // A última contagem (o aviso a cada 80 ms podia pular as últimas músicas)
+                Job.main.post { listener?.onScanProgress() }
             }
             val result: Scanner.Result = r ?: Scanner.Result(emptyList(), emptyMap(), 0, 0, listOf("music folders"))
             // Sincronia já guardada: aplicada antes de mostrar, sem abrir arquivos. Vale também no

@@ -321,9 +321,11 @@ internal class LibraryHeader(private val a: MainActivity) {
 
     /** Contagem à direita do resumo: aparece só durante o scan, depois da primeira leitura. */
     fun showScanCount(): Unit = with(a) {
+        // Troca do resumo em andamento (ela mostra ou tira o contador no fim) ou fim do scan esperando
+        // tags e capas (o contador fica como está até a troca do resumo)
+        if (summarySwapping || settling) return
         val found = ScanJob.found
-        // Fica até a lista aparecer (fim do scan esperando tags e capas)
-        val show = (ScanJob.running || settling) && found >= 0
+        val show = ScanJob.running && found >= 0
         ui.fade(scanCount, show)
         // Números grandes, como os do resumo
         if (show) scanCount.text = ui.emphNumbers(plural(found, "song", "songs"), 1.25f)
@@ -334,8 +336,9 @@ internal class LibraryHeader(private val a: MainActivity) {
         npCard.render()
         val n = tracks.size
         val kind = if (scanning) 0 else if (n == 0) 1 else 2
-        val leavingScan = summaryKind == 0 && kind != 0 && scanCount.visibility == View.VISIBLE && librarySummary.isShown
-        if (!leavingScan) showScanCount()
+        // Começo ou fim da procura com o resumo na tela: troca em duas etapas (veja abaixo)
+        val swap = kind != summaryKind && summaryKind != -1 && librarySummary.isShown && !summarySwapping
+        if (!swap) showScanCount()
         val summary = when {
             scanning -> "Looking for songs in your folders…"
             n == 0 -> "No songs yet."
@@ -348,23 +351,27 @@ internal class LibraryHeader(private val a: MainActivity) {
         // números mudando durante o download trocam direto (piscaria a cada música)
         latestSummary = summary
         when {
-            // Fim da procura: o contador e o "Looking for songs…" somem juntos com fade e só depois o
-            // resumo novo entra com fade (trocando ao mesmo tempo, o resumo novo quebrava em duas
-            // linhas enquanto o contador ainda ocupava a linha)
-            leavingScan -> {
+            // Começo ou fim da procura: o texto de agora (no fim, com o contador) some com fade; depois o
+            // contador sai da linha, o texto novo entra com fade e, no começo, o contador aparece.
+            // Trocando tudo junto, o texto longo dos números dividia a linha com o contador e quebrava
+            // em duas linhas por um quadro, e o cabeçalho pulava
+            swap -> {
                 summaryKind = kind; summarySwapping = true
-                scanCount.setTag(R.id.fade_target, false)
-                scanCount.animate().cancel(); librarySummary.animate().cancel()
-                scanCount.animate().alpha(0f).setDuration(120).withEndAction {
-                    if (scanCount.getTag(R.id.fade_target) == false) { scanCount.visibility = View.GONE; scanCount.alpha = 1f }
-                }.start()
+                librarySummary.animate().cancel()
                 librarySummary.animate().alpha(0f).setDuration(120).withEndAction(null).start()
+                if (kind != 0 && scanCount.visibility == View.VISIBLE) {
+                    scanCount.setTag(R.id.fade_target, false)
+                    scanCount.animate().cancel()
+                    scanCount.animate().alpha(0f).setDuration(120).withEndAction(null).start()
+                }
                 // Pelo post (e não pelo fim da animação, que pode não vir com a tela parada), para a troca sempre terminar
                 librarySummary.postDelayed({
                     summarySwapping = false
+                    if (scanCount.getTag(R.id.fade_target) == false) { scanCount.animate().cancel(); scanCount.visibility = View.GONE; scanCount.alpha = 1f }
                     librarySummary.text = latestSummary
                     librarySummary.animate().cancel()
                     librarySummary.animate().alpha(1f).setDuration(200).withEndAction(null).start()
+                    this@LibraryHeader.showScanCount()
                 }, 120)
             }
             // Troca em andamento: ela põe o texto mais novo no fim
