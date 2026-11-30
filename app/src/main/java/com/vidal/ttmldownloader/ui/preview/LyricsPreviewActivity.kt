@@ -258,19 +258,25 @@ class LyricsPreviewActivity : Activity() {
                 alpha = 0f; visibility = View.GONE
                 addView(dlBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))
             }
-            // A caixa tem sempre o tamanho do botão: a barra (que ocupa toda a largura que recebe)
-            // é medida na largura dele e não empurra o apagar para fora da tela
+            // A caixa vai do tamanho do botão ([dlGrow] = 0) a todo o espaço entre o voltar e o apagar
+            // ([dlGrow] = 1). A barra (que ocupa toda a largura que recebe) é medida na largura da
+            // caixa, então nunca empurra o apagar para fora da tela
             dlBox = object : android.widget.FrameLayout(context) {
                 override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                    dlButton.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(ui.dp(48), MeasureSpec.EXACTLY))
-                    val w = dlButton.measuredWidth
                     val h = ui.dp(48)
-                    dlProgress.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
-                    setMeasuredDimension(w, h)
+                    dlButton.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+                    val btn = dlButton.measuredWidth
+                    // Espaço livre: o que sobra depois do voltar, menos a folga dele e o apagar
+                    val room = MeasureSpec.getSize(widthMeasureSpec) - ui.dp(8) - if (hasFile) ui.dp(48 + 8) else 0
+                    // A mola passa um pouco do alvo: limitada, a caixa não cobre o apagar nem fica menor que o botão
+                    val w = btn + (maxOf(room, btn) - btn) * dlGrow.coerceIn(0f, 1f)
+                    dlProgress.measure(MeasureSpec.makeMeasureSpec(w.toInt(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+                    setMeasuredDimension(w.toInt(), h)
                 }
             }.apply {
                 addView(dlProgress, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                addView(dlButton, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(48)))
+                // O botão fica encostado à direita: a caixa cresce para a esquerda, na direção do voltar
+                addView(dlButton, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(48), Gravity.END))
             }
             addView(dlBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(48)))
             if (hasFile) addView(ui.hgap(8))
@@ -297,6 +303,8 @@ class LyricsPreviewActivity : Activity() {
             synced -> com.vidal.ttmldownloader.ui.Tone(p.infoContainer, p.info)
             else -> com.vidal.ttmldownloader.ui.Tone(p.warningContainer, p.warning)
         }
+        // Pill de formato e sincronia: a base da capa fica na altura da base dela ([TitleBlock])
+        var syncPill: View? = null
         val texts = ui.vertical().apply {
             addView(titleView)
             val album = intent.getStringExtra("album") ?: ""
@@ -309,16 +317,18 @@ class LyricsPreviewActivity : Activity() {
                 maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
             }, ui.lp().apply { topMargin = ui.dp(2) })
             // Formato e sincronia e, embaixo, "by app" quando a letra foi baixada por este app
-            if (text != null) addView(ui.vertical().apply {
+            // Formato e sincronia e, ao lado, "by app" quando a letra foi baixada por este app (desce
+            // para a linha de baixo quando as duas não cabem)
+            if (text != null) addView(com.vidal.ttmldownloader.ui.FlowRow(context, ui.dp(6), ui.dp(6)).apply {
                 // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
                 val converted = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.convertedTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.convertedLrc(text)
-                // Largura do próprio texto (sem isso, a pill fica na largura da "by app" e corta a sincronia)
-                addView(ui.pill("$format  ·  $kind" + if (converted) "  ·  Converted to $format" else "", syncTone), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                syncPill = ui.pill("$format  ·  $kind" + if (converted) "  ·  Converted to $format" else "", syncTone)
+                addView(syncPill)
                 val byApp = hasFile && if (isTtml) com.vidal.ttmldownloader.lyrics.AppMark.inTtml(text) else com.vidal.ttmldownloader.lyrics.AppMark.inLrc(text)
                 if (byApp) addView(ui.pill("by app", com.vidal.ttmldownloader.ui.Tone(ui.alpha(p.primary, 0.12f), p.primary)).apply {
                     contentDescription = "Downloaded by TTML Downloader"
-                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
-            }, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
+                })
+            }, ui.lp().apply { topMargin = ui.dp(6) })
         }
         val cover = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -333,7 +343,7 @@ class LyricsPreviewActivity : Activity() {
         loadTagTitle(titleView, audio)
         val top = ui.vertical().apply {
             addView(bar)
-            addView(TitleBlock(context, cover, texts, titleView, ui.dp(13), ui.dp(COVER_DP)), ui.lp().apply {
+            addView(TitleBlock(context, cover, texts, titleView, ui.dp(13), ui.dp(COVER_DP), syncPill), ui.lp().apply {
                 leftMargin = ui.dp(20); rightMargin = ui.dp(20); topMargin = ui.dp(6); bottomMargin = ui.dp(10)
             })
         }
@@ -765,17 +775,30 @@ class LyricsPreviewActivity : Activity() {
         @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
 
+    /** Quanto a caixa do download cresceu: 0 = tamanho do botão; 1 = todo o espaço livre da barra. */
+    private var dlGrow = 0f
+    private var dlGrowAnim: android.animation.ValueAnimator? = null
+
     /**
-     * Botão ↔ barra, no mesmo lugar e do mesmo tamanho: o botão some e a barra aparece (ou o
-     * contrário). O botão fica invisível (não sai do layout), então a caixa não muda de tamanho.
+     * Botão ↔ barra. Começando, o botão some e a caixa cresce com uma mola até ocupar o espaço entre
+     * o voltar e o apagar, com a barra aparecendo; no fim (sem letra nova), a caixa encolhe de volta
+     * e o botão reaparece.
      */
     private fun showDownloadBar(show: Boolean) {
         val (out, inn) = if (show) dlButton to dlProgress else dlProgress to dlButton
         out.animate().cancel(); inn.animate().cancel()
-        out.animate().alpha(0f).setDuration(120).withEndAction { out.visibility = if (out === dlButton) View.INVISIBLE else View.GONE }.start()
+        out.animate().alpha(0f).setStartDelay(0).setDuration(120).withEndAction { out.visibility = if (out === dlButton) View.INVISIBLE else View.GONE }.start()
         inn.visibility = View.VISIBLE
-        inn.animate().alpha(1f).setStartDelay(80).setDuration(200).withEndAction(null).start()
+        // Encolhendo, o botão só volta perto do fim, quando a caixa já está quase no tamanho dele
+        inn.animate().alpha(1f).setStartDelay(if (show) 80 else 260).setDuration(200).withEndAction(null).start()
         dlButton.isEnabled = !show
+        dlGrowAnim?.cancel()
+        dlGrowAnim = android.animation.ValueAnimator.ofFloat(dlGrow, if (show) 1f else 0f).apply {
+            duration = 500
+            interpolator = com.vidal.ttmldownloader.ui.Motion.spatial(500)
+            addUpdateListener { dlGrow = it.animatedValue as Float; dlBox.requestLayout() }
+            start()
+        }
     }
 
     private fun deleteLyrics() {

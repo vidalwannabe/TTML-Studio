@@ -10,8 +10,10 @@ import android.widget.TextView
 
 /**
  * Capa e textos lado a lado no topo da tela de letra. A capa (quadrado de cantos arredondados) fica
- * à esquerda, com o tamanho fixo [coverSize], alinhada em cima com o título; os textos podem
- * passar da altura dela.
+ * à esquerda, alinhada em cima com o título. O lado dela é a altura dos textos até a base da pill de
+ * formato ([anchor]) como se o título tivesse 2 linhas: com título de 2 linhas, a base da capa fica
+ * na altura da base da pill; com 1 linha, a capa tem o mesmo tamanho (a pill fica mais acima). Sem
+ * pill, o lado é [coverSize].
  *
  * Regra do título ([title]): até [MAX_LINES] linhas no tamanho cheio ([MAX_SP]); se não couber,
  * diminui de 1 em 1 sp até [MIN_SP]; se ainda não couber, termina em "…" (a tela mostra o título
@@ -24,6 +26,7 @@ internal class TitleBlock(
     private val title: TextView,
     private val gap: Int,
     private val coverSize: Int,
+    private val anchor: View? = null,
 ) : ViewGroup(ctx) {
 
     init {
@@ -55,15 +58,54 @@ internal class TitleBlock(
         if (kotlin.math.abs(title.textSize - px) > 0.5f) title.setTextSize(TypedValue.COMPLEX_UNIT_PX, px)
     }
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val width = MeasureSpec.getSize(widthMeasureSpec)
-        val side = coverSize
+    /** Mede os textos ao lado de uma capa de lado [side]. */
+    private fun measureText(width: Int, side: Int) {
         val w = maxOf(0, width - gap - side)
         fitTitle(w)
         text.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+    }
+
+    /**
+     * Lado da capa pelos textos já medidos: do topo até a base da [anchor] (somando as views da
+     * coluna até a fileira dela, com as margens), mais uma linha de título quando ele tem só uma.
+     */
+    private fun sideFromText(width: Int): Int {
+        val pill = anchor ?: return coverSize
+        val col = text as? android.widget.LinearLayout ?: return coverSize
+        val row = pill.parent as? View ?: return coverSize
+        var y = col.paddingTop
+        for (i in 0 until col.childCount) {
+            val c = col.getChildAt(i)
+            if (c.visibility == GONE) continue
+            val lp = c.layoutParams as? MarginLayoutParams
+            if (c === row) { y += (lp?.topMargin ?: 0) + pill.measuredHeight; break }
+            y += (lp?.topMargin ?: 0) + c.measuredHeight + (lp?.bottomMargin ?: 0)
+        }
+        val layout = title.layout
+        if (layout != null && layout.lineCount == 1) y += layout.getLineBottom(0) - layout.getLineTop(0)
+        // Nunca menor que 72 dp nem maior que 45% da largura (títulos longos com fonte pequena)
+        val dp = resources.displayMetrics.density
+        return y.coerceIn((72 * dp).toInt(), maxOf((72 * dp).toInt(), (width * 0.45f).toInt()))
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        // A largura dos textos depende da capa e a capa, da altura dos textos: duas passadas
+        // (começando pelo lado da última medida) bastam para estabilizar
+        var side = if (lastSide > 0) lastSide else coverSize
+        for (pass in 0 until 3) {
+            measureText(width, side)
+            val next = sideFromText(width)
+            if (kotlin.math.abs(next - side) <= 1) break
+            side = next
+            if (pass == 2) measureText(width, side)
+        }
+        lastSide = side
         cover.measure(MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY))
         setMeasuredDimension(width, maxOf(side, text.measuredHeight))
     }
+
+    private var lastSide = 0
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val side = cover.measuredWidth

@@ -179,11 +179,53 @@ object NowPlaying {
      * Pausado, continua o mesmo player (o cartão não some ao pausar).
      */
     private fun refresh() {
-        val list = watched.map { it.first }
+        // Streaming não conta: o Now playing é só para arquivos do aparelho
+        val list = watched.map { it.first }.filter { !streaming(it) }
         val token = current?.controller?.sessionToken
         val c = list.firstOrNull { playing(it.playbackState?.state) && titleOf(it.metadata) != null }
             ?: list.firstOrNull { it.sessionToken == token && titleOf(it.metadata) != null }
         publish(c?.let { toTrack(it) })
+    }
+
+    /**
+     * Apps que só tocam streaming (nunca um arquivo do aparelho). Apps que também tocam arquivos
+     * locais (YouTube Music, Spotify, Amazon Music) não entram aqui: neles, decide o endereço da
+     * música ([streamAddress]).
+     */
+    private val STREAM_ONLY = setOf(
+        "com.google.android.youtube",          // YouTube
+        "com.apple.android.music",             // Apple Music
+        "deezer.android.app",                  // Deezer
+        "com.aspiro.tidal",                    // Tidal
+        "com.soundcloud.android",              // SoundCloud
+        "com.pandora.android",                 // Pandora
+        "com.android.chrome",                  // navegadores
+        "com.chrome.beta",
+        "com.sec.android.app.sbrowser",
+        "org.mozilla.firefox",
+        "com.microsoft.emmx",
+        "com.brave.browser",
+        "com.opera.browser",
+    )
+
+    /**
+     * Endereço que mostra que a música vem da internet: http(s) ou o endereço de faixa do Spotify
+     * (os arquivos locais do Spotify são "spotify:local:…"). Endereços locais (content://, file://,
+     * caminhos) e players que não informam nada passam.
+     */
+    private fun streamAddress(s: String?): Boolean {
+        val v = s?.trim()?.lowercase() ?: return false
+        if (v.startsWith("http://") || v.startsWith("https://")) return true
+        if (v.startsWith("spotify:")) return !v.startsWith("spotify:local:")
+        return false
+    }
+
+    /** O player está tocando streaming (app só de streaming ou endereço da internet). */
+    private fun streaming(c: MediaController): Boolean {
+        if (c.packageName in STREAM_ONLY) return true
+        val m = c.metadata ?: return false
+        return streamAddress(m.getString(MediaMetadata.METADATA_KEY_MEDIA_URI)) ||
+            streamAddress(m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID))
     }
 
     private fun playing(state: Int?) = state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING

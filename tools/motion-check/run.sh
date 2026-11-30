@@ -22,6 +22,7 @@ SCENES=(
   "selection|expand:0@1200 select:0@900 select:1@900 clear@1200 expand:0@1300"
   "chips|chip:ttml@1200 chip:word@1200 chip:ttml@1200 chip:word@1200 chip:with@1200 chip:all@1200"
   "sort|sort@1300 sort@1300"
+  "sort_menu|sort_menu@900 sort_toggle@1000 sort_toggle@1000 sort_close@800"
   "groups|expand:0@1300 expand:0@1300"
   "scroll|scroll:500@1300 top@1500"
 )

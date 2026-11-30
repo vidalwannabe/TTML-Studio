@@ -14,7 +14,8 @@ import com.vidal.ttmldownloader.nowplaying.NowPlayingTrack
  *
  * Cenas: np_show, np_next, np_lyrics, np_download, np_hide (cartão Now playing com música de
  * exemplo); progress, report, report_cat <nome>, idle (cartão do download, sem baixar nada);
- * select <n>, clear (seleção); chip <chave>; sort; expand <n> (abre ou fecha o grupo n da tela);
+ * select <n>, clear (seleção); chip <chave>; sort; sort_menu, sort_toggle, sort_close (menu de
+ * ordenação); expand <n> (abre ou fecha o grupo n da tela);
  * scroll <dp>, top (rolagem); reset (volta tudo ao normal).
  */
 internal object MotionLab {
@@ -41,6 +42,10 @@ internal object MotionLab {
             "clear" -> adapter.clearSelection()
             "chip" -> arg?.let { chipBar.labClick(it) }
             "sort" -> { adapter.setSort(adapter.sort, !adapter.ascending); header.saveSort() }
+            "sort_menu" -> header.showSortMenu(sortButton)
+            // Toca no lado não escolhido do crescente/decrescente do menu aberto
+            "sort_toggle" -> header.labSortOptions?.getChildAt(if (adapter.ascending) 1 else 0)?.performClick()
+            "sort_close" -> { header.labSortPopup?.dismiss(); header.labSortPopup = null; header.labSortOptions = null }
             "expand" -> {
                 val n = arg?.toIntOrNull() ?: 0
                 (0 until list.childCount).map { list.getChildAt(it) }

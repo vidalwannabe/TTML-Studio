@@ -6,6 +6,9 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "3.80" to listOf(
+            "Now playing only follows songs playing from files on your device. Streaming apps and streamed tracks (Spotify, YouTube, Apple Music and others) are ignored.",
+        ),
         "3.73" to listOf(
             "The lyrics screen has a download button next to delete: it downloads the lyrics for that song again and replaces the current ones, even with Download and replace off. The button shows the download progress, and the new lyrics appear right away on the same screen. If nothing is found, the current lyrics stay.",
             "The lyrics screen shows \"by app\" next to the lyrics format when the app downloaded those lyrics.",

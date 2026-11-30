@@ -80,17 +80,12 @@ internal class LibraryHeader(private val a: MainActivity) {
             libraryHeader = ui.vertical()
             addView(libraryHeader)
             libraryHeader.addView(ui.horizontal().apply {
-                setPadding(ui.dp(4), ui.dp(4), ui.dp(4), 0)
+                // Sem folga à direita, como a linha do nome do app: o grupo Rescan + Settings desce
+                // reto, sem ir para o lado
+                setPadding(ui.dp(4), ui.dp(4), 0, 0)
                 gravity = Gravity.CENTER_VERTICAL
                 // "Songs" grande, na tipografia "emphasized"
                 addView(ui.text("Songs", 34f, p.onSurface, ui.display).apply { letterSpacing = -0.01f }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                // Indicador de carregamento do M3 Expressive (forma de "sol") durante o scan
-                scanSpinner = ImageView(context).apply {
-                    setImageDrawable(com.vidal.ttmldownloader.ui.LoadingDrawable(p.primary))
-                    visibility = View.GONE
-                    contentDescription = "Looking for songs"
-                }
-                addView(scanSpinner, LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)))
                 // Rescan e Settings que aparecem nesta linha quando a do nome do app sai ao rolar
                 // Mesmo tamanho dos de cima (48 dp): o grupo desce sem mudar de tamanho. As margens
                 // negativas mantêm a altura da linha do "Songs"
@@ -223,6 +218,8 @@ internal class LibraryHeader(private val a: MainActivity) {
         val toggle = android.widget.FrameLayout(a).apply {
             background = ui.rounded(p.surfaceVariant, 50)
             setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
+            // O trilho corta o que passar dele (o fundo nunca aparece por cima da borda)
+            clipToOutline = true
         }
         val indicator = View(a).apply { background = ui.rounded(p.secondaryContainer, 50) }
         val options = ui.horizontal()
@@ -234,16 +231,28 @@ internal class LibraryHeader(private val a: MainActivity) {
             for ((asc, icon, label) in parts) {
                 val on = adapter.ascending == asc
                 val fg = if (on) p.onSecondaryContainer else p.onSurfaceVariant
-                icon.drawable?.setTint(fg); label.setTextColor(fg)
                 (icon.parent as View).contentDescription = label.text.toString() + if (on) ", selected" else ""
+                // Deslizando, texto e ícone mudam de cor aos poucos, junto com o fundo
+                (label.getTag(R.id.bg_anim) as? android.animation.Animator)?.cancel()
+                val from = label.currentTextColor
+                if (!animate || from == fg) { icon.drawable?.setTint(fg); label.setTextColor(fg); continue }
+                val argb = android.animation.ArgbEvaluator()
+                label.setTag(R.id.bg_anim, android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 250
+                    addUpdateListener {
+                        val c = argb.evaluate(it.animatedFraction, from, fg) as Int
+                        icon.drawable?.setTint(c); label.setTextColor(c)
+                    }
+                    start()
+                })
             }
             val half = options.width / 2
             if (half == 0) return
             val x = if (adapter.ascending) 0f else half.toFloat()
             indicator.animate().cancel()
-            // Desliza com uma mola elástica (M3 Expressive)
-            if (animate) indicator.animate().translationX(x).setDuration(400)
-                .setInterpolator(com.vidal.ttmldownloader.ui.Motion.bouncy(400)).start()
+            // Desliza com a mola espacial (M3 Expressive): a elástica passava da borda do trilho
+            if (animate) indicator.animate().translationX(x).setDuration(450)
+                .setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(450)).start()
             else indicator.translationX = x
         }
         for ((asc, label, icon) in listOf(Triple(true, "Ascending", R.drawable.ic_arrow_up), Triple(false, "Descending", R.drawable.ic_arrow_down))) {
@@ -252,8 +261,9 @@ internal class LibraryHeader(private val a: MainActivity) {
             parts += Triple(asc, iconView, labelView)
             options.addView(ui.horizontal().apply {
                 gravity = Gravity.CENTER
-                isClickable = true
-                background = ui.touchable(0x00000000, 50, p.onSurface)
+                // Sem efeito de toque (era uma segunda pill escura por cima do fundo que desliza): o
+                // próprio fundo mostra o toque
+                isClickable = true; isFocusable = true
                 setPadding(ui.dp(8), ui.dp(8), ui.dp(10), ui.dp(8))
                 addView(iconView); addView(ui.hgap(6)); addView(labelView)
                 setOnClickListener {
@@ -290,7 +300,12 @@ internal class LibraryHeader(private val a: MainActivity) {
             }, ui.lp().apply { topMargin = ui.dp(2) })
         }
         popup.showAsDropDown(anchor, anchor.width - ui.dp(264), ui.dp(6))
+        labSortPopup = popup; labSortOptions = options
     }
+
+    /** Menu de ordenação aberto e os dois lados do crescente/decrescente (laboratório de movimento). */
+    internal var labSortPopup: android.widget.PopupWindow? = null
+    internal var labSortOptions: LinearLayout? = null
 
     /** Contagem à direita do resumo: aparece só durante o scan, depois da primeira leitura. */
     fun showScanCount(): Unit = with(a) {
@@ -304,7 +319,6 @@ internal class LibraryHeader(private val a: MainActivity) {
     fun renderLibrary(): Unit = with(a) {
         npCard.render()
         val n = tracks.size
-        ui.fade(scanSpinner, scanning)
         showScanCount()
         val kind = if (scanning) 0 else if (n == 0) 1 else 2
         val summary = when {

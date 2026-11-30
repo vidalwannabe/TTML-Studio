@@ -96,7 +96,6 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
     internal lateinit var progressDetail: TextView
     internal lateinit var librarySummary: TextView
     internal lateinit var scanCount: TextView
-    internal lateinit var scanSpinner: ImageView
     /** Campo de busca do cabeçalho fixo. */
     internal lateinit var searchBox: android.widget.EditText
     /** Faixa da cor do fundo atrás da barra de status (o cabeçalho fixo sobe por baixo dela). */
