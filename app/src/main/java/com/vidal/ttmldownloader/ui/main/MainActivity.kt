@@ -62,6 +62,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.DownloadService
@@ -142,6 +143,8 @@ class MainActivity : ComponentActivity() {
     private var pinTopUntil = 0L
     private var pinTopRequest by mutableIntStateOf(0)
     private var listStateRef: LazyListState? = null
+    private var npStarted by mutableStateOf(false)
+    private var npHeightPxRef = 0
     private var focusManagerRef: FocusManager? = null
     private var searchBounds = Rect.Zero
     private var searchFocused = false
@@ -231,14 +234,14 @@ class MainActivity : ComponentActivity() {
             pinTopUntil = SystemClock.uptimeMillis() + 1500
             pinTopRequest++
         }
-        NowPlaying.start(this)
+        npStarted = NowPlaying.start(this)
         val newTags = prefs.getBoolean("byTags", false)
         if (library.updateByTags(newTags)) {
             byTags = newTags
             loadTags(refresh = false)
         }
         Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
-        syncTracksFromJob()
+        if (!settling) syncTracksFromJob()
         val busyNow = Job.running || ScanJob.running || deleting || settling
         if (Job.needsRescan && !busyNow) {
             Job.needsRescan = false
@@ -249,9 +252,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        leftAtTop = listStateRef?.let { it.firstVisibleItemIndex == 0 && it.firstVisibleItemScrollOffset == 0 } == true
+        leftAtTop = listStateRef?.let {
+            (it.firstVisibleItemIndex == 0 && it.firstVisibleItemScrollOffset == 0) ||
+                (it.firstVisibleItemIndex == 1 && npHeightPxRef == 0 && it.firstVisibleItemScrollOffset == 0)
+        } == true
         super.onStop()
-        NowPlaying.stop()
+        if (npStarted) {
+            npStarted = false
+            NowPlaying.stop()
+        }
         Updater.onScreenStop(this)
     }
 
@@ -683,18 +692,21 @@ class MainActivity : ComponentActivity() {
             if (jobState.running) scheduleChipRecount() else recountChips()
         }
 
-        LaunchedEffect(pinTopRequest, rows.size, nowPlaying?.key) {
+        var headerHeightPx by remember { mutableIntStateOf(0) }
+        var npHeightPx by remember { mutableIntStateOf(0) }
+        var dockHeightPx by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(pinTopRequest, rows.size, nowPlaying?.key, headerHeightPx) {
             if (SystemClock.uptimeMillis() < pinTopUntil) listState.scrollToItem(0)
         }
 
-        var headerHeightPx by remember { mutableIntStateOf(0) }
-        var collapseLimitPx by remember { mutableIntStateOf(0) }
-        var dockHeightPx by remember { mutableIntStateOf(0) }
-
         val scrolledPx by remember {
             derivedStateOf {
-                if (listState.firstVisibleItemIndex == 0) listState.firstVisibleItemScrollOffset.toFloat()
-                else Float.MAX_VALUE
+                when (listState.firstVisibleItemIndex) {
+                    0 -> listState.firstVisibleItemScrollOffset.toFloat()
+                    1 -> (npHeightPx + listState.firstVisibleItemScrollOffset).toFloat()
+                    else -> Float.MAX_VALUE
+                }
             }
         }
 
@@ -702,8 +714,11 @@ class MainActivity : ComponentActivity() {
         val lyricsDone = remember(allTracks, renderTick) { allTracks.all { it.lyricsRead } }
         val ttmlCount = remember(allTracks, renderTick) { allTracks.count { it.ttmlId != null } }
         val lrcCount = remember(allTracks, renderTick) { allTracks.count { it.lrcId != null } }
+        val activeKeys = remember(activeFilter, multiFilters) {
+            if (multiFilters.isEmpty()) setOf(activeFilter.key) else multiFilters.map { it.key }.toSet()
+        }
 
-        val topListPadding = (headerHeightPx - if (folders.isNotEmpty() && collapseLimitPx > 0) 0 else 0).coerceAtLeast(0)
+        val topListPadding = headerHeightPx.coerceAtLeast(0)
 
         Box(Modifier.fillMaxSize().background(surfaces.screen)) {
             TrackList(
@@ -720,8 +735,12 @@ class MainActivity : ComponentActivity() {
                 byTags = byTags,
                 canSelect = !jobState.running,
                 renderTick = renderTick,
-                nowPlaying = nowPlaying,
+                nowPlaying = if (npStarted) nowPlaying else null,
                 covers = covers,
+                onNowPlayingHeightChanged = { h ->
+                    npHeightPx = h
+                    npHeightPxRef = h
+                },
                 onToggleOpen = { key ->
                     val opened = library.toggleOpen(key)
                     if (opened) {
@@ -779,7 +798,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onToggleFilter = { toggleFilter(it) },
                 onMeasuredHeight = { headerHeightPx = it },
-                onCollapseLimit = { collapseLimitPx = it },
+                onCollapseLimit = {},
             )
 
             // Faixa opaca atrás da barra de status (a linha do nome do app passa por baixo dela)
@@ -795,7 +814,7 @@ class MainActivity : ComponentActivity() {
             DownloadDock(
                 hasFolders = folders.isNotEmpty(),
                 scanning = scanning,
-                activeKeys = library.activeKeys,
+                activeKeys = activeKeys,
                 selectedCount = selectedKeys.size,
                 jobState = jobState,
                 reportCat = reportCat,
@@ -859,6 +878,7 @@ class MainActivity : ComponentActivity() {
         if (askGroupingDialog) {
             AlertDialog(
                 onDismissRequest = {},
+                properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
                 title = { Text("How should songs be grouped?") },
                 text = {
                     Text(

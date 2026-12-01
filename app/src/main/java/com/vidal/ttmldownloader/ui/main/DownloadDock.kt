@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,6 +107,10 @@ internal fun DownloadDock(
         else -> Panel.NONE
     }
     val visible = hasFolders && (running || selectedCount > 0 || panelMode != Panel.NONE)
+
+    LaunchedEffect(visible) {
+        if (!visible) onHeightChanged(0)
+    }
 
     AnimatedVisibility(
         visible = visible,

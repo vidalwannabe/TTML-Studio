@@ -2,6 +2,8 @@ package com.vidal.ttmldownloader.ui.main
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -28,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,7 +89,7 @@ internal fun FilterChipRows(
     Column(Modifier.fillMaxWidth()) {
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 6.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(top, key = { it.key }) { f ->
@@ -101,7 +104,11 @@ internal fun FilterChipRows(
                     countAlpha = countFade.value,
                     nf = nf,
                     onClick = { onToggle(f) },
-                    modifier = Modifier.animateItem(),
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = motion.defaultEffectsSpec(),
+                        placementSpec = motion.defaultSpatialSpec(),
+                        fadeOutSpec = motion.fastEffectsSpec(),
+                    ),
                 )
             }
         }
@@ -112,7 +119,7 @@ internal fun FilterChipRows(
         ) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 8.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(bottom, key = { "b:${it.key}" }) { f ->
@@ -127,7 +134,11 @@ internal fun FilterChipRows(
                         countAlpha = countFade.value,
                         nf = nf,
                         onClick = { onToggle(f) },
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = motion.defaultEffectsSpec(),
+                            placementSpec = motion.defaultSpatialSpec(),
+                            fadeOutSpec = motion.fastEffectsSpec(),
+                        ),
                     )
                 }
             }
@@ -149,8 +160,11 @@ private fun ChipItem(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
     val view = LocalView.current
-    val fg = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant
+    val bg by animateColorAsState(if (selected) colors.secondaryContainer else Color.Transparent, motion.fastEffectsSpec(), label = "chip bg")
+    val fg by animateColorAsState(if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant, motion.fastEffectsSpec(), label = "chip fg")
+    val border by animateColorAsState(if (selected) Color.Transparent else colors.outline, motion.fastEffectsSpec(), label = "chip border")
     val desc = (if (loading) "${filter.label}, ${nf.format(count)} so far, checking files" + (infoPercent?.let { ", $it percent" } ?: "") else filter.label) +
         if (selected) ", selected" else ""
     FilterChip(
@@ -161,21 +175,21 @@ private fun ChipItem(
         },
         shape = RoundedCornerShape(12.dp),
         colors = FilterChipDefaults.filterChipColors(
-            containerColor = Color.Transparent,
-            labelColor = colors.onSurfaceVariant,
-            iconColor = colors.onSurfaceVariant,
-            selectedContainerColor = colors.secondaryContainer,
-            selectedLabelColor = colors.onSecondaryContainer,
-            selectedLeadingIconColor = colors.onSecondaryContainer,
-            selectedTrailingIconColor = colors.onSecondaryContainer,
+            containerColor = bg,
+            labelColor = fg,
+            iconColor = fg,
+            selectedContainerColor = bg,
+            selectedLabelColor = fg,
+            selectedLeadingIconColor = fg,
+            selectedTrailingIconColor = fg,
         ),
         border = FilterChipDefaults.filterChipBorder(
             enabled = true,
             selected = selected,
-            borderColor = colors.outline,
-            selectedBorderColor = Color.Transparent,
+            borderColor = border,
+            selectedBorderColor = border,
             borderWidth = 1.dp,
-            selectedBorderWidth = 0.dp,
+            selectedBorderWidth = 1.dp,
         ),
         leadingIcon = if (selected) {
             { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(16.dp)) }
@@ -217,6 +231,8 @@ private fun ChipItem(
                 )
             }
         },
-        modifier = modifier.semantics { contentDescription = desc },
+        modifier = modifier
+            .animateContentSize(motion.defaultSpatialSpec())
+            .semantics { contentDescription = desc },
     )
 }

@@ -34,6 +34,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -173,13 +176,15 @@ internal fun RoundReportContent(
             }
         }
 
+        var lastCat by remember { mutableStateOf<String?>(null) }
+        if (reportCat != null) lastCat = reportCat
         val maxH = (LocalConfiguration.current.screenHeightDp.dp / 2)
         AnimatedVisibility(
             visible = reportCat != null,
             enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
             exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
         ) {
-            val cat = reportCat ?: return@AnimatedVisibility
+            val cat = reportCat ?: lastCat ?: return@AnimatedVisibility
             val items = categoryTracks(cat, combos)
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(max = maxH),

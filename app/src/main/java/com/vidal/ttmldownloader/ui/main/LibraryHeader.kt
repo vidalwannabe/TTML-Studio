@@ -7,8 +7,10 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -23,10 +25,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -65,15 +70,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -85,16 +89,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.model.Filter
 import com.vidal.ttmldownloader.model.Sort
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import java.text.NumberFormat
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
@@ -142,15 +147,22 @@ internal fun PinnedLibraryHeader(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
 
+    val density = LocalDensity.current
+    val btnHeightPx = with(density) { 48.dp.roundToPx() }
+    val songsTopPadPx = with(density) { 4.dp.roundToPx() }
+
     var appRowHeightPx by remember { mutableIntStateOf(0) }
+    var songsRowHeightPx by remember { mutableIntStateOf(0) }
     val collapseFraction = if (hasFolders && appRowHeightPx > 0) (scrolledPx / appRowHeightPx).coerceIn(0f, 1f) else 0f
     val translateY = -collapseFraction * appRowHeightPx
 
-    var pinnedCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var topAnchorPos by remember { mutableStateOf(Offset.Zero) }
-    var songsAnchorPos by remember { mutableStateOf(Offset.Zero) }
-    val dx = if (hasFolders) songsAnchorPos.x - topAnchorPos.x else 0f
-    val dy = if (hasFolders) songsAnchorPos.y - topAnchorPos.y else 0f
+    val topBtnY = ((appRowHeightPx - btnHeightPx) / 2f).coerceAtLeast(0f)
+    val songsBtnY = if (hasFolders && appRowHeightPx > 0 && songsRowHeightPx > 0) {
+        val inner = (songsRowHeightPx - songsTopPadPx - btnHeightPx).coerceAtLeast(0)
+        appRowHeightPx + songsTopPadPx + inner / 2f
+    } else {
+        topBtnY
+    }
 
     // Giro do botão Rescan: 1 volta/s rodando, completa a volta com mola ao parar, 1 volta ao tocar
     val spinAngle = remember { Animatable(0f) }
@@ -174,59 +186,76 @@ internal fun PinnedLibraryHeader(
     Column(
         Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .onGloballyPositioned { pinnedCoords = it }
             .onSizeChanged { onMeasuredHeight(it.height) }
             .graphicsLayer { translationY = translateY }
-            .background(surfaces.screen),
+            .background(surfaces.screen)
+            .statusBarsPadding(),
     ) {
-        // Linha do nome do app (sobe sob a barra de status; o grupo Rescan + Settings desce reto)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .zIndex(1f)
-                .onSizeChanged {
-                    appRowHeightPx = it.height
-                    onCollapseLimit(it.height)
+        // Linha do nome do app e linha do "Songs" compartilham um Box para o grupo Rescan + Settings nunca sair dos limites do pai
+        Box(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged {
+                            appRowHeightPx = it.height
+                            onCollapseLimit(it.height)
+                        }
+                        .padding(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.weight(1f).graphicsLayer { alpha = 1f - collapseFraction },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Image(painterResource(R.drawable.ic_logo), contentDescription = appName, modifier = Modifier.size(44.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            BasicText(
+                                appName,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    color = colors.onSurface,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                maxLines = 1,
+                                autoSize = TextAutoSize.StepBased(minFontSize = 15.sp, maxFontSize = 20.sp, stepSize = 1.sp),
+                            )
+                            Text(
+                                "Synced lyrics for your music",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(if (hasFolders) 114.dp else 60.dp).height(48.dp))
                 }
-                .padding(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                Modifier.weight(1f).graphicsLayer { alpha = 1f - collapseFraction },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Image(painterResource(R.drawable.ic_logo), contentDescription = appName, modifier = Modifier.size(44.dp))
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    BasicText(
-                        appName,
-                        style = MaterialTheme.typography.titleLarge.copy(
+
+                if (hasFolders) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { songsRowHeightPx = it.height }
+                            .padding(start = 20.dp, top = 4.dp, end = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Songs",
+                            style = MaterialTheme.typography.displaySmallEmphasized.copy(fontSize = 34.sp, letterSpacing = (-0.01).em),
                             color = colors.onSurface,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        maxLines = 1,
-                        autoSize = TextAutoSize.StepBased(minFontSize = 15.sp, maxFontSize = 20.sp, stepSize = 1.sp),
-                    )
-                    Text(
-                        "Synced lyrics for your music",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(114.dp).height(48.dp))
+                    }
                 }
             }
+
             Box(
                 Modifier
-                    .onGloballyPositioned { c ->
-                        val p = pinnedCoords
-                        if (p != null && p.isAttached && c.isAttached) topAnchorPos = p.localPositionOf(c, Offset.Zero)
-                    }
-                    .graphicsLayer {
-                        translationX = dx * collapseFraction
-                        translationY = dy * collapseFraction
-                    },
+                    .align(Alignment.TopEnd)
+                    .padding(end = 16.dp)
+                    .offset { IntOffset(0, (topBtnY + (songsBtnY - topBtnY) * collapseFraction).roundToInt()) },
             ) {
                 HeaderButtonGroup(
                     hasFolders = hasFolders,
@@ -245,30 +274,7 @@ internal fun PinnedLibraryHeader(
         }
 
         if (hasFolders) {
-            Column(Modifier.fillMaxWidth().zIndex(0f)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, top = 4.dp, end = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "Songs",
-                        style = MaterialTheme.typography.displaySmallEmphasized.copy(fontSize = 34.sp, letterSpacing = (-0.01).em),
-                        color = colors.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    // Espaço reservado do mesmo tamanho do grupo do topo, para o grupo deslizar até aqui
-                    Box(
-                        Modifier
-                            .width(106.dp)
-                            .height(48.dp)
-                            .onGloballyPositioned { c ->
-                                val p = pinnedCoords
-                                if (p != null && p.isAttached && c.isAttached) songsAnchorPos = p.localPositionOf(c, Offset.Zero)
-                            },
-                    )
-                }
-
+            Column(Modifier.fillMaxWidth()) {
                 // Resumo e contagem do scan
                 val summaryKind = if (scanning) 0 else if (trackCount == 0) 1 else 2
                 val summaryText = when (summaryKind) {
@@ -277,7 +283,7 @@ internal fun PinnedLibraryHeader(
                     else -> buildSummary(trackCount, ttmlCount, lrcCount, colors.onSurface, nf)
                 }
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, top = 2.dp, end = 20.dp),
+                    Modifier.fillMaxWidth().heightIn(min = 24.dp).padding(start = 20.dp, top = 2.dp, end = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.weight(1f)) {
@@ -326,7 +332,7 @@ internal fun PinnedLibraryHeader(
                             .onGloballyPositioned { onSearchBoundsChanged(it.boundsInWindow()) },
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp),
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(painterResource(R.drawable.ic_search), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
@@ -353,7 +359,11 @@ internal fun PinnedLibraryHeader(
                                         .onFocusChanged { onSearchFocusChanged(it.isFocused) },
                                 )
                             }
-                            if (query.isNotEmpty()) {
+                            AnimatedVisibility(
+                                visible = query.isNotEmpty(),
+                                enter = fadeIn(motion.fastEffectsSpec()) + expandHorizontally(motion.defaultSpatialSpec()),
+                                exit = fadeOut(motion.fastEffectsSpec()) + shrinkHorizontally(motion.defaultSpatialSpec()),
+                            ) {
                                 IconButton(
                                     onClick = { onQueryChange("") },
                                     shapes = IconButtonDefaults.shapes(),
@@ -361,9 +371,8 @@ internal fun PinnedLibraryHeader(
                                 ) {
                                     Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear search", tint = colors.onSurfaceVariant)
                                 }
-                            } else {
-                                Spacer(Modifier.size(40.dp))
                             }
+                            if (query.isEmpty()) Spacer(Modifier.width(10.dp))
                         }
                     }
                     Spacer(Modifier.width(8.dp))
@@ -472,7 +481,7 @@ private fun HeaderButtonGroup(
                         disabledContainerColor = rescanBg,
                         disabledContentColor = rescanFg,
                     ),
-                    modifier = Modifier.animateWidth(iRescan).size(width = 52.dp, height = 48.dp),
+                    modifier = Modifier.animateWidth(iRescan).height(48.dp).widthIn(min = 52.dp),
                 ) {
                     Icon(
                         painterResource(R.drawable.ic_refresh),
@@ -493,7 +502,7 @@ private fun HeaderButtonGroup(
                         containerColor = colors.tertiaryContainer,
                         contentColor = colors.onTertiaryContainer,
                     ),
-                    modifier = Modifier.animateWidth(iSettings).size(width = 52.dp, height = 48.dp),
+                    modifier = Modifier.animateWidth(iSettings).height(48.dp).widthIn(min = 52.dp),
                 ) {
                     Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
                 }
@@ -516,13 +525,14 @@ private fun SortDropdownMenu(
 ) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
+    val motion = MaterialTheme.motionScheme
 
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         containerColor = surfaces.card,
-        modifier = Modifier.width(264.dp),
+        modifier = Modifier.width(272.dp),
     ) {
         Surface(
             shape = CircleShape,
@@ -531,11 +541,21 @@ private fun SortDropdownMenu(
         ) {
             val iAsc = remember { MutableInteractionSource() }
             val iDesc = remember { MutableInteractionSource() }
-            val dirColors = ToggleButtonDefaults.colors(
-                containerColor = Color.Transparent,
-                contentColor = colors.onSurfaceVariant,
-                checkedContainerColor = colors.secondaryContainer,
-                checkedContentColor = colors.onSecondaryContainer,
+            val ascBg by animateColorAsState(if (ascending) colors.secondaryContainer else Color.Transparent, motion.fastEffectsSpec(), label = "asc_bg")
+            val ascFg by animateColorAsState(if (ascending) colors.onSecondaryContainer else colors.onSurfaceVariant, motion.fastEffectsSpec(), label = "asc_fg")
+            val descBg by animateColorAsState(if (!ascending) colors.secondaryContainer else Color.Transparent, motion.fastEffectsSpec(), label = "desc_bg")
+            val descFg by animateColorAsState(if (!ascending) colors.onSecondaryContainer else colors.onSurfaceVariant, motion.fastEffectsSpec(), label = "desc_fg")
+            val ascColors = ToggleButtonDefaults.colors(
+                containerColor = ascBg,
+                contentColor = ascFg,
+                checkedContainerColor = ascBg,
+                checkedContentColor = ascFg,
+            )
+            val descColors = ToggleButtonDefaults.colors(
+                containerColor = descBg,
+                contentColor = descFg,
+                checkedContainerColor = descBg,
+                checkedContentColor = descFg,
             )
             ButtonGroup(
                 overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
@@ -548,7 +568,7 @@ private fun SortDropdownMenu(
                             checked = ascending,
                             onCheckedChange = { if (!ascending) onToggleDir(true) },
                             shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                            colors = dirColors,
+                            colors = ascColors,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             interactionSource = iAsc,
                             modifier = Modifier.weight(1f).animateWidth(iAsc),
@@ -566,7 +586,7 @@ private fun SortDropdownMenu(
                             checked = !ascending,
                             onCheckedChange = { if (ascending) onToggleDir(false) },
                             shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                            colors = dirColors,
+                            colors = descColors,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             interactionSource = iDesc,
                             modifier = Modifier.weight(1f).animateWidth(iDesc),

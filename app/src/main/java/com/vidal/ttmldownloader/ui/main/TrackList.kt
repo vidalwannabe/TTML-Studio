@@ -4,7 +4,11 @@ import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -43,6 +47,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
@@ -51,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -59,6 +66,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -110,6 +118,7 @@ internal fun TrackList(
     renderTick: Long,
     nowPlaying: NowPlayingTrack?,
     covers: CoverLoader,
+    onNowPlayingHeightChanged: (Int) -> Unit,
     onToggleOpen: (String) -> Unit,
     onToggleSong: (Track) -> Unit,
     onToggleGroup: (List<Track>) -> Unit,
@@ -118,6 +127,7 @@ internal fun TrackList(
     onPickFolders: () -> Unit,
 ) {
     val density = LocalDensity.current
+    val motion = MaterialTheme.motionScheme
     val topDp = with(density) { topPaddingPx.toDp() }
     val bottomDp = with(density) { bottomPaddingPx.toDp() }
     val selecting = selectedKeys.isNotEmpty()
@@ -133,15 +143,17 @@ internal fun TrackList(
         ),
     ) {
         item(key = "now_playing") {
-            NowPlayingCard(
-                nowPlaying = nowPlaying,
-                tracks = allTracks,
-                byTags = byTags,
-                renderTick = renderTick,
-                covers = covers,
-                onOpenLyrics = { t -> onOpenLyrics(t, true) },
-                onDownloadOne = onDownloadOne,
-            )
+            Box(Modifier.fillMaxWidth().onSizeChanged { onNowPlayingHeightChanged(it.height) }) {
+                NowPlayingCard(
+                    nowPlaying = nowPlaying,
+                    tracks = allTracks,
+                    byTags = byTags,
+                    renderTick = renderTick,
+                    covers = covers,
+                    onOpenLyrics = { t -> onOpenLyrics(t, true) },
+                    onDownloadOne = onDownloadOne,
+                )
+            }
         }
 
         itemsIndexed(rows, key = { _, r -> r.stableKey }) { index, row ->
@@ -152,6 +164,11 @@ internal fun TrackList(
                 segIdx == 0 -> 10.dp // início de grupo
                 else -> 3.dp // dentro do grupo
             }
+            val itemAnim = Modifier.animateItem(
+                fadeInSpec = motion.defaultEffectsSpec(),
+                placementSpec = motion.defaultSpatialSpec(),
+                fadeOutSpec = motion.fastEffectsSpec(),
+            )
             when (row) {
                 is Library.Row.Group -> GroupRow(
                     row = row,
@@ -168,7 +185,7 @@ internal fun TrackList(
                     covers = covers,
                     onToggleOpen = { onToggleOpen(row.key) },
                     onToggleGroup = { onToggleGroup(row.tracks) },
-                    modifier = Modifier.animateItem(),
+                    modifier = itemAnim,
                 )
                 is Library.Row.Song -> SongRow(
                     row = row,
@@ -181,7 +198,7 @@ internal fun TrackList(
                     renderTick = renderTick,
                     onToggleSong = { onToggleSong(row.track) },
                     onOpenLyrics = { onOpenLyrics(row.track, false) },
-                    modifier = Modifier.animateItem(),
+                    modifier = itemAnim,
                 )
             }
         }
@@ -255,7 +272,8 @@ private fun GroupRow(
     @Suppress("UNUSED_EXPRESSION")
     renderTick
 
-    Box(modifier.fillMaxWidth().padding(start = (14 * row.depth).dp, top = topGap)) {
+    val gap by animateDpAsState(topGap, motion.defaultSpatialSpec(), label = "group top gap")
+    Box(modifier.fillMaxWidth().padding(start = (14 * row.depth).dp, top = gap.coerceAtLeast(0.dp))) {
         SegmentedListItem(
             onClick = { if (selecting) onToggleGroup() else onToggleOpen() },
             onLongClick = if (canSelect) {
@@ -264,7 +282,7 @@ private fun GroupRow(
                     onToggleGroup()
                 }
             } else null,
-            shapes = groupItemShapes(segIdx, segCount, big = 24.dp, small = 6.dp),
+            shapes = animatedGroupShapes(segIdx, segCount, big = 24.dp, small = 6.dp),
             colors = groupItemColors(surfaces.card),
             contentPadding = PaddingValues(start = 10.dp, top = 10.dp, end = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -370,7 +388,8 @@ private fun SongRow(
     val instrumental = !t.hasLyrics && (t.instrumental || t.state == State.INSTRUMENTAL)
     val desc = "${t.shownTitle}, $statusDesc" + (if (isSelected) ", selected" else "") + ". Long press to select"
 
-    Box(modifier.fillMaxWidth().padding(start = (14 * row.depth).dp, top = topGap)) {
+    val gap by animateDpAsState(topGap, motion.defaultSpatialSpec(), label = "song top gap")
+    Box(modifier.fillMaxWidth().padding(start = (14 * row.depth).dp, top = gap.coerceAtLeast(0.dp))) {
         SegmentedListItem(
             onClick = { if (selecting) onToggleSong() },
             onLongClick = if (canSelect) {
@@ -379,13 +398,13 @@ private fun SongRow(
                     onToggleSong()
                 }
             } else null,
-            shapes = groupItemShapes(segIdx, segCount, big = 18.dp, small = 6.dp),
+            shapes = animatedGroupShapes(segIdx, segCount, big = 18.dp, small = 6.dp),
             colors = groupItemColors(surfaces.card),
             contentPadding = PaddingValues(start = 14.dp, top = 10.dp, end = 14.dp, bottom = 10.dp),
             verticalAlignment = Alignment.Top,
             leadingContent = {
-                val bg = if (isSelected) colors.primary else badgeBg
-                val fg = if (isSelected) colors.onPrimary else badgeFg
+                val bg by animateColorAsState(if (isSelected) colors.primary else badgeBg, motion.fastEffectsSpec(), label = "song badge bg")
+                val fg by animateColorAsState(if (isSelected) colors.onPrimary else badgeFg, motion.fastEffectsSpec(), label = "song badge fg")
                 val badgeState = if (isSelected) "sel" else t.state.name
                 Box(
                     Modifier
@@ -484,29 +503,69 @@ private fun SongRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun animatedGroupShapes(segIdx: Int, segCount: Int, big: Dp, small: Dp): ListItemShapes {
+    val motion = MaterialTheme.motionScheme
+    val topTarget = if (segCount <= 1 || segIdx == 0) big else small
+    val bottomTarget = if (segCount <= 1 || segIdx == segCount - 1) big else small
+    val top by animateDpAsState(topTarget, motion.defaultSpatialSpec(), label = "group top corner")
+    val bottom by animateDpAsState(bottomTarget, motion.defaultSpatialSpec(), label = "group bottom corner")
+    val rest = RoundedCornerShape(
+        topStart = top.coerceAtLeast(0.dp),
+        topEnd = top.coerceAtLeast(0.dp),
+        bottomStart = bottom.coerceAtLeast(0.dp),
+        bottomEnd = bottom.coerceAtLeast(0.dp),
+    )
+    val m3 = ListItemDefaults.segmentedShapes(segIdx, segCount)
+    return ListItemShapes(
+        shape = rest,
+        selectedShape = rest,
+        pressedShape = m3.pressedShape,
+        focusedShape = m3.focusedShape,
+        hoveredShape = m3.hoveredShape,
+        draggedShape = m3.draggedShape,
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SongLyricPill(format: String, kind: String, facts: Track.Facts?) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
-    val (bg, fg) = syncColors(facts, colors.onSurfaceVariant, surfaces.inset)
+    val motion = MaterialTheme.motionScheme
+    val (targetBg, targetFg) = syncColors(facts, colors.onSurfaceVariant, surfaces.inset)
+    val bg by animateColorAsState(targetBg, motion.fastEffectsSpec(), label = "lyric pill bg")
+    val fg by animateColorAsState(targetFg, motion.fastEffectsSpec(), label = "lyric pill fg")
     val sync = syncLabel(facts, kind)
     val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
 
     Surface(shape = CircleShape, color = bg) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .animateContentSize(motion.defaultSpatialSpec())
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(format, style = pillText.copy(fontWeight = FontWeight.Medium), color = fg)
             Text("·", style = pillText.copy(fontWeight = FontWeight.Medium), color = fg.copy(alpha = 0.6f), modifier = Modifier.padding(horizontal = 5.dp))
-            if (sync != null) {
-                Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.85f))
-            } else {
-                val pulse = rememberInfiniteTransition(label = "facts pulse")
-                val alpha by pulse.animateFloat(
-                    initialValue = 0.35f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
-                    label = "facts alpha",
-                )
-                Box(Modifier.width(58.dp).height(8.dp).alpha(alpha).background(fg.copy(alpha = 0.3f), CircleShape))
+            AnimatedContent(
+                targetState = sync,
+                transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+                label = "lyric pill sync",
+            ) { s ->
+                if (s != null) {
+                    Text(s, style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.85f))
+                } else {
+                    val pulse = rememberInfiniteTransition(label = "facts pulse")
+                    val alpha by pulse.animateFloat(
+                        initialValue = 0.35f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                        label = "facts alpha",
+                    )
+                    Box(Modifier.width(58.dp).height(8.dp).alpha(alpha).background(fg.copy(alpha = 0.3f), CircleShape))
+                }
             }
         }
     }
@@ -556,7 +615,8 @@ private fun songTitle(t: Track): AnnotatedString {
 internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp, corner: Dp) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
-    val bitmap by produceState<Bitmap?>(initialValue = covers.cached(t.albumKey, t.coverId), t.albumKey, t.coverId, t.docId, byTags) {
+    val cached = remember(t.albumKey, t.coverId) { covers.cached(t.albumKey, t.coverId) }
+    val bitmap by produceState<Bitmap?>(initialValue = cached, t.albumKey, t.coverId, t.docId, byTags) {
         covers.cached(t.albumKey, t.coverId)?.let {
             value = it
             return@produceState
@@ -570,21 +630,28 @@ internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp
         Modifier.size(size).clip(RoundedCornerShape(corner)).background(surfaces.inset),
         contentAlignment = Alignment.Center,
     ) {
-        val bmp = bitmap
-        if (bmp != null) {
-            Image(
-                bmp.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Icon(
-                painterResource(R.drawable.ic_music),
-                contentDescription = null,
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(if (size >= 48.dp) 24.dp else 20.dp),
-            )
+        Crossfade(
+            targetState = bitmap,
+            animationSpec = tween(if (cached != null) 0 else 180),
+            label = "track cover",
+        ) { bmp ->
+            if (bmp != null) {
+                Image(
+                    bmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        painterResource(R.drawable.ic_music),
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(if (size >= 48.dp) 24.dp else 20.dp),
+                    )
+                }
+            }
         }
     }
 }
