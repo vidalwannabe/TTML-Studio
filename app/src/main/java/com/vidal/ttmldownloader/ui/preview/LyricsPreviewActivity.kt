@@ -15,18 +15,12 @@ import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -50,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -63,6 +58,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -108,6 +104,8 @@ import com.vidal.ttmldownloader.ui.theme.groupItemShapes
 import com.vidal.ttmldownloader.update.Updater
 import com.vidal.ttmldownloader.util.SafeWrite
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -724,66 +722,101 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     /**
-     * Barra de cima: voltar (círculo tonal), Download (baixar de novo; baixando, vira uma barra de
-     * progresso que cresce até o voltar) e apagar a letra (tonal vermelho, some enquanto baixa).
+     * Barra de cima: voltar (círculo tonal), Download (baixar de novo) e apagar a letra (tonal
+     * vermelho). Baixando, o botão some e a caixa dele cresce até o voltar, com a barra de progresso
+     * ondulada; o espaço do apagar encolhe junto (o apagar some com fade na primeira metade do
+     * caminho). No fim (sem letra nova), a caixa encolhe e o botão volta perto do fim.
+     *
+     * Tudo sai de um valor só ([grow], 0 = botão, 1 = até o voltar), com a mola do M3 Expressive
+     * limitada entre 0 e 1: a mola passa um pouco do alvo, e sem o limite a caixa passava por cima do
+     * voltar e cortava o apagar (como na 4.0, que também limitava).
      */
     @Composable
     private fun TopBar() {
         val motion = MaterialTheme.motionScheme
         val colors = MaterialTheme.colorScheme
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 14.dp, end = 12.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalIconButton(onClick = { finish() }, shapes = IconButtonDefaults.shapes(shape = CircleShape), modifier = Modifier.size(48.dp)) {
-                Icon(painterResource(R.drawable.ic_back), contentDescription = "Back")
+        val density = LocalDensity.current
+        val grow = animateFloatAsState(if (downloading) 1f else 0f, motion.slowSpatialSpec(), label = "download grow").value.coerceIn(0f, 1f)
+        // Botão e barra trocam com fade: começando, o botão sai e a barra entra logo depois; no fim,
+        // a barra sai e o botão só volta perto do fim, quando a caixa já está quase do tamanho dele
+        val buttonAlpha = remember { Animatable(if (downloading) 0f else 1f) }
+        val barAlpha = remember { Animatable(if (downloading) 1f else 0f) }
+        val fastFx = motion.fastEffectsSpec<Float>()
+        val fx = motion.defaultEffectsSpec<Float>()
+        LaunchedEffect(downloading) {
+            if (downloading) {
+                launch { buttonAlpha.animateTo(0f, fastFx) }
+                delay(80)
+                barAlpha.animateTo(1f, fx)
+            } else {
+                launch { barAlpha.animateTo(0f, fastFx) }
+                delay(260)
+                buttonAlpha.animateTo(1f, fx)
             }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+        }
+        /** Largura do botão Download no tamanho dele (px), medida uma vez. */
+        var buttonPx by remember { mutableIntStateOf(0) }
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 12.dp, top = 14.dp, end = 12.dp, bottom = 6.dp)) {
+            // Até o voltar: a linha toda menos o voltar e a folga de 8 dp
+            val full = maxWidth - 48.dp - 8.dp
+            val button = with(density) { buttonPx.toDp() }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalIconButton(onClick = { finish() }, shapes = IconButtonDefaults.shapes(shape = CircleShape), modifier = Modifier.size(48.dp)) {
+                    Icon(painterResource(R.drawable.ic_back), contentDescription = "Back")
+                }
+                Spacer(Modifier.weight(1f))
+                // A caixa vai do tamanho do botão até o voltar; o botão fica encostado à direita, e a
+                // caixa cresce para a esquerda
                 Box(
-                    Modifier
-                        .animateContentSize(motion.slowSpatialSpec())
-                        .then(if (downloading) Modifier.fillMaxWidth().padding(start = 8.dp) else Modifier)
-                        .height(48.dp),
+                    Modifier.height(48.dp).then(if (buttonPx > 0) Modifier.width(button + (maxOf(full, button) - button) * grow) else Modifier),
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Crossfade(downloading, animationSpec = motion.defaultEffectsSpec(), label = "download") { busy ->
-                        if (busy) {
-                            Surface(shape = CircleShape, color = colors.primaryContainer, modifier = Modifier.fillMaxSize().semantics { contentDescription = "Downloading lyrics" }) {
-                                Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-                                    val progress by animateFloatAsState(dlProgress, motion.slowSpatialSpec(), label = "download progress")
-                                    LinearWavyProgressIndicator(
-                                        progress = { progress },
-                                        color = colors.primary,
-                                        trackColor = colors.onPrimaryContainer.copy(alpha = 0.2f),
-                                        amplitude = { if (dlWaving) 1f else 0f },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                            }
-                        } else {
-                            Button(
-                                onClick = { if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askReplace = true },
-                                shapes = ButtonDefaults.shapes(shape = CircleShape),
-                                contentPadding = PaddingValues(start = 14.dp, end = 16.dp),
-                                modifier = Modifier.height(48.dp).semantics { contentDescription = if (hasFileNow) "Download and replace lyrics" else "Download lyrics" },
-                            ) {
-                                Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(10.dp))
-                                Text("Download", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+                    if (barAlpha.value > 0f) {
+                        Surface(
+                            shape = CircleShape, color = colors.primaryContainer,
+                            modifier = Modifier.fillMaxSize().alpha(barAlpha.value).semantics { contentDescription = "Downloading lyrics" },
+                        ) {
+                            Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                                val progress by animateFloatAsState(dlProgress, motion.slowSpatialSpec(), label = "download progress")
+                                LinearWavyProgressIndicator(
+                                    progress = { progress.coerceIn(0f, 1f) },
+                                    color = colors.primary,
+                                    trackColor = colors.onPrimaryContainer.copy(alpha = 0.2f),
+                                    amplitude = { if (dlWaving) 1f else 0f },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                     }
+                    if (buttonAlpha.value > 0f) {
+                        Button(
+                            // Baixando, o botão some com fade sem ficar cinza (não desativa): só ignora o toque
+                            onClick = { if (downloading) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askReplace = true },
+                            shapes = ButtonDefaults.shapes(shape = CircleShape),
+                            contentPadding = PaddingValues(start = 14.dp, end = 16.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .onSizeChanged { if (it.width > 0) buttonPx = it.width }
+                                .alpha(buttonAlpha.value)
+                                .semantics { contentDescription = if (hasFileNow) "Download and replace lyrics" else "Download lyrics" },
+                        ) {
+                            Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("Download", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+                        }
+                    }
                 }
-            }
-            AnimatedVisibility(
-                visible = hasFileNow && !downloading,
-                enter = fadeIn(motion.defaultEffectsSpec()) + expandHorizontally(motion.slowSpatialSpec()),
-                exit = fadeOut(motion.fastEffectsSpec()) + shrinkHorizontally(motion.slowSpatialSpec()),
-            ) {
-                Row {
-                    Spacer(Modifier.width(8.dp))
-                    FilledTonalIconButton(
-                        onClick = { if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askDelete = true },
-                        shapes = IconButtonDefaults.shapes(shape = CircleShape),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = colors.errorContainer, contentColor = colors.error),
-                        modifier = Modifier.size(48.dp),
-                    ) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete lyrics") }
+                // Folga + apagar, num espaço que encolhe enquanto a caixa cresce (o apagar fica encostado
+                // à direita e some com fade antes de o espaço acabar)
+                if (hasFileNow) {
+                    Box(Modifier.width((48.dp + 8.dp) * (1f - grow)).height(48.dp).clipToBounds(), contentAlignment = Alignment.CenterEnd) {
+                        FilledTonalIconButton(
+                            onClick = { if (downloading) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askDelete = true },
+                            shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = colors.errorContainer, contentColor = colors.error),
+                            modifier = Modifier.requiredSize(48.dp).alpha((1f - grow * 2f).coerceIn(0f, 1f)),
+                        ) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete lyrics") }
+                    }
                 }
             }
         }
