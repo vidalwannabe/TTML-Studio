@@ -13,8 +13,8 @@ android {
         applicationId = "com.vidal.ttmldownloader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 76
-        versionName = "4.29"
+        versionCode = 77
+        versionName = "4.37"
         resValue("string", "app_name", "TTML Downloader")
         // Branch compose: sem Auto update (o release da main instalaria o app antigo). No merge, true
         buildConfigField("boolean", "UPDATES", "false")
@@ -25,6 +25,11 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Branch compose: release de teste com R8, com a chave de debug e o mesmo pacote da build
+            // de debug (instala por cima do TTML Compose, sem tocar no app da main). No merge, tirar
+            signingConfig = signingConfigs.getByName("debug")
+            applicationIdSuffix = ".compose"
+            resValue("string", "app_name", "TTML Compose")
         }
         // Branch compose: instala ao lado do app da main, com outro nome. No merge, tirar
         debug {

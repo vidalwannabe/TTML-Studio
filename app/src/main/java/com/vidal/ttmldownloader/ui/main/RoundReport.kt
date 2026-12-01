@@ -62,7 +62,7 @@ import com.vidal.ttmldownloader.download.JobState
 import com.vidal.ttmldownloader.lyrics.Sync
 import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.model.Track
-import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import java.text.NumberFormat

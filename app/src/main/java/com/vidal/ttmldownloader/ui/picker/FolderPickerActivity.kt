@@ -78,8 +78,7 @@ import com.vidal.ttmldownloader.model.MusicFolder
 import com.vidal.ttmldownloader.scan.FolderLister
 import com.vidal.ttmldownloader.scan.FolderLister.Sub
 import com.vidal.ttmldownloader.ui.NavDeadZone
-import com.vidal.ttmldownloader.ui.Palette
-import com.vidal.ttmldownloader.ui.Ui
+import com.vidal.ttmldownloader.ui.UpdateDialog
 import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
@@ -111,7 +110,6 @@ class FolderPickerActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private val nf = NumberFormat.getIntegerInstance(Locale.US)
     /** Peças em Views que o [Updater] ainda usa para o aviso de atualização. */
-    private val ui by lazy { Ui(this, Palette(this)) }
     private val lister by lazy { FolderLister(contentResolver, File(filesDir, "folder_cache.json")) }
 
     private data class Level(val docId: String, val name: String)
@@ -155,14 +153,14 @@ class FolderPickerActivity : ComponentActivity() {
         draft = intent.getStringArrayListExtra(EXTRA_DRAFT)?.mapNotNull { MusicFolder.decode(it) }
         saved = (draft ?: MusicFolder.load(prefs)).map { it.docId }.toSet()
         val look = Appearance.load(this)
-        setContent { AppTheme(look) { Screen() } }
+        setContent { AppTheme(look) { Screen(); UpdateDialog() } }
         // Abre direto na última pasta mãe, se o acesso a ela ainda existir
         val last = prefs.getString(MusicFolder.LAST_PARENT, null)?.let(Uri::parse)
         if (last != null && contentResolver.persistedUriPermissions.any { it.uri == last && it.isReadPermission }) openTree(last)
         else pickParent()
     }
 
-    override fun onStart() { super.onStart(); Updater.onScreenStart(this, ui) }
+    override fun onStart() { super.onStart(); Updater.onScreenStart(this) }
 
     override fun onStop() { super.onStop(); Updater.onScreenStop(this) }
 

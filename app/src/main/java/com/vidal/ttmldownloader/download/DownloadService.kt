@@ -15,7 +15,6 @@ import com.vidal.ttmldownloader.info.InfoJob
 import com.vidal.ttmldownloader.model.Counts
 import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.net.Net
-import com.vidal.ttmldownloader.ui.main.MainActivity
 import com.vidal.ttmldownloader.util.CrashLog
 import java.text.NumberFormat
 import java.util.Locale
@@ -108,7 +107,8 @@ class DownloadService : Service() {
     }
 
     private fun openApp(): PendingIntent = PendingIntent.getActivity(
-        this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        // O mesmo intent do ícone: traz o app para a frente como ele estava, sem abrir outra tela inicial
+        this, 0, packageManager.getLaunchIntentForPackage(packageName)!!,
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 

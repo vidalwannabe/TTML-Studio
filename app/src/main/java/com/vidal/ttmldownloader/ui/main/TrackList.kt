@@ -58,7 +58,10 @@ import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -93,10 +96,11 @@ import com.vidal.ttmldownloader.model.Library
 import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.model.Track
 import com.vidal.ttmldownloader.nowplaying.NowPlayingTrack
-import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import com.vidal.ttmldownloader.ui.theme.groupItemColors
+import kotlinx.coroutines.delay
 
 private const val CURTAIN_LIMIT = 40
 
@@ -149,7 +153,8 @@ internal fun TrackList(
     val topDp = with(density) { topPaddingPx.toDp() }
     val bottomDp = with(density) { bottomPaddingPx.toDp() }
     val selecting = selectedKeys.isNotEmpty()
-    val placeSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+    // Mola média (~250 ms), perto dos 220 a 350 ms da 4.0; a média-baixa levava o dobro
+    val placeSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
 
     val flatItems = remember(tree) {
         val out = ArrayList<FlatItem>(tree.size)
@@ -403,12 +408,19 @@ private fun GroupRow(
     val (working, errors) = remember(row.key, renderTick) {
         row.tracks.any { it.state == State.WORKING } to row.tracks.count { it.state == State.ERROR }
     }
-    val pillState = when {
+    val pillNow = when {
         allSel -> "all"
         selCount > 0 -> "sel$selCount"
         working -> "dl"
         errors > 0 -> "err$errors"
         else -> ""
+    }
+    // Entre uma música e a próxima do mesmo grupo, nenhuma fica "baixando" por um instante: a pill
+    // "Downloading" espera um pouco antes de sair, para não piscar a cada troca de música
+    var pillState by remember { mutableStateOf(pillNow) }
+    LaunchedEffect(pillNow) {
+        if (pillState == "dl" && pillNow == "") delay(600L)
+        pillState = pillNow
     }
 
     val angle by animateFloatAsState(

@@ -84,6 +84,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +96,7 @@ import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.model.Filter
 import com.vidal.ttmldownloader.model.Sort
+import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import java.text.NumberFormat
 import kotlin.math.ceil
@@ -242,7 +244,7 @@ internal fun PinnedLibraryHeader(
                     ) {
                         Text(
                             "Songs",
-                            style = MaterialTheme.typography.displaySmallEmphasized.copy(fontSize = 34.sp, letterSpacing = (-0.01).em),
+                            style = MaterialTheme.typography.displaySmallEmphasized.copy(fontFamily = LocalAppFonts.current.display, fontSize = 34.sp, letterSpacing = (-0.01).em),
                             color = colors.onSurface,
                             modifier = Modifier.weight(1f),
                         )
@@ -277,11 +279,12 @@ internal fun PinnedLibraryHeader(
             Column(Modifier.fillMaxWidth()) {
                 // Resumo e contagem do scan
                 val summaryKind = if (scanning) 0 else if (trackCount == 0) 1 else 2
-                val summaryText = remember(summaryKind, trackCount, ttmlCount, lrcCount, colors.onSurface) {
+                val numFont = LocalAppFonts.current.numbers
+                val summaryText = remember(summaryKind, trackCount, ttmlCount, lrcCount, colors.onSurface, numFont) {
                     when (summaryKind) {
                         0 -> AnnotatedString("Looking for songs in your folders…")
                         1 -> AnnotatedString("No songs yet.")
-                        else -> buildSummary(trackCount, ttmlCount, lrcCount, colors.onSurface, nf)
+                        else -> buildSummary(trackCount, ttmlCount, lrcCount, colors.onSurface, nf, numFont)
                     }
                 }
                 Row(
@@ -311,6 +314,7 @@ internal fun PinnedLibraryHeader(
                         Text(
                             "${nf.format(scanFound)} $word",
                             style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = LocalAppFonts.current.numbers,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum",
@@ -620,10 +624,10 @@ private fun SortDropdownMenu(
     }
 }
 
-private fun buildSummary(total: Int, ttml: Int, lrc: Int, numColor: Color, nf: NumberFormat): AnnotatedString {
+private fun buildSummary(total: Int, ttml: Int, lrc: Int, numColor: Color, nf: NumberFormat, numFont: FontFamily): AnnotatedString {
     val songWord = if (total == 1) "song" else "songs"
     val raw = "${nf.format(total)} $songWord  ·  ${nf.format(ttml)} with TTML  ·  ${nf.format(lrc)} with LRC"
-    val numStyle = SpanStyle(color = numColor, fontSize = (13.5 * 1.25).sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+    val numStyle = SpanStyle(color = numColor, fontFamily = numFont, fontSize = (13.5 * 1.25).sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
     return buildAnnotatedString {
         var i = 0
         while (i < raw.length) {

@@ -18,6 +18,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -25,7 +26,7 @@ import com.vidal.ttmldownloader.ui.Palette
 
 /**
  * Tema das telas em Compose (port para o Material 3 Expressive). Componentes, formas, movimento e
- * tipografia são os do M3 Expressive como vêm. As cores saem das mesmas preferências que o
+ * tipografia são os do M3 Expressive como vêm, com a Roboto Flex nos títulos e números ([AppFonts]). As cores saem das mesmas preferências que o
  * [Palette] das telas em Views usa (Settings › Appearance), para as duas partes combinarem
  * durante a transição:
  * - Dynamic colors ligado (Android 12+): as cores do papel de parede;
@@ -73,8 +74,9 @@ fun AppTheme(appearance: Appearance, content: @Composable () -> Unit) {
         else -> AppSurfaces(scheme.surface, scheme.surfaceContainerHigh, scheme.surfaceContainerHighest, scheme.surfaceContainer)
     }
     val tones = if (dark) DarkTones else LightTones
+    val fonts = remember(ctx) { AppFonts.load(ctx.applicationContext.assets) }
     MaterialExpressiveTheme(colorScheme = scheme) {
-        CompositionLocalProvider(LocalAppSurfaces provides surfaces, LocalAppTones provides tones, content = content)
+        CompositionLocalProvider(LocalAppSurfaces provides surfaces, LocalAppTones provides tones, LocalAppFonts provides fonts, content = content)
     }
 }
 

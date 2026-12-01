@@ -99,8 +99,9 @@ internal fun FilterChipRows(
     val shownBottom = if (bottom.isNotEmpty()) bottom else lastBottom
 
     val motion = MaterialTheme.motionScheme
-    val placeSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
-    val rowSpec = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+    // Mola média (~250 ms), perto dos 300 ms da 4.0; a média-baixa levava o dobro
+    val placeSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+    val rowSpec = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
     Column(Modifier.fillMaxWidth()) {
         LazyRow(
             modifier = Modifier.fillMaxWidth(),

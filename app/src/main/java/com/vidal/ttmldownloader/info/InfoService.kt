@@ -11,7 +11,6 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import com.vidal.ttmldownloader.R
-import com.vidal.ttmldownloader.ui.main.MainActivity
 
 /**
  * Serviço em primeiro plano só para segurar o app vivo durante uma leitura grande da sincronia,
@@ -60,7 +59,8 @@ class InfoService : Service() {
             channel(ctx)
             val pct = InfoJob.percent() ?: 0
             val open = PendingIntent.getActivity(
-                ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                // O mesmo intent do ícone: traz o app para a frente como ele estava, sem abrir outra tela inicial
+                ctx, 0, ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)!!,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             return Notification.Builder(ctx, CHANNEL)

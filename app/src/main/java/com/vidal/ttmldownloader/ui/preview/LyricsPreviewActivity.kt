@@ -93,10 +93,11 @@ import com.vidal.ttmldownloader.nowplaying.Playback
 import com.vidal.ttmldownloader.nowplaying.RemotePlayback
 import com.vidal.ttmldownloader.scan.EmbeddedLyrics
 import com.vidal.ttmldownloader.scan.ScanJob
-import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.NavDeadZone
 import com.vidal.ttmldownloader.ui.Palette
-import com.vidal.ttmldownloader.ui.Ui
+import com.vidal.ttmldownloader.ui.UpdateDialog
+import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
@@ -139,7 +140,6 @@ class LyricsPreviewActivity : ComponentActivity() {
     private val deadZone = NavDeadZone(this)
     override fun dispatchTouchEvent(e: MotionEvent): Boolean = !deadZone.swallow(e) && super.dispatchTouchEvent(e)
     /** Peças em Views que o [Updater] ainda usa para o aviso de atualização. */
-    private val ui by lazy { Ui(this, Palette(this)) }
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private var playback: Playback? = null
@@ -289,7 +289,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             NowPlaying.addListener(npListener)
         }
         val look = Appearance.load(this)
-        setContent { AppTheme(look) { Screen() } }
+        setContent { AppTheme(look) { Screen(); UpdateDialog() } }
         waitUntilReady()
     }
 
@@ -745,7 +745,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         if (playerChangedWhileAway) { playerChangedWhileAway = false; onPlayerChanged(NowPlaying.current) }
     }
 
-    override fun onStart() { super.onStart(); Updater.onScreenStart(this, ui) }
+    override fun onStart() { super.onStart(); Updater.onScreenStart(this) }
 
     override fun onStop() { super.onStop(); Updater.onScreenStop(this) }
 
@@ -969,7 +969,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     BasicText(
                         t,
                         style = MaterialTheme.typography.headlineMediumEmphasized.copy(
-                            color = colors.onSurface, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.01).em, lineHeight = 1.05.em,
+                            color = colors.onSurface, fontFamily = LocalAppFonts.current.display, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.01).em, lineHeight = 1.05.em,
                         ),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -1318,7 +1318,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 Spacer(Modifier.width(10.dp))
                 Text(
                     value,
-                    style = MaterialTheme.typography.titleLargeEmphasized.copy(fontSize = 20.sp, fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.titleLargeEmphasized.copy(fontFamily = LocalAppFonts.current.numbers, fontSize = 20.sp, fontFeatureSettings = "tnum"),
                     color = colors.onSurface,
                     modifier = Modifier.weight(1f).semantics { contentDescription = "Lyrics timing, $offsetMs milliseconds" },
                 )

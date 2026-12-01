@@ -1,4 +1,4 @@
-package com.vidal.ttmldownloader.ui
+package com.vidal.ttmldownloader.cover
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -10,8 +10,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.util.LruCache
-import android.widget.ImageView
-import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.model.Track
 import java.io.File
 import java.security.MessageDigest
@@ -71,34 +69,7 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
     fun cached(key: String, coverId: String?): Bitmap? = cache.get(cacheKey(key, coverId))
 
     /**
-     * Mostra a capa em [view] (o [key] fica na tag, para não trocar a capa de uma linha
-     * reaproveitada). Com [mediaId] (id da música no MediaStore, com "Group using tags"), a capa
-     * embutida vem da miniatura que o Android já guarda, sem abrir o arquivo.
-     */
-    fun load(key: String, tree: Uri, coverId: String?, firstTrackId: String, view: ImageView, mediaId: Long? = null, placeholder: () -> Unit, show: (Bitmap) -> Unit) {
-        val k = cacheKey(key, coverId)
-        // Mesma capa já na linha: nada a fazer (evita o placeholder piscando a cada atualização)
-        if (view.tag == k && view.getTag(R.id.cover_shown) == true) return
-        view.tag = k
-        view.setTag(R.id.cover_shown, false)
-        cache.get(k)?.let { show(it); view.setTag(R.id.cover_shown, true); return }
-        placeholder()
-        if (k in missing) return
-        pool.execute {
-            val bmp = try { fetch(key, tree, coverId, firstTrackId, mediaId) } catch (_: Throwable) { null }
-            main.post {
-                if (bmp != null && view.tag == k) {
-                    show(bmp); view.setTag(R.id.cover_shown, true)
-                    // Capa que chegou depois (lida do disco ou do arquivo): aparece com um fade de 180 ms
-                    // por cima do placeholder, em vez de trocar de uma vez
-                    if (view.isAttachedToWindow) { view.alpha = 0f; view.animate().alpha(1f).setDuration(180).start() }
-                }
-            }
-        }
-    }
-
-    /**
-     * Como [load], sem View (telas em Compose): [done] recebe a capa, ou null sem capa, na thread
+     * Carrega a capa sem View (telas em Compose): [done] recebe a capa, ou null sem capa, na thread
      * principal (na hora, se ela já está na memória).
      */
     fun loadBitmap(key: String, tree: Uri, coverId: String?, firstTrackId: String, mediaId: Long? = null, done: (Bitmap?) -> Unit) {

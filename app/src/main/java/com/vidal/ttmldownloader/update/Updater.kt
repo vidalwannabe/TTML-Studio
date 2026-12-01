@@ -5,10 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.vidal.ttmldownloader.BuildConfig
-import com.vidal.ttmldownloader.ui.Ui
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 
 /**
@@ -22,6 +23,13 @@ object Updater {
 
     class Release(val version: String, val apkUrl: String, val notes: String)
 
+    /** Versão nova oferecida e a versão instalada agora (para o texto do aviso). */
+    class Offer(val release: Release, val current: String)
+
+    private val _offer = MutableStateFlow<Offer?>(null)
+    /** Aviso "Update available" na tela (o diálogo em Compose, ui/UpdateDialog.kt, mostra este estado). */
+    val offer: StateFlow<Offer?> = _offer
+
     /** Telas do app abertas agora (entre onStart e onStop): de 0 para 1, o app voltou para a frente. */
     private var started = 0
     /** A tela que saiu está sendo recriada (preto puro): a próxima volta não conta como abrir o app. */
@@ -33,13 +41,13 @@ object Updater {
      * Chamado no onStart de cada tela. Quando o app volta para a frente (aberto do zero, ou trazido
      * de volta dos apps recentes) com "Auto update" ligado, procura uma versão nova em silêncio.
      */
-    fun onScreenStart(a: Activity, ui: Ui) {
+    fun onScreenStart(a: Activity) {
         started++
         val came = started == 1 && !recreating
         recreating = false
         if (!came || pending != null || !BuildConfig.UPDATES) return
         if (!a.getSharedPreferences("app", Context.MODE_PRIVATE).getBoolean("autoUpdate", false)) return
-        checkAndOffer(a, ui, quiet = true)
+        checkAndOffer(a, quiet = true)
     }
 
     /** Chamado no onStop de cada tela. */
@@ -99,7 +107,7 @@ object Updater {
      * ([quiet]: sem versão nova ou sem internet, não avisa nada) e ao ligar "Auto update" em Settings
      * (aí avisa o resultado: versão mais recente ou falha ao procurar).
      */
-    fun checkAndOffer(a: Activity, ui: Ui, quiet: Boolean) {
+    fun checkAndOffer(a: Activity, quiet: Boolean) {
         if (busy) return
         busy = true
         val current = versionName(a)
@@ -112,13 +120,7 @@ object Updater {
                 when {
                     r != null -> {
                         busy = true // até o aviso fechar
-                        ui.dialog()
-                            .setTitle("Update available")
-                            .setMessage("Version ${r.version} is available (you have $current). Download and install it now?")
-                            .setPositiveButton("Update") { _, _ -> downloadAndInstall(a, r) }
-                            .setNegativeButton("Later", null)
-                            .setOnDismissListener { busy = false }
-                            .show()
+                        _offer.value = Offer(r, current)
                     }
                     quiet -> {}
                     couldNotCheck -> android.widget.Toast.makeText(a, "Couldn't check for updates.", android.widget.Toast.LENGTH_SHORT).show()
@@ -126,6 +128,20 @@ object Updater {
                 }
             }
         }.start()
+    }
+
+    /** "Update" no aviso: fecha o aviso e baixa a versão nova na tela [a] (a que mostra o aviso). */
+    fun accept(a: Activity) {
+        val o = _offer.value ?: return
+        _offer.value = null
+        busy = false
+        downloadAndInstall(a, o.release)
+    }
+
+    /** "Later" no aviso, ou o aviso fechado por fora (voltar, toque fora). */
+    fun later() {
+        _offer.value = null
+        busy = false
     }
 
     private fun downloadAndInstall(a: Activity, r: Release) {

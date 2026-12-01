@@ -43,7 +43,7 @@ class NowPlayingTrack(
     /** Endereço da música no MediaStore, quando o player informa (liga direto com a biblioteca). */
     val mediaUri: String?,
     val mediaId: String?,
-    /** O player (nulo só nas cenas de teste do laboratório de movimento, [com.vidal.ttmldownloader.ui.main.MotionLab]). */
+    /** O player (pode ser nulo). */
     val controller: MediaController?,
     /**
      * O outro título que o player informa, quando é diferente de [title] (ex.: o Symfonium põe em

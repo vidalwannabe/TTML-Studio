@@ -7,7 +7,7 @@ import com.vidal.ttmldownloader.info.InfoJob
 import com.vidal.ttmldownloader.info.Instrumentals
 import com.vidal.ttmldownloader.info.TrackInfoReader
 import com.vidal.ttmldownloader.model.MusicFolder
-import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.util.CrashLog
 import com.vidal.ttmldownloader.util.scan
 import java.util.concurrent.atomic.AtomicLong

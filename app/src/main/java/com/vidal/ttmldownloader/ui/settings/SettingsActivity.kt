@@ -101,8 +101,9 @@ import com.vidal.ttmldownloader.nowplaying.NowPlaying
 import com.vidal.ttmldownloader.scan.TagIndex
 import com.vidal.ttmldownloader.ui.NavDeadZone
 import com.vidal.ttmldownloader.ui.Palette
-import com.vidal.ttmldownloader.ui.Ui
+import com.vidal.ttmldownloader.ui.UpdateDialog
 import com.vidal.ttmldownloader.ui.picker.FolderPickerActivity
+import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
@@ -137,7 +138,6 @@ class SettingsActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private val nf: NumberFormat = NumberFormat.getIntegerInstance(Locale.US)
     /** Peças em Views que o [Updater] ainda usa para o aviso de atualização. */
-    private val ui by lazy { Ui(this, Palette(this)) }
 
     // O que está na tela (gravado a cada mudança por [commit])
     private var lrcred by mutableStateOf(true)
@@ -203,7 +203,7 @@ class SettingsActivity : ComponentActivity() {
         animateLyrics = prefs.getBoolean("animateLyrics", false)
         nowPlaying = prefs.getBoolean(NowPlaying.PREF, false) && NowPlaying.isGranted(this)
         setContent {
-            AppTheme(Appearance(theme, dynamic, black)) { Screen() }
+            AppTheme(Appearance(theme, dynamic, black)) { Screen(); UpdateDialog() }
         }
     }
 
@@ -244,7 +244,7 @@ class SettingsActivity : ComponentActivity() {
             .putBoolean("animateLyrics", animateLyrics)
             .putBoolean(NowPlaying.PREF, nowPlaying)
             .apply()
-        if (updateTurnedOn) Updater.checkAndOffer(this, ui, quiet = false)
+        if (updateTurnedOn) Updater.checkAndOffer(this, quiet = false)
     }
 
     private fun switchNowPlaying(on: Boolean) { nowPlaying = on; commit() }
@@ -258,7 +258,7 @@ class SettingsActivity : ComponentActivity() {
             if (!ok) toast("Now playing needs notification access.")
             switchNowPlaying(ok)
         }
-        Updater.onScreenStart(this, ui)
+        Updater.onScreenStart(this)
         // Voltou da tela de permissão de instalar apps (atualização baixada a partir daqui): instala
         Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
     }
@@ -313,7 +313,7 @@ class SettingsActivity : ComponentActivity() {
                 // Voltar num círculo tonal e o título grande na tipografia "emphasized"; a barra não encolhe
                 TopAppBar(
                     title = {
-                        Text("Settings", style = MaterialTheme.typography.headlineLargeEmphasized.copy(fontSize = 30.sp, letterSpacing = (-0.01).em))
+                        Text("Settings", style = MaterialTheme.typography.headlineLargeEmphasized.copy(fontFamily = LocalAppFonts.current.display, fontSize = 30.sp, letterSpacing = (-0.01).em))
                     },
                     navigationIcon = {
                         FilledTonalIconButton(
@@ -613,7 +613,7 @@ class SettingsActivity : ComponentActivity() {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
                                     Text(
                                         "$shiftRange s",
-                                        style = MaterialTheme.typography.titleLargeEmphasized.copy(fontSize = 18.sp, fontFeatureSettings = "tnum"),
+                                        style = MaterialTheme.typography.titleLargeEmphasized.copy(fontFamily = LocalAppFonts.current.numbers, fontSize = 18.sp, fontFeatureSettings = "tnum"),
                                         color = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.scale(pulse.value),
                                     )

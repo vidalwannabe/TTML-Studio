@@ -76,12 +76,12 @@ import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.JobState
 import com.vidal.ttmldownloader.model.Filter
 import com.vidal.ttmldownloader.model.Track
-import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.cover.CoverLoader
+import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import java.text.NumberFormat
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
 
 internal enum class Panel { NONE, PROGRESS, REPORT, FIX }
 
@@ -128,7 +128,7 @@ internal fun DownloadDock(
         if (!jobState.finished || running) {
             showReport = false
         } else if (!showReport) {
-            if (jobState.total > 0 && jobState.done >= jobState.total) delay(260L)
+            // Sem espera em 100%: o cartão passa direto para o relatório, como na 4.0
             showReport = true
         }
     }
@@ -170,13 +170,17 @@ internal fun DownloadDock(
                     .fillMaxWidth()
                     .animateContentSize(
                         animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
-                        alignment = Alignment.BottomCenter,
+                        // No relatório, o conteúdo fica preso no topo do cartão: ao abrir uma lista, o
+                        // cabeçalho sobe junto com a borda de cima, sem ser cortado. No resto, preso
+                        // embaixo (os botões não se mexem quando a seleção aparece ou some)
+                        alignment = if (panelMode == Panel.REPORT) Alignment.TopCenter else Alignment.BottomCenter,
                     ),
             ) {
                 Box(Modifier.fillMaxWidth().padding(12.dp)) {
                     AnimatedContent(
                         targetState = panelMode == Panel.REPORT,
-                        transitionSpec = { (fadeIn(tween(150, delayMillis = 100)) togetherWith fadeOut(tween(90))).using(SizeTransform(clip = false)) },
+                        // O relatório começa a aparecer enquanto o progresso ainda some (sem o cartão vazio no meio)
+                        transitionSpec = { (fadeIn(tween(180, delayMillis = 40)) togetherWith fadeOut(tween(100))).using(SizeTransform(clip = false)) },
                         label = "dock report switch",
                     ) { isReport ->
                         if (isReport) {
@@ -353,6 +357,7 @@ private fun ProgressPanel(jobState: JobState, nf: NumberFormat) {
             Text(
                 pct,
                 style = MaterialTheme.typography.displaySmallEmphasized.copy(
+                    fontFamily = LocalAppFonts.current.numbers,
                     fontSize = 36.sp,
                     fontFeatureSettings = "tnum",
                 ),

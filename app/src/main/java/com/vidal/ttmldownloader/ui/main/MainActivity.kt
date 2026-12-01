@@ -80,10 +80,9 @@ import com.vidal.ttmldownloader.nowplaying.NowPlaying
 import com.vidal.ttmldownloader.scan.ScanJob
 import com.vidal.ttmldownloader.scan.Scanner
 import com.vidal.ttmldownloader.scan.TagIndex
-import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.NavDeadZone
-import com.vidal.ttmldownloader.ui.Palette
-import com.vidal.ttmldownloader.ui.Ui
+import com.vidal.ttmldownloader.ui.UpdateDialog
 import com.vidal.ttmldownloader.ui.picker.FolderPickerActivity
 import com.vidal.ttmldownloader.ui.preview.LyricsPreviewActivity
 import com.vidal.ttmldownloader.ui.settings.SettingsActivity
@@ -109,7 +108,6 @@ class MainActivity : ComponentActivity() {
     private val nf: NumberFormat = NumberFormat.getIntegerInstance(Locale.US)
     private val handler = Handler(Looper.getMainLooper())
     /** Peças em Views que o [Updater] ainda usa para o aviso de atualização. */
-    private val ui by lazy { Ui(this, Palette(this)) }
     private val deadZone = NavDeadZone(this)
     private lateinit var covers: CoverLoader
     private val library = Library()
@@ -220,7 +218,7 @@ class MainActivity : ComponentActivity() {
         maybeReleaseNotes()
 
         setContent {
-            AppTheme(appearance) { Screen() }
+            AppTheme(appearance) { Screen(); UpdateDialog() }
         }
     }
 
@@ -230,7 +228,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         appearance = Appearance.load(this)
         reloadFolders()
-        Updater.onScreenStart(this, ui)
+        Updater.onScreenStart(this)
         if (leftAtTop) {
             pinTopUntil = SystemClock.uptimeMillis() + 1500
             pinTopRequest++

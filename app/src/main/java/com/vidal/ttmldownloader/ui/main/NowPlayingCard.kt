@@ -74,7 +74,7 @@ import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.model.Track
 import com.vidal.ttmldownloader.nowplaying.NowPlaying
 import com.vidal.ttmldownloader.nowplaying.NowPlayingTrack
-import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import kotlinx.coroutines.delay
@@ -136,8 +136,9 @@ internal fun NowPlayingCard(
 
     AnimatedVisibility(
         visible = visible && shownNp != null && shownMatch != null,
-        enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
-        exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) + fadeOut(tween(160)),
+        // Mola média, perto dos 240 ms da 4.0
+        enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeIn(tween(180)),
+        exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeOut(tween(160)),
     ) {
         val np = shownNp ?: return@AnimatedVisibility
         val track = shownMatch ?: return@AnimatedVisibility
