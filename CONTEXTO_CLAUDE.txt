@@ -1,0 +1,648 @@
+TTML DOWNLOADER: TUDO O QUE O CLAUDE SABE SOBRE O PROJETO
+=========================================================
+
+Escrito em 01/12/2026 pelo Claude (Claude Code, Opus 5.5) para outra IA (Google
+Antigravity) continuar o trabalho. Junta as 15 sessões "music metadata" (3 a 15), a
+sessão "ttml compose", o plano do port e a memória automática do Claude.
+
+Leia o arquivo inteiro antes de mexer no código. Onde as fontes divergiam, vale a
+mais recente (a sessão "ttml compose", de 30/11/2026).
+
+Fontes originais, todas fora do repositório (para consulta, se precisar de detalhe):
+- ~/Documents/musica_projeto/CONTINUACAO_ttml_compose_1.md (a mais recente)
+- ~/Documents/musica_projeto/PLANO_m3_expressive.md (plano completo do port)
+- ~/Documents/musica_projeto/CONTINUACAO_music_metadata_3.md a _14.md (histórico)
+- ~/.claude/projects/-home-vidal-Documents-musica-projeto/memory/*.md (regras)
+- ~/Documents/musica_projeto/NOTAS_release_4.0.txt (modelo de notas de versão)
+
+
+SUMÁRIO
+-------
+ 1. Onde paramos
+ 2. Regras do usuário (seguir sempre)
+ 3. Palavras-chave do usuário
+ 4. O que o app faz
+ 5. Fontes de letra, formatos e decisões
+ 6. Estrutura do código
+ 7. Ambiente e comandos
+ 8. Testes
+ 9. O port para Compose (M3 Expressive)
+10. Próxima tela: a tela inicial
+11. Decisões em aberto
+12. Armadilhas já descobertas (não repetir)
+13. Histórico das versões
+14. Contexto fora do app: a biblioteca de música
+
+
+=====================================================================
+1. ONDE PARAMOS
+=====================================================================
+
+- Projeto: ~/Documents/ttml-app/ttml-downloader/ (GitHub: vidalwannabe/ttml-downloader,
+  público).
+- Branch "compose": versão 4.6 (versionName "4.6", versionCode 73, em
+  app/build.gradle.kts), último commit d3eb609, com push em origin/compose. Nada
+  pendente além deste arquivo.
+- Branch "main": versão 4.0 (commit a64670a), release v4.0 no GitHub, o último do app
+  antigo em Views. A main só recebe correções. O próximo release é a versão Compose
+  pronta, depois do merge.
+- Celular do usuário: Samsung Galaxy S24+, Android 17, adb pelo cabo USB (às vezes por
+  Wi-Fi; a conexão Wi-Fi cai quando o celular troca de rede). Apps instalados:
+  - com.vidal.ttmldownloader = app antigo 4.0 (da main);
+  - com.vidal.ttmldownloader.compose = "TTML Compose" 4.6 (da branch); APK em
+    /sdcard/Documents/ttml_compose_4.6.apk;
+  - com.vidal.ttmldownloader.v1 = a 1.0, só para comparação; pode ser removida.
+- Telas já em Compose: Settings (4.3), seletor de pastas "Add folders" (4.4), tela de
+  letra (4.5 e 4.6).
+- Falta o usuário testar a 4.6: a tela de letra aparecer já pronta, a rolagem com linhas
+  que se cruzam, o vocal de grupo no meio ("Machine Gun Funk", The Notorious B.I.G.) e a
+  animação do botão Download.
+- Próximo passo: portar a tela inicial (seção 10).
+
+
+=====================================================================
+2. REGRAS DO USUÁRIO (SEGUIR SEMPRE)
+=====================================================================
+
+Comunicação
+- Responder em português, curto e direto, no estilo do Google Developer Documentation
+  Style Guide: voz ativa, tempo presente, falar com "você", listas com marcadores, a
+  informação mais importante primeiro.
+- Evitar jargão corporativo, palavras da moda ("revolucionário", "otimizar",
+  "alavancar"), modificadores de dificuldade ("simplesmente", "basta", "fácil"),
+  linguagem figurada, excesso de exclamações e frases de enchimento.
+- Textos do app (interface, notas de versão, commits) em inglês.
+- Ele usa o celular para acompanhar: termine perguntas com as opções escritas no texto.
+
+Investigação
+- Quando ele apontar um problema, trate como hipótese: investigue se é real (ler o
+  código, ler o arquivo de letra no celular pelo adb) antes de corrigir. Ele pode estar
+  enganado.
+
+Código, compilação e git
+- A própria sessão faz o código. Nada de agentes ou subprocessos para mudar o app, a
+  menos que ele peça (ler documentação na web é permitido).
+- Compilar só quando ele mandar, sempre com compilação limpa (clean assembleDebug). A
+  compilação incremental deixava ~182 KB de espaço vazio no APK a cada build.
+  Para conferir o Kotlin durante o trabalho: ./gradlew compileDebugKotlin (permitido).
+- Commit, push e release só quando ele mandar. Mensagens de commit em inglês, no estilo
+  das anteriores ("Version 4.6 (compose branch): ...").
+- Antes de cada commit:
+  1. revisar o git diff;
+  2. conferir que não entram arquivos de build, chaves, local.properties nem o e-mail
+     de contato do lrc.red (ver abaixo);
+  3. rodar o device-check (esperado "RESULT fail=0");
+  4. instalar, abrir o app como o ícone e ler o log de falhas (seção 7).
+- Release no GitHub só quando ele pedir: tag v<versão>, APK anexado como
+  ttml_downloader_<versão>.apk, notas curtas em inglês (gh release create ...).
+
+Versão
+- Lote de N itens = versão atual + N na parte depois do ponto (4.6 + 1 item = 4.7;
+  2.28 + 8 = 2.36). versionCode + 1 por versão. Ajustes num item recém-feito não sobem a
+  versão. Versões se comparam por partes (2.52 > 2.6), nunca como decimal. Nunca baixar
+  o número (o Android recusa instalar versionCode menor).
+- Ao fechar um lote, atualizar versionName e versionCode sem perguntar e dizer a conta
+  usada.
+
+Notas de versão (release e update/ReleaseNotes.kt)
+- Curtas, um ponto por linha, agrupadas por tema (Now playing, Lyrics screen,
+  Downloads, Song list, Lyrics formats, Settings).
+- Só mudanças de funcionamento que importam a quem baixa o app. Nada estético (cores,
+  tamanhos, animações, textos renomeados, posição de botões) nem detalhe técnico.
+- Juntar notas repetidas e tirar defeitos que nunca chegaram a um release.
+
+Testes
+- Testes de comportamento no celular são do usuário. A IA só lê logs (logcat, dumpsys).
+  Não tocar na tela pelo adb, não gravar nem capturar a tela sem permissão: imagens
+  gastam muitos tokens. O motion-check grava a tela, então também precisa de permissão.
+- Testes com poucos casos, diferentes entre si (dueto, voz de fundo, sem tempos, linhas
+  sobrepostas...). Nunca rodar uma função nova sobre a biblioteca inteira (~3.700 TTML):
+  é lento e ele proibiu.
+- Quando um teste falhar, descobrir se o erro é do app ou do teste antes de corrigir.
+
+Conteúdo e privacidade
+- NUNCA escrever o e-mail de contato do lrc.red em arquivos, comandos, commits ou
+  respostas. Ele está em ~/.bashrc como LRCRED_CONTACT. Para usar no shell:
+    eval "$(grep '^export LRCRED_CONTACT=' ~/.bashrc | tail -1)"
+  Antes de cada commit, conferir (tem de dar 0):
+    git diff | grep -cF "$LRCRED_CONTACT"
+- NUNCA reproduzir letras de música: nem em testes, previews do Compose (@Preview),
+  mensagens ou exemplos. Usar linhas de exemplo inventadas.
+- Capas de álbum sempre em quadrado com cantos arredondados, no app e em mockups. Nunca
+  recortar em formas decorativas do M3 Expressive (cookie, flor, trevo).
+
+Visual do port (decidido na sessão "ttml compose")
+- Cada tela portada fica igual ou bem parecida à da 4.0 (que já imitava o M3
+  Expressive), mas só com componentes oficiais do M3 Expressive (material3 1.5.0), sem
+  desenho à mão. A primeira tentativa ("componentes como vêm") ficou diferente demais e
+  ele pediu para voltar ao visual da 4.0.
+- Linha ligada ou marcada (chave, caixa) não muda de fundo nem de formato: "o botão
+  ativado já basta".
+- Tipografia do M3 (fonte do sistema). A Roboto Flex sai do APK na limpeza final.
+- Mudança de comportamento só com pedido dele. Tudo o que o app faz hoje continua igual.
+
+Celular
+- Depois de cada compilação pedida: salvar o APK em /sdcard/Documents/ (enviar como
+  .part, renomear, conferir tamanho e MD5) e, com adb conectado, instalar. Não apagar
+  APKs antigos sem ele pedir. Na branch: ttml_compose_<versão>.apk; na main:
+  ttml_downloader_<versão>.apk.
+- Sem adb: copiar pela montagem do GSConnect
+  (/run/user/1000/gvfs/sftp:host=*/storage/emulated/0/Documents). Sem nada: avisar.
+
+
+=====================================================================
+3. PALAVRAS-CHAVE DO USUÁRIO
+=====================================================================
+
+- "Stella": na ordem, sem perguntar:
+  0. fazer os pedidos pendentes (como "faça"), fechando o lote com a versão nova;
+  1. compilação limpa, testes, device-check;
+  2. commit (inglês) e push;
+  3. instalar no celular (adb install -r) e salvar o APK em Documents.
+  Stella NÃO inclui release.
+- "Só commit e push": só isso, sem compilar nem instalar.
+- "Sem Stella agora": só código e compileDebugKotlin.
+- "Corona": entrar no modo lista. Não implementar nada. A cada mensagem, responder só
+  com a lista acumulada dos pedidos, atualizada. Quando ele disser "faça", implementar
+  tudo. A lista vive só no chat (ele não quer arquivo).
+- "faça": implementar a lista do Corona.
+- "btw" no começo da mensagem: pergunta avulsa. Responder sem pôr na lista nem mexer
+  no trabalho em andamento.
+- "mais rápido": tokens acabando; trabalhar com menos passos e testes mínimos.
+- Se ele disser "sem instalar" e depois "stella", vale a última mensagem.
+- "Brahma" e "Remote Control" são recursos do Claude Code (sessão observadora só de
+  leitura e controle pelo celular). Não se aplicam a outra ferramenta.
+
+
+=====================================================================
+4. O QUE O APP FAZ
+=====================================================================
+
+Resumo (README): acha a gravação certa pelo ISRC, baixa a melhor letra disponível
+(lrc.red e LRCLIB, por palavra quando possível) e conserta as letras que o usuário já
+tem (palavras censuradas, ajuste de tempo).
+
+Fluxo principal
+1. O usuário escolhe pastas de música (SAF). O app procura áudio nelas e nas
+   subpastas: .flac, .mp3, .m4a, .opus, .ogg (Tags.AUDIO_EXTENSIONS). Pastas
+   "old_lyrics" são ignoradas.
+2. Scan em paralelo (6 pastas ao mesmo tempo), com cache por data de pasta.
+3. Leitura da sincronia das letras existentes (InfoJob), fora da tela, 10 letras ao
+   mesmo tempo (acima de 10 não fica mais rápido), cache salvo a cada 1 s
+   (info_cache.json). Com 300+ letras, roda no InfoService com a notificação "Reading
+   lyrics".
+4. Download (DownloadService, serviço em primeiro plano tipo dataSync, notificação com
+   Stop, wake lock de até 6 h). Pausar fecha as conexões, apaga os .part da música
+   interrompida e refaz essa música ao continuar. A gravação de arquivo nunca é
+   interrompida.
+5. Relatório da rodada por categoria (word synced, line synced, plain, kept existing,
+   instrumental, missing, errors...).
+
+Telas
+- Tela inicial: cabeçalho "Songs" que encolhe ao rolar; Rescan e Settings num grupo
+  que desce para a linha do "Songs"; resumo com números em destaque; busca; ordenação
+  (Name, Artist, Date modified, Most missing lyrics, Most songs); chips de filtro com
+  contagens (All, With lyrics, Missing, Errors, TTML, LRC, Both, Word-synced,
+  Line-synced, Plain lyrics, Unknown format, Censored, Instrumental e um por pasta;
+  somem quando vazios, menos All e o selecionado); lista agrupada (pasta, ou
+  artista > álbum > música com "Group using tags"); seleção com toque longo; barra
+  flutuante (Download/Stop, Pause, seleção, lixeira); cartão do download com progresso
+  ondulado; relatório; cartão Now playing.
+- Tela de letra (editor): capa e título, pills (formato · sincronia, "by app",
+  "Converted to ..."), letra rolando com o player, destaque por palavra ("Animate
+  lyrics"), alinhamento por cantor (v1 esquerda, v2 direita, grupo no centro, fundo
+  embaixo e menor), play da música, ajuste de tempo (salvo no arquivo com LyricsShift),
+  apagar, botão Download (baixa de novo só esta música, troca com fade).
+- Settings: Music folders (com "Group using tags", que pede READ_MEDIA_AUDIO),
+  Sources (lrc.red, LRCLIB), Downloads (Download and replace, Backup instead of
+  replacing, Sync preference, Lyrics type), Appearance (Theme, Dynamic colors, Pure
+  black), Tweaks (Timing range, Animate lyrics), Updates (Auto update; some na branch),
+  About. Cada mudança é gravada na hora, sem botão Save.
+- Add folders: navegação pelo SAF com migalhas, "Select all"/"Clear all", caixas.
+- Now playing: com acesso a notificações, segue o player de outro app (ex.: Symfonium),
+  mostra o cartão na tela inicial e abre a letra seguindo o player. Ignora streaming
+  (Spotify etc.; spotify:local: passa). O Symfonium põe a linha da letra em
+  METADATA_KEY_TITLE enquanto toca; por isso NowPlaying.titleOf usa primeiro
+  DISPLAY_TITLE e tira selos do começo (ex.: "🅴 ").
+- Auto update (Updater.kt): procura uma versão nova no GitHub quando o app volta para
+  a frente. Precisa de APK com a mesma assinatura (hoje a chave de debug do PC).
+
+Preferências (SharedPreferences "app"; os nomes NÃO mudam no port)
+  animateLyrics apple autoUpdate backup black byTags dynamic force groupAsked lastExit
+  lastVersion lrclib lrcred m shiftRange sort sortAsc theme nowPlaying syncPref
+  lyricsType + as pastas.
+
+
+=====================================================================
+5. FONTES DE LETRA, FORMATOS E DECISÕES
+=====================================================================
+
+lrc.red
+- TTML por ISRC: https://lrc.red/s/{isrc}.ttml (também /s/{isrc}.json).
+- Sem ISRC ou 404: busca https://lrc.red/search.json?q= e aceita só título e artista
+  iguais (sem acentos e maiúsculas) e duração até 2 s diferente (LrcRedSearch.kt).
+- No máximo 1 pedido por segundo. 429: espera (Retry-After limitado a 120 s).
+- User-Agent fixo: TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader;
+  your_email@example.com). O lrc.red não confere o contato (testado).
+
+LRCLIB
+- /api/get e /api/search, com a duração conferida. Não pede contato.
+  User-Agent: TtmlDownloader/1.0 (+https://github.com/vidalwannabe/ttml-downloader).
+
+ISRC: Vorbis comment (FLAC), ID3v2.2/2.3/2.4 e APEv2 (MP3, frame TSRC),
+----:com.apple.iTunes:ISRC (m4a), OpusTags/Vorbis (Ogg). Validado com Tags.isIsrc.
+
+Decisão (Decision.kt): a melhor sincronia ganha (word > line > plain); no empate,
+lrc.red. Letra sem tempo é o último recurso. Regras:
+1. TTML com tempo por palavra: grava o TTML.
+2. TTML sem tempo: quem tiver ao menos sincronia por linha ganha.
+3. TTML por linha e LRCLIB por palavra com tempos que batem (WordLrc.agrees): grava o
+   .lrc por palavra do LRCLIB.
+4. Os dois por linha: grava o TTML.
+5. Música que já tem .lrc por palavra: o TTML só entra com mais vozes (pelo menos 2).
+- O download pula músicas que já têm letra, a menos que "Download and replace" esteja
+  ligado. Com replace, a letra só é trocada se a nova não for pior
+  (Downloader.worseThanExisting: sincronia e voiceScore).
+
+Download and replace soma informação (lyrics/LyricsMerge.kt, 4.0)
+- "Informação deve ser somada, não subtraída." Antes de gravar, junta da letra atual o
+  que a nova não tem: cantores, fundo, tradução, romanização (só TTML) e palavras sem
+  censura.
+- Alinhamento pela maior sequência comum de linhas (igual palavra por palavra, ou 85%
+  em comum com mais de 5 palavras).
+- "Backup instead of replacing": a letra substituída vai para a pasta old_lyrics ao
+  lado, em vez de ser apagada.
+
+Conversões (lyrics/LyricsConvert.kt, aplicadas em Downloader.save)
+- Sync preference: word (como vem), line (por palavra vira por linha; no TTML ficam as
+  vozes), plain (tira os tempos). Letra com menos sincronia que a pedida fica como está.
+- Lyrics type: both (como vem, TTML primeiro), TTML (todo LRC vira TTML), LRC (todo
+  TTML vira LRC; mantém cantores v1:/v2:/D: e fundo [bg: ...]). Nunca .txt (os players
+  não acham).
+- Marca no arquivo (AppMark): <!-- Converted from LRC --> e [#:Converted from TTML].
+- O app não baixa traduções.
+
+Palavras censuradas (Uncensor.kt): se o TTML vier com "f***", busca a letra no LRCLIB
+e troca a palavra quando o contexto bate (80% de semelhança, palavrão conhecido, letras
+visíveis batendo), sem mudar os tempos. Só em TTML.
+
+Formato TTML padrão do app
+- Tempos hh:mm:ss.fff, relativos ao elemento de cima: div absoluto (o body não tem
+  begin), p relativo ao div, span relativo ao p. O app converte para esse padrão só se
+  o arquivo ainda não estiver nele (TtmlStandard.layout detecta), para nunca converter
+  duas vezes.
+- Opção "Apple": no fim converte para o formato do Apple Music (tempos absolutos,
+  xmlns:itunes, itunes:timing). As decisões usam sempre o padrão.
+- Agentes: v1 e v2 (person), v1000 (type="group"), v2000 (type="other"), fundo com
+  ttm:role="x-bg". Desde a 4.6 (branch), type="other" conta como grupo (centro), não
+  como segunda pessoa. Esse defeito existe também na 4.0 da main (decisão em aberto).
+- Leitura aceita muitas variações: dur, quadros/ticks/SMPTE, contagem misturada, br,
+  aspas simples, comentários, CDATA, várias codificações; LRC com offset, horas, bg,
+  vozes, traduções; também .xml/.elrc/.yrc/.vtt/.srt/.txt e letra embutida.
+- "Unknown format": TTML sem </tt>, tempos ilegíveis; LRC sem tempo reconhecido mas
+  com algo com cara de tempo. Checagem leve, sem converter.
+
+Como os players leem
+- Symfonium: lê .lrc, .elrc e .ttml ao lado do áudio. O leitor de tempo não entende
+  "12.5s": usar hh:mm:ss.fff. Em LRC: sem tag = Main, v1: e v2: = vozes, v3: (ou d:)
+  = grupo, bg: = fundo, tr: = tradução (tags em minúsculas). Linhas com o mesmo tempo e
+  a mesma voz da anterior viram tradução.
+- Gramophone 1.1.2: aceita hh:mm:ss.fff e 12.5s; ttm:agent e x-bg funcionam. Precisa de
+  tempo nas linhas (<p>), senão trata como não sincronizada.
+
+Gravação segura (SafeWrite): grava <nome>.ttml.part, confere o tamanho e renomeia por
+cima. Um ".old" órfão volta ao nome original.
+
+
+=====================================================================
+6. ESTRUTURA DO CÓDIGO
+=====================================================================
+
+Pacote com.vidal.ttmldownloader, em app/src/main/java/com/vidal/ttmldownloader/.
+
+model/      Track.kt (Track, State, Track.Media, shownTitle), Filter.kt (Filter, Sort),
+            Counts.kt, MusicFolder.kt
+scan/       Scanner.kt, ScanJob.kt, Tags.kt, TagIndex.kt (MediaStore numa consulta),
+            EmbeddedLyrics.kt (looksSynced), FolderLister.kt (SAF + folder_cache.json)
+info/       TrackInfoReader.kt, InfoJob.kt, InfoService.kt, Instrumentals.kt
+lyrics/     TtmlStandard, Sync, TtmlInfo, LrcInfo, Censor, LyricsFormat, WordLrc,
+            LyricsTimeline, LyricsShift, Uncensor, AppMark, LyricsText, TtmlPrep,
+            LyricsConvert, LyricsMerge
+download/   Downloader.kt, DownloadService.kt, Decision.kt, Job.kt
+net/        Net.kt (Net.blocked para pausa), Lrclib.kt, LrcRedSearch.kt
+nowplaying/ NowPlaying.kt, Playback.kt (Playback, LocalPlayback, RemotePlayback)
+update/     Updater.kt, ApkProvider.kt, ReleaseNotes.kt
+util/       RegexScan.kt (scan, replaceEach), CrashLog.kt, SafeWrite.kt
+ui/         (Views, saem na limpeza) Ui.kt, Expressive.kt, Palette.kt, ToggleSwitch.kt,
+            FlowRow.kt, NavDeadZone.kt; CoverLoader.kt (fica)
+ui/theme/   (Compose) AppTheme.kt, Groups.kt
+ui/main/    (Views, a portar) MainActivity (797 linhas), TrackAdapter (896),
+            LibraryHeader (562), DownloadDock (287), RoundReport (287),
+            NowPlayingCard (266), RowAnimator (235), FilterChips (215), MotionLab (86)
+ui/settings/, ui/picker/, ui/preview/   (Compose) SettingsActivity,
+            FolderPickerActivity, LyricsPreviewActivity
+
+Na tela inicial (Views), os componentes de ui/main/ recebem a MainActivity
+(private val a) e usam with(a) { ... }; os membros da MainActivity são internal.
+
+Commits de referência
+- 9103733 (v2.93): reestruturação em pacotes. 4e07b88 (v2.91) é o último antes dela.
+- a64670a: 4.0 (main, release). 8871740: 4.2, base Compose na branch.
+
+
+=====================================================================
+7. AMBIENTE E COMANDOS
+=====================================================================
+
+- Ferramentas em ~/Documents/ttml-app/android-tools/: jdk (JDK 17), sdk (plataformas
+  34, 37.0 e 37.1; build-tools 34.0.0 e 36.0.0; platform-tools/adb;
+  cmdline-tools/latest/bin/sdkmanager).
+- Cache do Gradle: ~/.gradle.
+- Notas e planos: ~/Documents/musica_projeto/.
+- Máquina: ~7 GB de RAM e 16 núcleos. Builds pesados em paralelo podem travar o PC.
+
+Variáveis (usadas em todos os comandos):
+  cd ~/Documents/ttml-app/ttml-downloader
+  T=~/Documents/ttml-app/android-tools
+  export JAVA_HOME="$T/jdk" ANDROID_HOME="$T/sdk"
+  A=$T/sdk/platform-tools/adb
+
+Conferir o Kotlin (não gera APK):
+  ./gradlew compileDebugKotlin --console=plain -q 2>&1 | grep -E "^e:"
+
+Compilação limpa (só quando o usuário mandar):
+  ./gradlew clean assembleDebug --console=plain -q 2>&1 | grep -E "^e:|What went wrong" -A3
+  $T/sdk/build-tools/36.0.0/aapt dump badging app/build/outputs/apk/debug/app-debug.apk | head -1
+
+Instalar, abrir como o ícone, ler falhas e guardar o APK:
+  P=com.vidal.ttmldownloader.compose
+  $A install -r app/build/outputs/apk/debug/app-debug.apk && $A logcat -c -b crash
+  $A shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $P/com.vidal.ttmldownloader.ui.main.MainActivity
+  $A logcat -d -b crash | tail
+  $A push app/build/outputs/apk/debug/app-debug.apk /sdcard/Documents/ttml_compose_<versão>.apk.part
+  $A shell mv -f /sdcard/Documents/ttml_compose_<versão>.apk.part /sdcard/Documents/ttml_compose_<versão>.apk
+
+- Sempre abrir como o ícone (com a categoria LAUNCHER). Com "am start -n" sozinho,
+  cada toque no ícone empilhava outra tela principal.
+- Settings, Add folders e a tela de letra não são exportadas: o adb não abre direto.
+  Só o teste do usuário mostra falhas nelas.
+- Ler uma letra no celular (investigação; não colar o conteúdo nas respostas):
+  $A shell "cat \"/sdcard/Music/Albums/<Artista>/<Álbum>/<arquivo>.ttml\""
+  A biblioteca fica em /sdcard/Music/Albums.
+- Ligar o Shizuku pelo adb:
+  $A shell '"$(dirname "$(pm path moe.shizuku.privileged.api | sed s/package://)")/lib/arm64/libshizuku.so"'
+
+
+=====================================================================
+8. TESTES
+=====================================================================
+
+- tools/pc-tests/run.sh: compila na JVM só os arquivos de lógica (lista FILES:
+  lyrics/*, scan/Tags.kt, scan/EmbeddedLyrics.kt, net/*, download/Decision.kt,
+  util/RegexScan.kt) e roda tools/pc-tests/src/Tests.kt. Esperado: "Resultado: 105 ok,
+  0 com falha" (~20 s). Com o pedido "teste": --online (pedidos reais ao LRCLIB) e
+  --corpus (letras em ~/Documents/musica_projeto/ttml_run). Rodar com TMPDIR num
+  diretório de rascunho.
+  Lógica nova deve ficar fora das classes do Android para poder ser testada aqui.
+- tools/device-check/run.sh: roda as classes do APK no celular por app_process (sem
+  tocar na tela) e testa regex e leitores de letra no ICU do Android. Esperado
+  "RESULT fail=0". Obrigatório antes de cada commit. Lê as classes em
+  app/build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes. Classe
+  nova com regex = acrescentar à lista de DevCheck.java.
+- tools/motion-check: grava a tela e acha animações quebradas. Só com permissão.
+  Depende do MotionLab (Views): não refazer no Compose; apagar na limpeza.
+- Os dois scripts usam K=2.4.21 (versão do Kotlin). Ao subir o Kotlin, mudar nos dois
+  e no build.gradle.kts da raiz.
+- O que não dá para testar no PC: telas, acesso a arquivos pelo Android, Scanner,
+  serviço de download e MediaMetadataRetriever. Diga isso ao usuário.
+
+
+=====================================================================
+9. O PORT PARA COMPOSE (M3 EXPRESSIVE)
+=====================================================================
+
+Objetivo: trocar a interface feita à mão (Views que imitam o M3 Expressive) pelos
+componentes oficiais do Material 3 em Jetpack Compose, uma tela por vez, com o app
+funcionando ao fim de cada lote. A lógica não é reescrita.
+
+Base do projeto na branch
+- Gradle 9.6.0 (wrapper), AGP 9.5.1 com Kotlin embutido, Kotlin 2.4.21 (no buildscript
+  da raiz), plugin org.jetbrains.kotlin.plugin.compose 2.4.21.
+- compileSdk 37 + compileSdkMinor 1 (o Compose 1.13 exige 37.1); targetSdk 34 (fica
+  assim até depois do merge); minSdk 26; Java 17.
+- buildFeatures: buildConfig, resValues, compose.
+- Compose BOM 2026.11.01 (material3 1.5.0, Compose 1.13.0), activity-compose 1.13.0.
+- Só na branch (desfazer no merge): debug com applicationIdSuffix ".compose",
+  resValue app_name "TTML Compose", buildConfigField UPDATES = false (Auto update
+  desligado e seção Updates escondida).
+- Ficam para sempre: autoridade do ApkProvider = ${applicationId}.apk; ação do
+  MotionLab = "${packageName}.MOTION_LAB".
+- APK de debug ~14,7 MB (a 4.0 tinha 2,4 MB). Compose é bem mais lento em debug.
+
+Regras de lógica ("caminho 2", escolha do usuário)
+- Só ajustes pontuais onde a lógica toca a interface: Job, ScanJob, InfoJob (e
+  NowPlaying, se precisar) publicam o próprio estado em StateFlow; arquivos de lógica
+  deixam de importar ui/. Threads continuam. O "var listener" antigo fica enquanto
+  alguma tela em Views o usar.
+- Acoplamentos a resolver: ScanJob -> ui.CoverLoader; DownloadService/InfoService ->
+  ui.main.MainActivity (intent da notificação); Updater -> ui.Ui (diálogos).
+- A reescrita maior (coroutines, coordenador único) fica para o usuário decidir depois
+  do merge. Não propor antes.
+
+Arquivos do port
+- ui/theme/AppTheme.kt: Appearance(theme, dynamic, black) lida das preferências;
+  AppTheme { } com MaterialExpressiveTheme; esquemas fixos com as cores do Palette;
+  Dynamic colors (Android 12+); Pure black; barras do sistema por enableEdgeToEdge.
+  LocalAppSurfaces = AppSurfaces(screen, card, inset):
+  claro = surfaceContainer / surfaceContainerLowest / surfaceContainerHigh;
+  escuro = surface / surfaceContainerHigh / surfaceContainerHighest;
+  Pure black = preto / surfaceContainer / surfaceContainerHighest.
+- ui/theme/Groups.kt: groupItemShapes(index, count, big = 24.dp, small = 6.dp) e
+  groupItemColors(container), usados com SegmentedListItem.
+- ui/settings/SettingsActivity.kt, ui/picker/FolderPickerActivity.kt,
+  ui/preview/LyricsPreviewActivity.kt: ComponentActivity, estado em mutableStateOf na
+  própria Activity, registerForActivityResult.
+- Saíram da tela de letra: nowplaying/Playback.kt, scan/EmbeddedLyrics.looksSynced
+  (era o regex EMBEDDED_LRC), CoverLoader.loadBitmap. Apagados TitleBlock.kt e
+  KaraokeLine.kt.
+
+Método para portar uma tela
+1. Ler a tela em Views (a Activity e os ajudantes de ui/Ui.kt). Medidas da 4.0:
+   card() = cantos 24 dp, margem 20/18 dp; addRow/segment = cantos 24/6 dp, 3 dp entre
+   linhas; switchRow = margens 20/14/16/14, título 15,5 sp médio, subtítulo 13,5 sp;
+   sectionHeader = 14,5 sp negrito na cor primária; topBar = voltar tonal de 48 dp e
+   título 30 sp.
+2. Trocar por ComponentActivity, estado em mutableStateOf, lógica como estava.
+   Cuidado: "var x by mutableStateOf()" gera setX(...); uma função com o mesmo nome dá
+   "Platform declaration clash" (aconteceu com setNowPlaying e setLines).
+3. Montar com AppTheme(Appearance.load(this)) { Screen() } e LocalAppSurfaces.current.
+4. Componentes oficiais com os valores da 4.0 como parâmetros: SegmentedListItem
+   (shapes, colors, contentPadding, leading/trailing/supportingContent), ButtonGroup com
+   customItem e ButtonGroupDefaults.connectedLeading/TrailingButtonShapes() +
+   Modifier.animateWidth, SelectableDropdownMenuItem (MenuDefaults.itemShapes,
+   selectableItemColors), botões com shapes = ButtonDefaults.shapes(...) /
+   IconButtonDefaults.shapes(...), FilledIconToggleButton com toggleableShapes,
+   LinearWavyProgressIndicator, tipografia ...Emphasized.
+5. Animações: molas do MaterialTheme.motionScheme. As molas espaciais do Expressive
+   PASSAM DO ALVO: em tamanhos que dividem espaço, usar um valor só de 0 a 1 com
+   coerceIn(0f, 1f), ou uma mola de efeito.
+6. Assinaturas que a documentação não mostra (as páginas de SegmentedListItem e
+   ButtonGroup dão 404): ler os metadados do AAR no cache do Gradle.
+     find ~/.gradle/caches/modules-2 -path '*material3-android/1.5.0*' -name '*.aar'
+   Extrair classes.jar e rodar javap -cp classes.jar androidx.compose.material3.ListItemKt
+   (tipos) e javap -v (lista d2=[...]) para os nomes dos parâmetros.
+7. Revisar o diff, compileDebugKotlin e só então a Stella (quando ele mandar).
+
+Tela de letra (pontos especiais)
+- O destaque que corre nas palavras é a única parte desenhada pelo app:
+  Modifier.drawWithContent + clipRect + drawText(textLayoutResult, color), lendo o
+  estado "fills" só no desenho (a linha não recompõe a cada passo).
+- Posição lida por um Handler a cada 25/50 ms (tick), só com player.
+- waitUntilReady() segura o primeiro desenho (OnPreDrawListener) até título, capa e
+  lado da capa estarem prontos (máximo 800 ms).
+- Linhas que se cruzam: a rolagem segue scrollLine (a de cima ainda cantada, até 4
+  para trás); o destaque segue current.
+- Download: um valor só "grow" (0 a 1, mola limitada) dá a largura da caixa, o espaço
+  da lixeira e o fade dela.
+
+
+=====================================================================
+10. PRÓXIMA TELA: A TELA INICIAL
+=====================================================================
+
+Arquivos em Views (ui/main/): MainActivity, TrackAdapter, LibraryHeader, DownloadDock,
+RoundReport, NowPlayingCard, RowAnimator, FilterChips, MotionLab (~3.500 linhas).
+
+Lógica primeiro (caminho 2)
+- Job, ScanJob e InfoJob publicam o próprio estado em StateFlow (hoje cada um tem um
+  "var listener" só, que guarda uma tela).
+- Filtro, ordenação, agrupamento, busca (searchRanked, albumRanked), seleção, contagens
+  dos chips e leadTracks saem do TrackAdapter para uma classe sem View (ex.:
+  model/Library.kt), com os mesmos nomes e comportamento.
+- Tirar os imports de ui/ da lógica (ver seção 9).
+
+Tela
+- Cabeçalho que encolhe ("Songs" grande -> pequeno), Rescan e Settings em grupo de
+  botões que descem para a linha do "Songs" ao rolar, resumo com números em destaque,
+  busca, ordenação com menu.
+- Chips de filtro com contagens (fade dos números no fim do scan).
+- Lista agrupada em LazyColumn com key estável e animateItem() (substitui o
+  RowAnimator), grupos que abrem e fecham, seleção com toque longo, capas.
+- Barra de ferramentas flutuante (Download/Stop, Pause, seleção, lixeira), cartão do
+  download com progresso ondulado, relatório do fim por categoria.
+- Cartão Now playing.
+
+Comportamentos que precisam continuar
+- Espera do fim do scan (settle, até 5 s: tags e capas dos 16 primeiros grupos; a tela
+  fica em "Looking for songs...").
+- Lista no topo ao voltar do segundo plano.
+- Toque fora da busca fecha o teclado.
+- Zona morta da barra de navegação (toque que começa nela, ou até 8 dp acima, é
+  descartado).
+- Popup de agrupamento depois da primeira pasta (preferência groupAsked).
+- Notas da versão na primeira abertura.
+- O ícone volta à tela aberta (finish() no onCreate com !isTaskRoot).
+- Download e lixeira sem seleção agem só nas músicas visíveis (filtro e busca).
+
+Depois da tela inicial
+1. Diálogos do Updater em Compose (o Updater publica um estado; a tela mostra um
+   AlertDialog).
+2. Notificação dos serviços: hoje o PendingIntent usa só FLAG_ACTIVITY_SINGLE_TOP; com
+   Settings ou a tela de letra por cima, um toque pode criar outra tela inicial. Defeito
+   também da main. Corrigir só depois de o usuário confirmar (abrir Settings durante um
+   download e tocar na notificação).
+3. Limpeza: apagar Ui.kt, Palette.kt, ToggleSwitch.kt, FlowRow.kt, Expressive.kt,
+   RowAnimator.kt, MotionLab.kt (e o receptor), tools/motion-check,
+   assets/fonts/RobotoFlex.ttf e RobotoFlex-OFL.txt, estilos e animações de res/ sem
+   uso. Conferir que nada fora de ui/ importa ui/.
+4. Merge na main com o usuário: tirar o sufixo e o nome "TTML Compose", UPDATES = true,
+   versão 4.N, release (decidir R8 e keystore antes).
+5. Depois do merge, em lote separado: subir o targetSdk (edge-to-edge obrigatório no
+   35+, regras de serviços em primeiro plano).
+
+
+=====================================================================
+11. DECISÕES EM ABERTO (PERGUNTAR AO USUÁRIO)
+=====================================================================
+
+1. R8 na build que ele testa (fluidez e tamanho). Não depende da keystore. O
+   device-check carrega classes pelo nome e precisaria de regras -keep.
+2. Levar para a main a correção do grupo type="other" (a 4.0 mostra esses vocais à
+   direita).
+3. Keystore de release antes do merge: trocar a chave quebra a atualização de quem já
+   tem o app. Precisa de backup da chave.
+4. Reescrita maior da lógica (coroutines, coordenador único): só depois do merge.
+5. Pendências antigas: o ajuste de tempo salvo na tela de letra se perde no Download
+   and replace (ele não respondeu se quer tratar); atributos TTML com aspas simples nos
+   regex de TtmlStandard/LyricsShift; @Volatile em Track/Counts.
+
+
+=====================================================================
+12. ARMADILHAS JÁ DESCOBERTAS (NÃO REPETIR)
+=====================================================================
+
+- Regex no Android: o ICU recusa "{" e "}" literais sem escape que o Java do PC aceita
+  (a 3.45 fechava ao abrir a letra). Escapar {, }, [ e ] literais. Por isso existe o
+  device-check.
+- Nunca usar Regex.findAll nem Regex.replace { } em texto de letra: no Android cada
+  Matcher copia o texto inteiro para a memória nativa, e com 10 leituras em paralelo o
+  app fechava por falta de memória (Scudo ERROR). Usar scan() e replaceEach() de
+  util/RegexScan.kt.
+- Parar um serviço iniciado com startForegroundService antes de ele chamar
+  startForeground derruba o app. O InfoService se para sozinho depois de entrar em
+  primeiro plano.
+- O cache da sincronia vale sempre, conferido pela data de cada arquivo (Rescan não o
+  descarta).
+- O MediaStore não mostra .ttml/.lrc (não são mídia): o scan pelas pastas continua
+  necessário. Trocar as pastas pelo MediaStore exigiria "Acesso a todos os arquivos".
+- Leitura de tempos estrita (TtmlStandard.secs): o Java aceitava "10f" como 10 s.
+- "Não reler pastas de artista" causaria bug: a data da pasta do artista não muda
+  quando um arquivo entra num álbum.
+- Molas espaciais do M3 Expressive passam do alvo (ver seção 9).
+- Animações que o usuário rejeitou: fade da lista inteira ao trocar filtro, pulo do
+  chip, deslize ao fechar. Ele prefere animações que acompanham o movimento.
+- Pulo no último "hey" de "Say You Will" (Kanye West) vem do próprio TTML (última
+  palavra com 20 ms). Não é defeito do app.
+- Selo de explícito: ele pediu e depois mandou ignorar. Se pedir de novo: os FLAC usam
+  ITUNESADVISORY=1.
+- O APK crescia por espaço vazio do empacotamento incremental: compilação sempre limpa.
+
+
+=====================================================================
+13. HISTÓRICO DAS VERSÕES (RESUMO)
+=====================================================================
+
+1.x       Download do lrc.red por ISRC, fallback LRCLIB, Decision, Uncensor, formato
+          Apple, serviço em primeiro plano.
+2.0-2.28  .opus/.ogg/.m4a, chips, pausa, backup em old_lyrics, scan em paralelo,
+          InfoJob, "Unknown format", Auto update.
+2.93      Reestruturação em pacotes (9103733).
+3.1-3.29  Group using tags (MediaStore), Roboto Flex, molas, WavyProgress, Animate
+          lyrics, Settings sem Save.
+3.45-3.60 Now playing, alinhamento por cantor, muitos formatos novos, device-check,
+          motion-check, cabeçalho fixo.
+3.66-3.73 Sync preference e Lyrics type com conversões, botão Download na tela de letra.
+3.80-3.111 Ignora streaming, Appearance (Theme), chip Instrumental, relatório de
+          revisão (itens 1 a 9).
+3.112-3.124 Fim do scan com espera (settle), Symfonium no Now playing, zona morta,
+          lista no topo ao voltar, ícone volta à tela aberta.
+4.0       Download and replace soma informação (LyricsMerge), Dynamic colors. Release
+          v4.0 (main, a64670a).
+4.2       Branch compose: base Compose (8871740).
+4.3       Settings em Compose (74bba42; ajustes 420729b e c34c984).
+4.4       Add folders em Compose (6daa01a).
+4.5       Tela de letra em Compose (9e73170; animação do Download 00c0003).
+4.6       Grupo type="other" no centro, tela de letra pronta antes de aparecer,
+          rolagem com linhas que se cruzam (d3eb609).
+
+
+=====================================================================
+14. CONTEXTO FORA DO APP: A BIBLIOTECA DE MÚSICA
+=====================================================================
+
+As sessões "music metadata" começaram cuidando da biblioteca de música do usuário (no
+celular em /sdcard/Music/Albums; no PC em ~/Music): gêneros, ArtistInfo, letras .lrc e
+.ttml para o Symfonium e o Gramophone. O app nasceu para automatizar o download das
+letras. Scripts e estado desse trabalho ficam em ~/Documents/musica_projeto/
+(scripts/, ttml_run/ com ~3.700 TTML, listas de faixas sem ISRC, sem sincronia,
+censuradas). Esse trabalho não faz parte do app; só mexa nele se o usuário pedir.
