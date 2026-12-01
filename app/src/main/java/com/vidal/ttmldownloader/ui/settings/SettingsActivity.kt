@@ -7,54 +7,52 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemColors
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -63,9 +61,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -74,13 +74,15 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.BuildConfig
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.Downloader
@@ -94,14 +96,19 @@ import com.vidal.ttmldownloader.ui.Ui
 import com.vidal.ttmldownloader.ui.picker.FolderPickerActivity
 import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
+import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.update.Updater
 import java.text.NumberFormat
 import java.util.Locale
 
 /**
- * Tela Settings, em Compose com os componentes do Material 3 Expressive como vêm (primeira tela
- * do port): pastas de música, fontes, formato, downloads, aparência, ajustes finos, atualizações e
- * "About".
+ * Tela Settings, em Compose com os componentes do Material 3 Expressive (primeira tela do port):
+ * pastas de música, fontes, formato, downloads, aparência, ajustes finos, atualizações e "About".
+ *
+ * O visual repete o da versão em Views (4.0), que já imitava o M3 Expressive: fundo, cartões e
+ * preenchimentos com as mesmas cores ([LocalAppSurfaces]), grupos de linhas com cantos de 24 dp
+ * nas pontas e 6 dp entre as linhas, as mesmas margens e tamanhos de texto. Tudo com componentes
+ * do M3 (Surface, Switch, botões tonais, menu, diálogo), sem desenho próprio.
  *
  * Funciona como a versão em Views: cada mudança (chaves, escolhas e pastas) é gravada na hora
  * ([commit]); com as pastas mudadas, [Job.needsRescan] é ligado e a tela inicial relê as pastas
@@ -270,19 +277,28 @@ class SettingsActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- tela
 
-    @OptIn(ExperimentalMaterial3Api::class)
+    // Textos (os tamanhos da versão em Views, nos estilos do M3)
+    private val titleStyle: TextStyle @Composable get() = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, lineHeight = 21.sp)
+    private val subtitleStyle: TextStyle @Composable get() = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 19.sp)
+
+    @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
     @Composable
     private fun Screen() {
-        val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+        val surfaces = LocalAppSurfaces.current
         Scaffold(
-            modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+            containerColor = surfaces.screen,
             topBar = {
-                LargeTopAppBar(
-                    title = { Text("Settings") },
-                    navigationIcon = {
-                        IconButton(onClick = { finish() }) { Icon(painterResource(R.drawable.ic_back), contentDescription = "Back") }
+                // Voltar num círculo tonal e o título grande na tipografia "emphasized"; a barra não encolhe
+                TopAppBar(
+                    title = {
+                        Text("Settings", style = MaterialTheme.typography.headlineLargeEmphasized.copy(fontSize = 30.sp, letterSpacing = (-0.01).em))
                     },
-                    scrollBehavior = scroll,
+                    navigationIcon = {
+                        FilledTonalIconButton(onClick = { finish() }, modifier = Modifier.padding(start = 8.dp, end = 4.dp).size(48.dp)) {
+                            Icon(painterResource(R.drawable.ic_back), contentDescription = "Back")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = surfaces.screen, scrolledContainerColor = surfaces.screen),
                 )
             },
         ) { bars ->
@@ -297,83 +313,99 @@ class SettingsActivity : ComponentActivity() {
                 FoldersCard()
 
                 // Fontes das letras: lrc.red, LRCLIB e como o app escolhe entre elas (Decision.kt)
-                Header("Sources")
+                Header("Sources", bottom = 2)
                 Text(
                     "The app doesn't favor a source: the best sync wins (word synced > line synced > plain lyrics). On a tie, lrc.red is used.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 10.dp),
                 )
                 Group {
-                    SwitchItem("lrc.red", lrcred) { lrcred = it; commit() }
-                    SwitchItem("LRCLIB", lrclib) { lrclib = it; commit() }
+                    item { SwitchRow("lrc.red", lrcred, it) { v -> lrcred = v; commit() } }
+                    item { SwitchRow("LRCLIB", lrclib, it) { v -> lrclib = v; commit() } }
                 }
 
                 Header("Format")
                 Group {
-                    SwitchItem(
-                        "TTML lyrics in Apple Music format",
-                        apple,
-                        // "Symfonium" em negrito
-                        buildAnnotatedString {
-                            append("Some music players don't support standard TTML, like ")
-                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Symfonium") }
-                            append(". Turn this on if your synced lyrics show up at the wrong time.")
-                        },
-                    ) { apple = it; commit() }
+                    item {
+                        SwitchRow(
+                            "TTML lyrics in Apple Music format",
+                            apple,
+                            it,
+                            // "Symfonium" em negrito
+                            buildAnnotatedString {
+                                append("Some music players don't support standard TTML, like ")
+                                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Symfonium") }
+                                append(". Turn this on if your synced lyrics show up at the wrong time.")
+                            },
+                        ) { v -> apple = v; commit() }
+                    }
                 }
 
                 // O que fazer com as letras que já existem, e a sincronia e o formato das baixadas
                 Header("Downloads")
                 Group {
                     val syncValues = listOf("word", "line", "plain")
-                    ChoiceItem("Sync preference", null, listOf("Word synced", "Line synced", "Plain lyrics"), syncValues.indexOf(syncPref).coerceAtLeast(0)) {
-                        syncPref = syncValues[it]; commit()
+                    item {
+                        ChoiceRow("Sync preference", null, listOf("Word synced", "Line synced", "Plain lyrics"), syncValues.indexOf(syncPref).coerceAtLeast(0), it) { i ->
+                            syncPref = syncValues[i]; commit()
+                        }
                     }
                     val typeValues = listOf("both", "ttml", "lrc")
-                    ChoiceItem("Lyrics type", "In both, TTML is preferred.", listOf("Both", "TTML", "LRC"), typeValues.indexOf(lyricsType).coerceAtLeast(0)) {
-                        lyricsType = typeValues[it]; commit()
+                    item {
+                        ChoiceRow("Lyrics type", "In both, TTML is preferred.", listOf("Both", "TTML", "LRC"), typeValues.indexOf(lyricsType).coerceAtLeast(0), it) { i ->
+                            lyricsType = typeValues[i]; commit()
+                        }
                     }
-                    SwitchItem("Download and replace", force, AnnotatedString("Replace existing lyrics instead of skipping them.")) { force = it; commit() }
+                    item { SwitchRow("Download and replace", force, it, AnnotatedString("Replace existing lyrics instead of skipping them.")) { v -> force = v; commit() } }
                     // Backup só pode ser ligado com "Download and replace" ligado (sem ele, nada é substituído)
-                    SwitchItem(
-                        "Backup instead of replacing",
-                        backup,
-                        AnnotatedString("Move the lyrics being replaced to an old_lyrics folder instead of deleting them."),
-                        enabled = force,
-                    ) { backup = it; commit() }
+                    item {
+                        SwitchRow(
+                            "Backup instead of replacing", backup, it,
+                            AnnotatedString("Move the lyrics being replaced to an old_lyrics folder instead of deleting them."),
+                            enabled = force,
+                        ) { v -> backup = v; commit() }
+                    }
                 }
 
                 // Aparência: tema (claro, escuro ou o do sistema), Dynamic colors e Pure black
                 Header("Appearance")
                 Group {
                     val themeValues = listOf("system", "light", "dark")
-                    ChoiceItem("Theme", null, listOf("Follow system", "Light", "Dark"), themeValues.indexOf(theme).coerceAtLeast(0)) {
-                        theme = themeValues[it]; commit()
+                    item {
+                        ChoiceRow("Theme", null, listOf("Follow system", "Light", "Dark"), themeValues.indexOf(theme).coerceAtLeast(0), it) { i ->
+                            theme = themeValues[i]; commit()
+                        }
                     }
                     // Cores do papel de parede (Android 12+) ou as do ícone do app
                     if (android.os.Build.VERSION.SDK_INT >= 31) {
-                        SwitchItem("Dynamic colors", dynamic, AnnotatedString("Use colors from your wallpaper.")) { dynamic = it; commit() }
+                        item { SwitchRow("Dynamic colors", dynamic, it, AnnotatedString("Use colors from your wallpaper.")) { v -> dynamic = v; commit() } }
                     }
-                    SwitchItem("Pure black", black, AnnotatedString("Black background in dark mode, for AMOLED screens.")) { black = it; commit() }
+                    item { SwitchRow("Pure black", black, it, AnnotatedString("Black background in dark mode, for AMOLED screens.")) { v -> black = v; commit() } }
                 }
 
                 Header("Tweaks")
                 Group {
-                    TimingRangeItem()
+                    item { TimingRangeRow(it) }
                     // Now playing: o que outro app está tocando, no topo da lista e na tela de letra (pede o acesso a notificações)
-                    SwitchItem("Now playing", nowPlaying, AnnotatedString("Show the song playing in other apps at the top of the list. Needs notification access.")) { on ->
-                        if (on && !NowPlaying.isGranted(this@SettingsActivity)) askingNotificationAccess = true
-                        else switchNowPlaying(on)
+                    item {
+                        SwitchRow("Now playing", nowPlaying, it, AnnotatedString("Show the song playing in other apps at the top of the list. Needs notification access.")) { on ->
+                            if (on && !NowPlaying.isGranted(this@SettingsActivity)) askingNotificationAccess = true
+                            else switchNowPlaying(on)
+                        }
                     }
-                    SwitchItem("Animate lyrics", animateLyrics, AnnotatedString("On the lyrics screen, zoom into the line being sung and fill word synced lyrics.")) { animateLyrics = it; commit() }
+                    item {
+                        SwitchRow("Animate lyrics", animateLyrics, it, AnnotatedString("On the lyrics screen, zoom into the line being sung and fill word synced lyrics.")) { v ->
+                            animateLyrics = v; commit()
+                        }
+                    }
                 }
 
                 // Atualização automática pelos releases do GitHub (fora da build da branch compose)
                 if (BuildConfig.UPDATES) {
                     Header("Updates")
                     Group {
-                        SwitchItem("Auto update", autoUpdate, AnnotatedString("Check for a new version when the app opens.")) { autoUpdate = it; commit() }
+                        item { SwitchRow("Auto update", autoUpdate, it, AnnotatedString("Check for a new version when the app opens.")) { v -> autoUpdate = v; commit() } }
                     }
                 }
 
@@ -384,114 +416,198 @@ class SettingsActivity : ComponentActivity() {
         if (askingNotificationAccess) NotificationAccessDialog()
     }
 
+    /** Título de seção (como "Sources" e "Tweaks"). */
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     @Composable
-    private fun Header(text: String) {
+    private fun Header(text: String, bottom: Int = 8) {
         Text(
             text,
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.titleSmallEmphasized.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.01.em),
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = 6.dp, top = 14.dp, end = 6.dp, bottom = bottom.dp),
         )
     }
 
-    /** Cartão de um grupo de opções. */
-    @Composable
-    private fun Group(content: @Composable ColumnScope.() -> Unit) {
-        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(vertical = 4.dp), content = content) }
+    /** Linhas de um [Group]; cada uma recebe o formato que lhe cabe no grupo. */
+    private class GroupScope {
+        val rows = mutableListOf<@Composable (Shape) -> Unit>()
+        fun item(content: @Composable (Shape) -> Unit) { rows += content }
     }
 
-    /** As linhas ficam sobre a cor do cartão. */
-    private val itemColors: ListItemColors
-        @Composable get() = ListItemDefaults.colors(containerColor = Color.Transparent)
-
-    /** Linha com chave: a linha inteira liga e desliga. */
+    /**
+     * Grupo de linhas (listas do M3 Expressive): cada linha num cartão próprio, 3 dp entre elas,
+     * cantos de 24 dp nas pontas do grupo e 6 dp entre as linhas. Uma linha só tem os quatro cantos de 24 dp.
+     */
     @Composable
-    private fun SwitchItem(title: String, checked: Boolean, subtitle: AnnotatedString? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-        ListItem(
-            headlineContent = { Text(title) },
-            supportingContent = subtitle?.let { { Text(it) } },
-            trailingContent = {
-                Switch(
-                    checked = checked,
-                    onCheckedChange = null,
-                    enabled = enabled,
-                    thumbContent = if (checked) {
-                        { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
-                    } else null,
-                )
-            },
-            colors = itemColors,
-            modifier = Modifier
-                .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
-                .alpha(if (enabled) 1f else 0.38f),
-        )
+    private fun Group(build: GroupScope.() -> Unit) {
+        val rows = GroupScope().apply(build).rows
+        Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            rows.forEachIndexed { i, row -> row(segment(i, rows.size, 24, 6)) }
+        }
     }
 
-    /** Linha de escolha: mostra a opção atual e abre um menu com as outras. */
+    /** Cantos de um item num grupo: [big] nas pontas, [small] entre os itens. */
+    private fun segment(index: Int, count: Int, big: Int, small: Int): Shape {
+        val top = if (index == 0) big else small
+        val bottom = if (index == count - 1) big else small
+        return RoundedCornerShape(topStart = top.dp, topEnd = top.dp, bottomStart = bottom.dp, bottomEnd = bottom.dp)
+    }
+
+    /** Linha com título, explicação e chave, num cartão do grupo: a linha inteira liga e desliga, sem destaque de toque. */
     @Composable
-    private fun ChoiceItem(title: String, subtitle: String?, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
-        var open by remember { mutableStateOf(false) }
-        Box {
-            ListItem(
-                headlineContent = { Text(title) },
-                supportingContent = subtitle?.let { { Text(it) } },
-                trailingContent = { Text(options[selected], style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) },
-                colors = itemColors,
-                modifier = Modifier.clickable { open = true },
+    private fun SwitchRow(title: String, checked: Boolean, shape: Shape, subtitle: AnnotatedString? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+        Surface(shape = shape, color = LocalAppSurfaces.current.card, modifier = Modifier.fillMaxWidth()) {
+            SwitchContent(title, checked, subtitle, enabled, PaddingValues(start = 20.dp, top = if (subtitle == null) 16.dp else 14.dp, end = 16.dp, bottom = if (subtitle == null) 16.dp else 14.dp), onChange)
+        }
+    }
+
+    @Composable
+    private fun SwitchContent(title: String, checked: Boolean, subtitle: AnnotatedString?, enabled: Boolean, padding: PaddingValues, onChange: (Boolean) -> Unit) {
+        val fade by animateFloatAsState(if (enabled) 1f else 0.38f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "enabled")
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .toggleable(value = checked, interactionSource = null, indication = null, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+                .alpha(fade)
+                .padding(padding),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurface)
+                if (subtitle != null) Text(subtitle, style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                enabled = enabled,
+                thumbContent = if (checked) {
+                    { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
+                } else null,
             )
-            // O menu abre do lado direito, embaixo da opção atual
-            Box(Modifier.fillMaxWidth().wrapContentSize(Alignment.TopEnd)) {
-                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                    options.forEachIndexed { i, label ->
-                        DropdownMenuItem(
-                            text = { Text(label) },
-                            onClick = { open = false; if (i != selected) onPick(i) },
-                            trailingIcon = if (i == selected) {
-                                { Icon(painterResource(R.drawable.ic_check), contentDescription = null) }
-                            } else null,
-                        )
+        }
+    }
+
+    /**
+     * Linha de escolha: título, explicação e um botão tonal com a opção atual e a seta. Tocar na
+     * linha ou no botão abre o menu, com a escolhida em destaque e o visto.
+     */
+    @Composable
+    private fun ChoiceRow(title: String, subtitle: String?, options: List<String>, selected: Int, shape: Shape, onPick: (Int) -> Unit) {
+        var open by remember { mutableStateOf(false) }
+        val surfaces = LocalAppSurfaces.current
+        Surface(shape = shape, color = surfaces.card, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(interactionSource = null, indication = null) { open = true }
+                    .padding(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurface)
+                    if (subtitle != null) Text(subtitle, style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(12.dp))
+                Box {
+                    FilledTonalButton(
+                        onClick = { open = true },
+                        contentPadding = PaddingValues(start = 14.dp, end = 8.dp),
+                        modifier = Modifier.heightIn(min = 40.dp).semantics { contentDescription = "$title: ${options[selected]}" },
+                    ) {
+                        Text(options[selected], style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), maxLines = 1)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(painterResource(R.drawable.ic_arrow_down), contentDescription = null, modifier = Modifier.size(20.dp))
+                    }
+                    DropdownMenu(
+                        expanded = open,
+                        onDismissRequest = { open = false },
+                        shape = RoundedCornerShape(20.dp),
+                        containerColor = surfaces.inset,
+                    ) {
+                        options.forEachIndexed { i, label ->
+                            val on = i == selected
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        label,
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal),
+                                        color = if (on) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        painterResource(R.drawable.ic_check), contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(20.dp).alpha(if (on) 1f else 0f),
+                                    )
+                                },
+                                onClick = { open = false; if (i != selected) onPick(i) },
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                                    .semantics { if (on) contentDescription = "$label, selected" },
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    /** Alcance do slider de ajuste de tempo da prévia: −, o número e +, de 5 em 5 segundos. */
+    /**
+     * Alcance do slider de ajuste de tempo da prévia: −, o número e + em grupo (botões ligados do
+     * M3 Expressive: pontas redondas, 8 dp entre os botões), de 5 em 5 segundos. O número "pula"
+     * quando muda.
+     */
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     @Composable
-    private fun TimingRangeItem() {
+    private fun TimingRangeRow(shape: Shape) {
+        val surfaces = LocalAppSurfaces.current
+        val pulse = remember { Animatable(1f) }
+        var shown by remember { mutableStateOf(shiftRange) }
+        val bounce = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+        LaunchedEffect(shiftRange) {
+            if (shiftRange == shown) return@LaunchedEffect
+            shown = shiftRange
+            pulse.snapTo(0.88f)
+            pulse.animateTo(1f, bounce)
+        }
         fun step(by: Int) { shiftRange = (shiftRange + by).coerceIn(5, 240); commit() }
-        ListItem(
-            headlineContent = { Text("Timing range") },
-            supportingContent = { Text("How far the timing slider in the lyrics preview goes.") },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalIconButton(onClick = { step(-5) }) {
-                        Icon(painterResource(R.drawable.ic_remove), contentDescription = "Smaller range, 5 seconds less")
-                    }
-                    // O número novo entra por cima (maior) ou por baixo (menor)
-                    AnimatedContent(
-                        targetState = shiftRange,
-                        transitionSpec = {
-                            val up = targetState > initialState
-                            (slideInVertically { if (up) it else -it } + fadeIn()) togetherWith (slideOutVertically { if (up) -it else it } + fadeOut())
-                        },
-                        label = "timing range",
-                        modifier = Modifier.semantics { contentDescription = "Timing range, $shiftRange seconds" },
-                    ) { value ->
+        val left = RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp, topEnd = 8.dp, bottomEnd = 8.dp)
+        val right = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 22.dp, bottomEnd = 22.dp)
+        Surface(shape = shape, color = surfaces.card, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(start = 20.dp, top = 14.dp, end = 12.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Timing range", style = titleStyle, color = MaterialTheme.colorScheme.onSurface)
+                    Text("How far the timing slider in the lyrics preview goes.", style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalIconButton(onClick = { step(-5) }, shape = left, modifier = Modifier.size(44.dp)) {
+                    Icon(painterResource(R.drawable.ic_remove), contentDescription = "Smaller range, 5 seconds less")
+                }
+                Spacer(Modifier.width(2.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = surfaces.inset,
+                    modifier = Modifier.height(44.dp).widthIn(min = 64.dp).semantics { contentDescription = "Timing range, $shiftRange seconds" },
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
                         Text(
-                            "$value s",
-                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.widthIn(min = 56.dp),
+                            "$shiftRange s",
+                            style = MaterialTheme.typography.titleLargeEmphasized.copy(fontSize = 18.sp, fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.scale(pulse.value),
                         )
                     }
-                    FilledTonalIconButton(onClick = { step(5) }) {
-                        Icon(painterResource(R.drawable.ic_add), contentDescription = "Larger range, 5 seconds more")
-                    }
                 }
-            },
-            colors = itemColors,
-        )
+                Spacer(Modifier.width(2.dp))
+                FilledTonalIconButton(onClick = { step(5) }, shape = right, modifier = Modifier.size(44.dp)) {
+                    Icon(painterResource(R.drawable.ic_add), contentDescription = "Larger range, 5 seconds more")
+                }
+            }
+        }
     }
 
     /**
@@ -502,52 +618,70 @@ class SettingsActivity : ComponentActivity() {
     @Composable
     private fun FoldersCard() {
         val counts = Job.folderCounts
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(vertical = 8.dp).animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
+        val surfaces = LocalAppSurfaces.current
+        val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+        Surface(shape = RoundedCornerShape(24.dp), color = surfaces.card, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            Column(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp).animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
                 if (folders.isEmpty()) {
                     Text(
                         "Choose where your music is. The app looks for .flac, .mp3, .m4a, .opus and .ogg files there and in every folder inside.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(bottom = 14.dp),
                     )
                 }
                 val collapsible = folders.size > 2
                 if (collapsible) {
                     val total = folders.sumOf { counts[it.docId] ?: 0 }
-                    val angle by animateFloatAsState(if (foldersExpanded) 270f else 90f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "chevron")
-                    ListItem(
-                        headlineContent = { Text(plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else "") },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (foldersExpanded) "Hide" else "Show", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                Icon(
-                                    painterResource(R.drawable.ic_chevron_right), contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.rotate(angle),
-                                )
-                            }
-                        },
-                        colors = itemColors,
+                    val angle by animateFloatAsState(if (foldersExpanded) 270f else 90f, spatial, label = "chevron")
+                    Surface(
+                        onClick = { foldersExpanded = !foldersExpanded },
+                        shape = RoundedCornerShape(18.dp),
+                        color = surfaces.inset,
                         modifier = Modifier
-                            .clickable { foldersExpanded = !foldersExpanded }
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
                             .semantics { contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed" },
-                    )
-                }
-                AnimatedVisibility(visible = !collapsible || foldersExpanded) {
-                    Column {
-                        for (f in folders) key(f.docId) { FolderItem(f, counts[f.docId]) }
+                    ) {
+                        Row(Modifier.padding(start = 14.dp, top = 12.dp, end = 10.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else "",
+                                style = titleStyle.copy(fontSize = 14.5.sp),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(if (foldersExpanded) "Hide" else "Show", style = titleStyle.copy(fontSize = 14.sp), color = MaterialTheme.colorScheme.primary)
+                            Icon(
+                                painterResource(R.drawable.ic_chevron_right), contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp).rotate(angle),
+                            )
+                        }
                     }
                 }
-                FilledTonalButton(onClick = { pickFolders() }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-                    Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                    Text("Add folders")
+                // As pastas formam um grupo (cantos de 18 dp nas pontas, 4 dp entre as linhas)
+                AnimatedVisibility(visible = !collapsible || foldersExpanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        folders.forEachIndexed { i, f ->
+                            key(f.docId) { FolderRow(f, counts[f.docId], segment(i, folders.size, 18, 4)) }
+                        }
+                    }
+                }
+                FilledTonalButton(
+                    onClick = { pickFolders() },
+                    contentPadding = PaddingValues(horizontal = 22.dp),
+                    modifier = Modifier.padding(top = 10.dp).heightIn(min = 48.dp),
+                ) {
+                    Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Add folders", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
                 }
                 // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar
-                SwitchItem(
+                SwitchContent(
                     "Group using tags",
                     byTags,
                     AnnotatedString("Group the list by the artist and album tags of your songs, read from Android's music index (MediaStore). Off: one group per folder."),
+                    enabled = true,
+                    padding = PaddingValues(top = 20.dp),
                 ) { on ->
                     if (on && !TagIndex.granted(this@SettingsActivity)) tagsPermission.launch(TagIndex.permission())
                     else { byTags = on; commit() }
@@ -557,18 +691,26 @@ class SettingsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun FolderItem(f: MusicFolder, songs: Int?) {
-        ListItem(
-            leadingContent = { Icon(painterResource(R.drawable.ic_folder), contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-            headlineContent = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            supportingContent = {
-                Text(f.path + if (songs == null) "" else "  ·  " + plural(songs, "song", "songs"), maxLines = 1, overflow = TextOverflow.StartEllipsis)
-            },
-            trailingContent = {
-                IconButton(onClick = { removeFolder(f) }) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Remove folder") }
-            },
-            colors = itemColors,
-        )
+    private fun FolderRow(f: MusicFolder, songs: Int?, shape: Shape) {
+        Surface(shape = shape, color = LocalAppSurfaces.current.inset, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(start = 14.dp, top = 6.dp, end = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_folder), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(f.name, style = titleStyle.copy(fontSize = 15.sp), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        f.path + if (songs == null) "" else "  ·  " + plural(songs, "song", "songs"),
+                        style = subtitleStyle.copy(fontSize = 12.5.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.StartEllipsis,
+                    )
+                }
+                IconButton(onClick = { removeFolder(f) }) {
+                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Remove folder", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- About e avisos
@@ -576,13 +718,13 @@ class SettingsActivity : ComponentActivity() {
     @Composable
     private fun AboutCard() {
         val version = remember { try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" } }
-        Card(Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Surface(shape = RoundedCornerShape(24.dp), color = LocalAppSurfaces.current.card, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            Row(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(40.dp))
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(14.dp))
                 Column {
-                    Text("${getString(R.string.app_name)} $version", style = MaterialTheme.typography.titleMedium)
-                    Text(credits(MaterialTheme.colorScheme.primary), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${getString(R.string.app_name)} $version", style = titleStyle, color = MaterialTheme.colorScheme.onSurface)
+                    Text(credits(MaterialTheme.colorScheme.primary), style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
