@@ -55,7 +55,7 @@
         <!-- Entrega o APK da atualização automática ao instalador do Android (Updater.kt) -->
         <provider
             android:name=".update.ApkProvider"
-            android:authorities="com.vidal.ttmldownloader.apk"
+            android:authorities="${applicationId}.apk"
             android:exported="false"
             android:grantUriPermissions="true" />
         <!-- Segura o app vivo durante uma leitura grande da sincronia das letras (InfoJob.kt) -->

@@ -10,7 +10,7 @@ import com.vidal.ttmldownloader.nowplaying.NowPlayingTrack
  * gravar e conferir as animações quadro a quadro (tools/motion-check/run.sh). Só o adb aciona: o
  * receptor exige a permissão DUMP, que nenhum app comum tem.
  *
- *   adb shell am broadcast -a com.vidal.ttmldownloader.MOTION_LAB --es do <cena> [--es arg <valor>]
+ *   adb shell am broadcast -a <pacote>.MOTION_LAB --es do <cena> [--es arg <valor>]
  *
  * Cenas: np_show, np_next, np_lyrics, np_download, np_hide (cartão Now playing com música de
  * exemplo); progress, report, report_cat <nome>, idle, dl_start, dl_finish (cartão do download, sem baixar nada);
@@ -19,7 +19,8 @@ import com.vidal.ttmldownloader.nowplaying.NowPlayingTrack
  * scroll <dp>, top (rolagem); reset (volta tudo ao normal).
  */
 internal object MotionLab {
-    const val ACTION = "com.vidal.ttmldownloader.MOTION_LAB"
+    /** Com o nome do pacote: o app da branch, instalado ao lado, não recebe as cenas do outro. */
+    fun action(c: Context) = "${c.packageName}.MOTION_LAB"
 
     fun receiver(a: MainActivity) = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) { run(a, i.getStringExtra("do") ?: return, i.getStringExtra("arg")) }

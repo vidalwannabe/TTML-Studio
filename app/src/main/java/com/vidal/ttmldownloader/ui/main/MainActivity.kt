@@ -711,7 +711,7 @@ class MainActivity : Activity(), Job.Listener, ScanJob.Listener, InfoJob.Listene
         super.onStart()
         // Laboratório de movimento: só o adb (permissão DUMP, que apps comuns não têm) aciona as cenas
         labReceiver = MotionLab.receiver(this).also { r ->
-            val f = android.content.IntentFilter(MotionLab.ACTION)
+            val f = android.content.IntentFilter(MotionLab.action(this))
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(r, f, android.Manifest.permission.DUMP, null, RECEIVER_EXPORTED)
             else registerReceiver(r, f, android.Manifest.permission.DUMP, null)
         }

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.vidal.ttmldownloader.BuildConfig
 import com.vidal.ttmldownloader.ui.Ui
 import java.io.File
 import java.net.HttpURLConnection
@@ -18,7 +19,6 @@ import org.json.JSONObject
 object Updater {
 
     private const val API = "https://api.github.com/repos/vidalwannabe/ttml-downloader/releases/latest"
-    const val AUTHORITY = "com.vidal.ttmldownloader.apk"
 
     class Release(val version: String, val apkUrl: String, val notes: String)
 
@@ -37,7 +37,7 @@ object Updater {
         started++
         val came = started == 1 && !recreating
         recreating = false
-        if (!came || pending != null) return
+        if (!came || pending != null || !BuildConfig.UPDATES) return
         if (!a.getSharedPreferences("app", Context.MODE_PRIVATE).getBoolean("autoUpdate", false)) return
         checkAndOffer(a, ui, quiet = true)
     }
@@ -187,7 +187,7 @@ object Updater {
             return
         }
         pending = null
-        val uri = Uri.parse("content://$AUTHORITY/${file.name}")
+        val uri = Uri.parse("content://${a.packageName}.apk/${file.name}") // autoridade do ApkProvider no manifesto
         a.startActivity(Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))

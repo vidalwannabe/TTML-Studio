@@ -13,8 +13,10 @@ cd "$(dirname "$0")"
 T="$(cd ../../../android-tools && pwd)"
 A="$T/sdk/platform-tools/adb"
 D="${1:-$(timeout 10 "$A" devices | awk '$2=="device"{print $1; exit}')}"; shift || true
+# Pacote do app (na branch compose, o app instalado ao lado); PKG=... troca
+P="${PKG:-com.vidal.ttmldownloader.compose}"
 OUT="${TMPDIR:-/tmp}/ttml-motion-check"; rm -rf "$OUT"; mkdir -p "$OUT"
-lab() { timeout 10 "$A" -s "$D" shell am broadcast -a com.vidal.ttmldownloader.MOTION_LAB --es do "$1" ${2:+--es arg "$2"} >/dev/null; }
+lab() { timeout 10 "$A" -s "$D" shell am broadcast -a "$P.MOTION_LAB" --es do "$1" ${2:+--es arg "$2"} >/dev/null; }
 # Cena = nome e passos "comando[:argumento]@espera_ms"
 SCENES=(
   "np_card|np_show@1200 np_next@1200 np_lyrics@1200 np_download@1200 np_hide@2600"
@@ -32,7 +34,7 @@ SCENES=(
 if [ $# -gt 0 ]; then
   pick=(); for s in "${SCENES[@]}"; do for w in "$@"; do [ "${s%%|*}" = "$w" ] && pick+=("$s"); done; done; SCENES=("${pick[@]}")
 fi
-timeout 15 "$A" -s "$D" shell am start -n com.vidal.ttmldownloader/.ui.main.MainActivity >/dev/null; sleep 2
+timeout 15 "$A" -s "$D" shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$P/com.vidal.ttmldownloader.ui.main.MainActivity" >/dev/null; sleep 2
 lab reset; sleep 1
 for scene in "${SCENES[@]}"; do
   name="${scene%%|*}"; steps="${scene#*|}"

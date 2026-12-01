@@ -8,8 +8,11 @@ ROOT=../..
 T="$(cd ../../../android-tools && pwd)"
 export PATH="$T/jdk/bin:$PATH"
 C="$HOME/.gradle/caches/modules-2/files-2.1"
-STD=$(find "$C/org.jetbrains.kotlin/kotlin-stdlib/1.9.24" -name 'kotlin-stdlib-1.9.24.jar' | head -1)
-APPC=$ROOT/app/build/tmp/kotlin-classes/debug
+# Mesma versão do Kotlin do app (build.gradle.kts da raiz)
+K=2.4.21
+STD=$(find "$C/org.jetbrains.kotlin/kotlin-stdlib/$K" -name "kotlin-stdlib-$K.jar" | head -1)
+# Classes do app compiladas pelo Kotlin embutido do AGP 9 (antes: build/tmp/kotlin-classes/debug)
+APPC=$ROOT/app/build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes
 APK=$ROOT/app/build/outputs/apk/debug/app-debug.apk
 OUT="${TMPDIR:-/tmp}/ttml-device-check"; rm -rf "$OUT"; mkdir -p "$OUT"
 javac -nowarn -source 8 -target 8 -cp "$T/sdk/platforms/android-34/android.jar:$APPC:$STD" -d "$OUT/classes" DevCheck.java 2>&1 | grep -v '^Note:' || true

@@ -1,30 +1,49 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "com.vidal.ttmldownloader"
-    compileSdk = 34
+    // Só o compileSdk sobe (o Compose 1.13 pede o 37.1); o targetSdk fica em 34 durante o port
+    compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = "com.vidal.ttmldownloader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 68
-        versionName = "4.0"
+        versionCode = 69
+        versionName = "4.2"
+        resValue("string", "app_name", "TTML Downloader")
+        // Branch compose: sem Auto update (o release da main instalaria o app antigo). No merge, true
+        buildConfigField("boolean", "UPDATES", "false")
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
         }
+        // Branch compose: instala ao lado do app da main, com outro nome. No merge, tirar
+        debug {
+            applicationIdSuffix = ".compose"
+            resValue("string", "app_name", "TTML Compose")
+        }
+    }
+    buildFeatures {
+        buildConfig = true
+        resValues = true // o AGP 9 desliga por padrão; o nome do app vem de resValue
+        compose = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+    // Kotlin embutido do AGP 9: o jvmTarget segue o targetCompatibility acima (17)
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.13.0")
 }

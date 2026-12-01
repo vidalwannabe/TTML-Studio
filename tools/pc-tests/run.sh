@@ -9,10 +9,13 @@ APP=../../app/src/main/java/com/vidal/ttmldownloader
 T="$(cd ../../../android-tools && pwd)"
 C="$HOME/.gradle/caches/modules-2/files-2.1"
 jar() { find "$C/$1" -name "$2" ! -name '*sources*' | sort | tail -1; }
-STD=$(jar org.jetbrains.kotlin/kotlin-stdlib/1.9.24 'kotlin-stdlib-1.9.24.jar')
+# Mesma versão do Kotlin do app (build.gradle.kts da raiz); o Gradle baixa estes jars ao compilar
+K=2.4.21
+STD=$(jar org.jetbrains.kotlin/kotlin-stdlib/$K "kotlin-stdlib-$K.jar")
 GSON=$(jar com.google.code.gson/gson 'gson-*.jar')
-COMPILER=$(find "$C/org.jetbrains.kotlin/kotlin-compiler-embeddable/1.9.24" "$C/org.jetbrains.kotlin/kotlin-script-runtime/1.9.24" \
-  "$C/org.jetbrains.kotlin/kotlin-reflect/1.9.22" "$C/org.jetbrains.kotlin/kotlin-daemon-embeddable/1.9.24" \
+COMPILER=$(find "$C/org.jetbrains.kotlin/kotlin-compiler-embeddable/$K" "$C/org.jetbrains.kotlin/kotlin-script-runtime/$K" \
+  "$C/org.jetbrains.kotlin/kotlin-daemon-embeddable/$K" "$C/org.jetbrains.kotlin/kotlin-reflect/1.6.10" \
+  "$C/org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm/1.8.0" \
   "$C/org.jetbrains.intellij.deps/trove4j" "$C/org.jetbrains/annotations/13.0" -name '*.jar' ! -name '*sources*' | tr '\n' :)
 [ -n "$STD" ] && [ -n "$GSON" ] || { echo "Faltam jars no cache do Gradle: compile o app uma vez com ./gradlew assembleDebug"; exit 1; }
 OUT="${TMPDIR:-/tmp}/ttml-pc-tests"; rm -rf "$OUT"; mkdir -p "$OUT"

@@ -241,15 +241,17 @@ class SettingsActivity : Activity() {
             ui.addRow(this, ui.switchRow("Animate lyrics", "On the lyrics screen, zoom into the line being sung and fill word synced lyrics.", animateLyrics) { animateLyrics = it; commit() })
         })
 
-        // Atualização automática pelos releases do GitHub
-        content.addView(ui.sectionHeader("Updates"))
-        content.addView(ui.toggleCard().apply {
-            ui.addRow(this, ui.switchRow(
-                "Auto update",
-                "Check for a new version when the app opens.",
-                autoUpdate,
-            ) { autoUpdate = it; commit() })
-        })
+        // Atualização automática pelos releases do GitHub (fora da build da branch compose)
+        if (com.vidal.ttmldownloader.BuildConfig.UPDATES) {
+            content.addView(ui.sectionHeader("Updates"))
+            content.addView(ui.toggleCard().apply {
+                ui.addRow(this, ui.switchRow(
+                    "Auto update",
+                    "Check for a new version when the app opens.",
+                    autoUpdate,
+                ) { autoUpdate = it; commit() })
+            })
+        }
 
         content.addView(ui.sectionHeader("About"))
         val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" }
