@@ -11,9 +11,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,21 +32,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroup
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconButtonShapes
+import androidx.compose.material3.ListItemColors
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -60,14 +74,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -80,6 +91,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -105,15 +117,19 @@ import java.util.Locale
  * Tela Settings, em Compose com os componentes do Material 3 Expressive (primeira tela do port):
  * pastas de música, fontes, formato, downloads, aparência, ajustes finos, atualizações e "About".
  *
- * O visual repete o da versão em Views (4.0), que já imitava o M3 Expressive: fundo, cartões e
- * preenchimentos com as mesmas cores ([LocalAppSurfaces]), grupos de linhas com cantos de 24 dp
- * nas pontas e 6 dp entre as linhas, as mesmas margens e tamanhos de texto. Tudo com componentes
- * do M3 (Surface, Switch, botões tonais, menu, diálogo), sem desenho próprio.
+ * O visual repete o da versão em Views (4.0), que já imitava o M3 Expressive, com os componentes
+ * oficiais do M3 Expressive: grupos de [SegmentedListItem] (cantos de 24 dp nas pontas e 6 dp
+ * entre as linhas, 3 dp de espaço), [ButtonGroup] com botões ligados, menu com
+ * [SelectableDropdownMenuItem], botões que mudam de formato ao apertar; fundo, cartões e
+ * preenchimentos com as mesmas cores ([LocalAppSurfaces]), margens e tamanhos de texto da 4.0.
+ * As animações próprias (seta das pastas, cartão que cresce, número que "pula") usam as molas do
+ * [MaterialTheme.motionScheme] expressivo.
  *
  * Funciona como a versão em Views: cada mudança (chaves, escolhas e pastas) é gravada na hora
  * ([commit]); com as pastas mudadas, [Job.needsRescan] é ligado e a tela inicial relê as pastas
  * quando volta. Theme, Dynamic colors e Pure black mudam as cores na hora, sem abrir a tela de novo.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 class SettingsActivity : ComponentActivity() {
 
     /** Toques que começam na barra de navegação não chegam ao app ([NavDeadZone]). */
@@ -281,7 +297,14 @@ class SettingsActivity : ComponentActivity() {
     private val titleStyle: TextStyle @Composable get() = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, lineHeight = 21.sp)
     private val subtitleStyle: TextStyle @Composable get() = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 19.sp)
 
-    @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+    /** Cores das linhas dos grupos: o cartão da 4.0, também com a linha desativada. */
+    private val rowColors: ListItemColors
+        @Composable get() = LocalAppSurfaces.current.card.let { ListItemDefaults.segmentedColors(containerColor = it, disabledContainerColor = it) }
+
+    /** Botões tonais redondos que mudam de formato ao apertar (M3 Expressive). */
+    private val pillShapes @Composable get() = ButtonDefaults.shapes(shape = CircleShape)
+
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun Screen() {
         val surfaces = LocalAppSurfaces.current
@@ -294,7 +317,11 @@ class SettingsActivity : ComponentActivity() {
                         Text("Settings", style = MaterialTheme.typography.headlineLargeEmphasized.copy(fontSize = 30.sp, letterSpacing = (-0.01).em))
                     },
                     navigationIcon = {
-                        FilledTonalIconButton(onClick = { finish() }, modifier = Modifier.padding(start = 8.dp, end = 4.dp).size(48.dp)) {
+                        FilledTonalIconButton(
+                            onClick = { finish() },
+                            shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                            modifier = Modifier.padding(start = 8.dp, end = 4.dp).size(48.dp),
+                        ) {
                             Icon(painterResource(R.drawable.ic_back), contentDescription = "Back")
                         }
                     },
@@ -417,7 +444,6 @@ class SettingsActivity : ComponentActivity() {
     }
 
     /** Título de seção (como "Sources" e "Tweaks"). */
-    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     @Composable
     private fun Header(text: String, bottom: Int = 8) {
         Text(
@@ -428,90 +454,97 @@ class SettingsActivity : ComponentActivity() {
         )
     }
 
-    /** Linhas de um [Group]; cada uma recebe o formato que lhe cabe no grupo. */
+    /** Linhas de um [Group]; cada uma recebe os formatos que lhe cabem no grupo. */
     private class GroupScope {
-        val rows = mutableListOf<@Composable (Shape) -> Unit>()
-        fun item(content: @Composable (Shape) -> Unit) { rows += content }
+        val rows = mutableListOf<@Composable (ListItemShapes) -> Unit>()
+        fun item(content: @Composable (ListItemShapes) -> Unit) { rows += content }
     }
 
     /**
-     * Grupo de linhas (listas do M3 Expressive): cada linha num cartão próprio, 3 dp entre elas,
-     * cantos de 24 dp nas pontas do grupo e 6 dp entre as linhas. Uma linha só tem os quatro cantos de 24 dp.
+     * Grupo de linhas ([SegmentedListItem]): cada linha num cartão próprio, 3 dp entre elas, cantos
+     * de 24 dp nas pontas do grupo e 6 dp entre as linhas (os da 4.0). Uma linha só tem os quatro
+     * cantos de 24 dp.
      */
     @Composable
     private fun Group(build: GroupScope.() -> Unit) {
         val rows = GroupScope().apply(build).rows
         Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            rows.forEachIndexed { i, row -> row(segment(i, rows.size, 24, 6)) }
-        }
-    }
-
-    /** Cantos de um item num grupo: [big] nas pontas, [small] entre os itens. */
-    private fun segment(index: Int, count: Int, big: Int, small: Int): Shape {
-        val top = if (index == 0) big else small
-        val bottom = if (index == count - 1) big else small
-        return RoundedCornerShape(topStart = top.dp, topEnd = top.dp, bottomStart = bottom.dp, bottomEnd = bottom.dp)
-    }
-
-    /** Linha com título, explicação e chave, num cartão do grupo: a linha inteira liga e desliga, sem destaque de toque. */
-    @Composable
-    private fun SwitchRow(title: String, checked: Boolean, shape: Shape, subtitle: AnnotatedString? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-        Surface(shape = shape, color = LocalAppSurfaces.current.card, modifier = Modifier.fillMaxWidth()) {
-            SwitchContent(title, checked, subtitle, enabled, PaddingValues(start = 20.dp, top = if (subtitle == null) 16.dp else 14.dp, end = 16.dp, bottom = if (subtitle == null) 16.dp else 14.dp), onChange)
-        }
-    }
-
-    @Composable
-    private fun SwitchContent(title: String, checked: Boolean, subtitle: AnnotatedString?, enabled: Boolean, padding: PaddingValues, onChange: (Boolean) -> Unit) {
-        val fade by animateFloatAsState(if (enabled) 1f else 0.38f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "enabled")
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .toggleable(value = checked, interactionSource = null, indication = null, enabled = enabled, role = Role.Switch, onValueChange = onChange)
-                .alpha(fade)
-                .padding(padding),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurface)
-                if (subtitle != null) Text(subtitle, style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.width(12.dp))
-            Switch(
-                checked = checked,
-                onCheckedChange = null,
-                enabled = enabled,
-                thumbContent = if (checked) {
-                    { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
-                } else null,
-            )
+            rows.forEachIndexed { i, row -> row(segmentShapes(i, rows.size, 24.dp, 6.dp)) }
         }
     }
 
     /**
-     * Linha de escolha: título, explicação e um botão tonal com a opção atual e a seta. Tocar na
-     * linha ou no botão abre o menu, com a escolhida em destaque e o visto.
+     * Formatos de um item num grupo: em repouso, [big] nas pontas e [small] entre os itens (os
+     * cantos da 4.0); apertado, focado ou arrastado, os formatos do M3 Expressive para listas
+     * segmentadas ([ListItemDefaults.segmentedShapes]).
      */
     @Composable
-    private fun ChoiceRow(title: String, subtitle: String?, options: List<String>, selected: Int, shape: Shape, onPick: (Int) -> Unit) {
+    private fun segmentShapes(index: Int, count: Int, big: Dp, small: Dp): ListItemShapes {
+        val top = if (index == 0) big else small
+        val bottom = if (index == count - 1) big else small
+        val rest: Shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+        val m3 = ListItemDefaults.segmentedShapes(index, count)
+        return ListItemShapes(
+            shape = rest,
+            selectedShape = m3.selectedShape,
+            pressedShape = m3.pressedShape,
+            focusedShape = m3.focusedShape,
+            hoveredShape = m3.hoveredShape,
+            draggedShape = m3.draggedShape,
+        )
+    }
+
+    /** Linha com título, explicação e chave: a linha inteira liga e desliga. */
+    @Composable
+    private fun SwitchRow(
+        title: String, checked: Boolean, shapes: ListItemShapes, subtitle: AnnotatedString? = null, enabled: Boolean = true,
+        colors: ListItemColors = rowColors,
+        padding: PaddingValues = PaddingValues(start = 20.dp, top = if (subtitle == null) 16.dp else 14.dp, end = 16.dp, bottom = if (subtitle == null) 16.dp else 14.dp),
+        onChange: (Boolean) -> Unit,
+    ) {
+        SegmentedListItem(
+            checked = checked,
+            onCheckedChange = onChange,
+            shapes = shapes,
+            enabled = enabled,
+            colors = colors,
+            contentPadding = padding,
+            verticalAlignment = Alignment.CenterVertically,
+            supportingContent = subtitle?.let { { Text(it, style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+            trailingContent = {
+                Switch(
+                    checked = checked,
+                    onCheckedChange = null,
+                    enabled = enabled,
+                    thumbContent = if (checked) {
+                        { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
+                    } else null,
+                )
+            },
+        ) { Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurface) }
+    }
+
+    /**
+     * Linha de escolha: título, explicação e um botão tonal com a opção atual e a seta. Tocar na
+     * linha ou no botão abre o menu, com a escolhida em destaque e o visto
+     * ([SelectableDropdownMenuItem]).
+     */
+    @Composable
+    private fun ChoiceRow(title: String, subtitle: String?, options: List<String>, selected: Int, shapes: ListItemShapes, onPick: (Int) -> Unit) {
         var open by remember { mutableStateOf(false) }
         val surfaces = LocalAppSurfaces.current
-        Surface(shape = shape, color = surfaces.card, modifier = Modifier.fillMaxWidth()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(interactionSource = null, indication = null) { open = true }
-                    .padding(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurface)
-                    if (subtitle != null) Text(subtitle, style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Spacer(Modifier.width(12.dp))
+        SegmentedListItem(
+            onClick = { open = true },
+            shapes = shapes,
+            colors = rowColors,
+            contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            supportingContent = subtitle?.let { { Text(it, style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+            trailingContent = {
                 Box {
                     FilledTonalButton(
                         onClick = { open = true },
+                        shapes = pillShapes,
                         contentPadding = PaddingValues(start = 14.dp, end = 8.dp),
                         modifier = Modifier.heightIn(min = 40.dp).semantics { contentDescription = "$title: ${options[selected]}" },
                     ) {
@@ -525,45 +558,38 @@ class SettingsActivity : ComponentActivity() {
                         shape = RoundedCornerShape(20.dp),
                         containerColor = surfaces.inset,
                     ) {
+                        val itemShape = RoundedCornerShape(14.dp)
                         options.forEachIndexed { i, label ->
-                            val on = i == selected
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        label,
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal),
-                                        color = if (on) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        painterResource(R.drawable.ic_check), contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.size(20.dp).alpha(if (on) 1f else 0f),
-                                    )
-                                },
+                            SelectableDropdownMenuItem(
+                                selected = i == selected,
                                 onClick = { open = false; if (i != selected) onPick(i) },
-                                modifier = Modifier
-                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                                    .semantics { if (on) contentDescription = "$label, selected" },
+                                text = { Text(label, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp)) },
+                                shapes = MenuDefaults.itemShapes(shape = itemShape, selectedShape = itemShape),
+                                // O visto só na escolhida; nas outras, o mesmo espaço vazio (textos alinhados)
+                                leadingIcon = { Spacer(Modifier.size(20.dp)) },
+                                selectedLeadingIcon = { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                colors = MenuDefaults.selectableItemColors(
+                                    containerColor = Color.Transparent,
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                ),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                             )
                         }
                     }
                 }
-            }
-        }
+            },
+        ) { Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurface) }
     }
 
     /**
-     * Alcance do slider de ajuste de tempo da prévia: −, o número e + em grupo (botões ligados do
-     * M3 Expressive: pontas redondas, 8 dp entre os botões), de 5 em 5 segundos. O número "pula"
-     * quando muda.
+     * Alcance do slider de ajuste de tempo da prévia: −, o número e + num [ButtonGroup] de botões
+     * ligados (formatos do M3 Expressive: pontas redondas, cantos pequenos entre os botões; o botão
+     * apertado cresce e muda de formato), de 5 em 5 segundos. O número "pula" quando muda.
      */
-    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     @Composable
-    private fun TimingRangeRow(shape: Shape) {
+    private fun TimingRangeRow(shapes: ListItemShapes) {
         val surfaces = LocalAppSurfaces.current
         val pulse = remember { Animatable(1f) }
         var shown by remember { mutableStateOf(shiftRange) }
@@ -575,39 +601,60 @@ class SettingsActivity : ComponentActivity() {
             pulse.animateTo(1f, bounce)
         }
         fun step(by: Int) { shiftRange = (shiftRange + by).coerceIn(5, 240); commit() }
-        val left = RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp, topEnd = 8.dp, bottomEnd = 8.dp)
-        val right = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 22.dp, bottomEnd = 22.dp)
-        Surface(shape = shape, color = surfaces.card, modifier = Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(start = 20.dp, top = 14.dp, end = 12.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Timing range", style = titleStyle, color = MaterialTheme.colorScheme.onSurface)
-                    Text("How far the timing slider in the lyrics preview goes.", style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Spacer(Modifier.width(8.dp))
-                FilledTonalIconButton(onClick = { step(-5) }, shape = left, modifier = Modifier.size(44.dp)) {
-                    Icon(painterResource(R.drawable.ic_remove), contentDescription = "Smaller range, 5 seconds less")
-                }
-                Spacer(Modifier.width(2.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = surfaces.inset,
-                    modifier = Modifier.height(44.dp).widthIn(min = 64.dp).semantics { contentDescription = "Timing range, $shiftRange seconds" },
+        val leading = ButtonGroupDefaults.connectedLeadingButtonShapes().let { IconButtonShapes(it.shape, it.pressedShape) }
+        val trailing = ButtonGroupDefaults.connectedTrailingButtonShapes().let { IconButtonShapes(it.shape, it.pressedShape) }
+        val middle = ButtonGroupDefaults.connectedMiddleButtonShapes().shape
+        val less = remember { MutableInteractionSource() }
+        val more = remember { MutableInteractionSource() }
+        SegmentedListItem(
+            shapes = shapes,
+            colors = rowColors,
+            contentPadding = PaddingValues(start = 20.dp, top = 14.dp, end = 12.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            supportingContent = { Text("How far the timing slider in the lyrics preview goes.", style = subtitleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+            trailingContent = {
+                ButtonGroup(
+                    overflowIndicator = { menu -> ButtonGroupDefaults.OverflowIndicator(menu) },
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
-                        Text(
-                            "$shiftRange s",
-                            style = MaterialTheme.typography.titleLargeEmphasized.copy(fontSize = 18.sp, fontFeatureSettings = "tnum"),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.scale(pulse.value),
-                        )
-                    }
+                    customItem(
+                        buttonGroupContent = {
+                            FilledTonalIconButton(onClick = { step(-5) }, shapes = leading, interactionSource = less, modifier = Modifier.animateWidth(less).height(44.dp).widthIn(min = 44.dp)) {
+                                Icon(painterResource(R.drawable.ic_remove), contentDescription = "Smaller range, 5 seconds less")
+                            }
+                        },
+                        menuContent = {},
+                    )
+                    customItem(
+                        buttonGroupContent = {
+                            Surface(
+                                shape = middle,
+                                color = surfaces.inset,
+                                modifier = Modifier.height(44.dp).widthIn(min = 64.dp).semantics { contentDescription = "Timing range, $shiftRange seconds" },
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                                    Text(
+                                        "$shiftRange s",
+                                        style = MaterialTheme.typography.titleLargeEmphasized.copy(fontSize = 18.sp, fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.scale(pulse.value),
+                                    )
+                                }
+                            }
+                        },
+                        menuContent = {},
+                    )
+                    customItem(
+                        buttonGroupContent = {
+                            FilledTonalIconButton(onClick = { step(5) }, shapes = trailing, interactionSource = more, modifier = Modifier.animateWidth(more).height(44.dp).widthIn(min = 44.dp)) {
+                                Icon(painterResource(R.drawable.ic_add), contentDescription = "Larger range, 5 seconds more")
+                            }
+                        },
+                        menuContent = {},
+                    )
                 }
-                Spacer(Modifier.width(2.dp))
-                FilledTonalIconButton(onClick = { step(5) }, shape = right, modifier = Modifier.size(44.dp)) {
-                    Icon(painterResource(R.drawable.ic_add), contentDescription = "Larger range, 5 seconds more")
-                }
-            }
-        }
+            },
+        ) { Text("Timing range", style = titleStyle, color = MaterialTheme.colorScheme.onSurface) }
     }
 
     /**
@@ -619,9 +666,14 @@ class SettingsActivity : ComponentActivity() {
     private fun FoldersCard() {
         val counts = Job.folderCounts
         val surfaces = LocalAppSurfaces.current
-        val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
-        Surface(shape = RoundedCornerShape(24.dp), color = surfaces.card, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-            Column(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp).animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
+        val motion = MaterialTheme.motionScheme
+        val insetColors = ListItemDefaults.segmentedColors(containerColor = surfaces.inset)
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = surfaces.card),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        ) {
+            Column(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp).animateContentSize(motion.defaultSpatialSpec())) {
                 if (folders.isEmpty()) {
                     Text(
                         "Choose where your music is. The app looks for .flac, .mp3, .m4a, .opus and .ogg files there and in every folder inside.",
@@ -633,41 +685,48 @@ class SettingsActivity : ComponentActivity() {
                 val collapsible = folders.size > 2
                 if (collapsible) {
                     val total = folders.sumOf { counts[it.docId] ?: 0 }
-                    val angle by animateFloatAsState(if (foldersExpanded) 270f else 90f, spatial, label = "chevron")
-                    Surface(
+                    val angle by animateFloatAsState(if (foldersExpanded) 270f else 90f, motion.defaultSpatialSpec(), label = "chevron")
+                    SegmentedListItem(
                         onClick = { foldersExpanded = !foldersExpanded },
-                        shape = RoundedCornerShape(18.dp),
-                        color = surfaces.inset,
+                        shapes = segmentShapes(0, 1, 18.dp, 18.dp),
+                        colors = insetColors,
+                        contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 10.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        trailingContent = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (foldersExpanded) "Hide" else "Show", style = titleStyle.copy(fontSize = 14.sp), color = MaterialTheme.colorScheme.primary)
+                                Icon(
+                                    painterResource(R.drawable.ic_chevron_right), contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp).rotate(angle),
+                                )
+                            }
+                        },
                         modifier = Modifier
-                            .fillMaxWidth()
                             .padding(bottom = 8.dp)
                             .semantics { contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed" },
                     ) {
-                        Row(Modifier.padding(start = 14.dp, top = 12.dp, end = 10.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else "",
-                                style = titleStyle.copy(fontSize = 14.5.sp),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(if (foldersExpanded) "Hide" else "Show", style = titleStyle.copy(fontSize = 14.sp), color = MaterialTheme.colorScheme.primary)
-                            Icon(
-                                painterResource(R.drawable.ic_chevron_right), contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp).rotate(angle),
-                            )
-                        }
+                        Text(
+                            plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else "",
+                            style = titleStyle.copy(fontSize = 14.5.sp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                 }
                 // As pastas formam um grupo (cantos de 18 dp nas pontas, 4 dp entre as linhas)
-                AnimatedVisibility(visible = !collapsible || foldersExpanded) {
+                AnimatedVisibility(
+                    visible = !collapsible || foldersExpanded,
+                    enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
+                    exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
+                ) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         folders.forEachIndexed { i, f ->
-                            key(f.docId) { FolderRow(f, counts[f.docId], segment(i, folders.size, 18, 4)) }
+                            key(f.docId) { FolderRow(f, counts[f.docId], segmentShapes(i, folders.size, 18.dp, 4.dp), insetColors) }
                         }
                     }
                 }
                 FilledTonalButton(
                     onClick = { pickFolders() },
+                    shapes = pillShapes,
                     contentPadding = PaddingValues(horizontal = 22.dp),
                     modifier = Modifier.padding(top = 10.dp).heightIn(min = 48.dp),
                 ) {
@@ -675,12 +734,14 @@ class SettingsActivity : ComponentActivity() {
                     Spacer(Modifier.width(10.dp))
                     Text("Add folders", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
                 }
-                // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar
-                SwitchContent(
+                // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar.
+                // Dentro do cartão, sem fundo próprio
+                SwitchRow(
                     "Group using tags",
                     byTags,
+                    segmentShapes(0, 1, 18.dp, 18.dp),
                     AnnotatedString("Group the list by the artist and album tags of your songs, read from Android's music index (MediaStore). Off: one group per folder."),
-                    enabled = true,
+                    colors = ListItemDefaults.segmentedColors(containerColor = Color.Transparent),
                     padding = PaddingValues(top = 20.dp),
                 ) { on ->
                     if (on && !TagIndex.granted(this@SettingsActivity)) tagsPermission.launch(TagIndex.permission())
@@ -691,25 +752,29 @@ class SettingsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun FolderRow(f: MusicFolder, songs: Int?, shape: Shape) {
-        Surface(shape = shape, color = LocalAppSurfaces.current.inset, modifier = Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(start = 14.dp, top = 6.dp, end = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.ic_folder), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(f.name, style = titleStyle.copy(fontSize = 15.sp), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        f.path + if (songs == null) "" else "  ·  " + plural(songs, "song", "songs"),
-                        style = subtitleStyle.copy(fontSize = 12.5.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.StartEllipsis,
-                    )
-                }
-                IconButton(onClick = { removeFolder(f) }) {
+    private fun FolderRow(f: MusicFolder, songs: Int?, shapes: ListItemShapes, colors: ListItemColors) {
+        SegmentedListItem(
+            shapes = shapes,
+            colors = colors,
+            contentPadding = PaddingValues(start = 14.dp, top = 6.dp, end = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            leadingContent = { Icon(painterResource(R.drawable.ic_folder), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)) },
+            supportingContent = {
+                Text(
+                    f.path + if (songs == null) "" else "  ·  " + plural(songs, "song", "songs"),
+                    style = subtitleStyle.copy(fontSize = 12.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.StartEllipsis,
+                )
+            },
+            trailingContent = {
+                IconButton(onClick = { removeFolder(f) }, shapes = IconButtonDefaults.shapes()) {
                     Icon(painterResource(R.drawable.ic_close), contentDescription = "Remove folder", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
+            },
+        ) {
+            Text(f.name, style = titleStyle.copy(fontSize = 15.sp), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 
@@ -718,7 +783,11 @@ class SettingsActivity : ComponentActivity() {
     @Composable
     private fun AboutCard() {
         val version = remember { try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" } }
-        Surface(shape = RoundedCornerShape(24.dp), color = LocalAppSurfaces.current.card, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = LocalAppSurfaces.current.card),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        ) {
             Row(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(40.dp))
                 Spacer(Modifier.width(14.dp))
@@ -757,12 +826,12 @@ class SettingsActivity : ComponentActivity() {
                 Text("Android only shares what other apps are playing with apps that have notification access. TTML Downloader doesn't read your notifications.\n\nIf Android says the setting is restricted, open App info, tap ⋮ and choose Allow restricted settings, then try again.")
             },
             confirmButton = {
-                TextButton(onClick = { close(); npPending = true; NowPlaying.openSettings(this) }) { Text("Open settings") }
+                TextButton(onClick = { close(); npPending = true; NowPlaying.openSettings(this) }, shapes = ButtonDefaults.shapes()) { Text("Open settings") }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { close(); npPending = true; NowPlaying.openAppInfo(this@SettingsActivity) }) { Text("App info") }
-                    TextButton(onClick = { close(); switchNowPlaying(false) }) { Text("Cancel") }
+                    TextButton(onClick = { close(); npPending = true; NowPlaying.openAppInfo(this@SettingsActivity) }, shapes = ButtonDefaults.shapes()) { Text("App info") }
+                    TextButton(onClick = { close(); switchNowPlaying(false) }, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
                 }
             },
         )
