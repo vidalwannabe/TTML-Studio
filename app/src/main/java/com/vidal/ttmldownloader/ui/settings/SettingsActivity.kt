@@ -1,297 +1,187 @@
 package com.vidal.ttmldownloader.ui.settings
 
-import android.app.Activity
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.text.SpannableStringBuilder
-import android.text.Spanned
-import android.text.TextPaint
-import android.text.method.LinkMovementMethod
-import android.text.style.ClickableSpan
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.widget.FrameLayout
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import android.view.MotionEvent
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemColors
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import com.vidal.ttmldownloader.BuildConfig
 import com.vidal.ttmldownloader.R
+import com.vidal.ttmldownloader.download.Downloader
 import com.vidal.ttmldownloader.download.Job
 import com.vidal.ttmldownloader.model.MusicFolder
+import com.vidal.ttmldownloader.nowplaying.NowPlaying
+import com.vidal.ttmldownloader.scan.TagIndex
+import com.vidal.ttmldownloader.ui.NavDeadZone
 import com.vidal.ttmldownloader.ui.Palette
-import com.vidal.ttmldownloader.ui.Tone
 import com.vidal.ttmldownloader.ui.Ui
 import com.vidal.ttmldownloader.ui.picker.FolderPickerActivity
+import com.vidal.ttmldownloader.ui.theme.AppTheme
+import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.update.Updater
 import java.text.NumberFormat
 import java.util.Locale
 
 /**
- * Tela Settings: pastas de música, fontes, formato, ajustes finos, downloads, atualizações e "About".
+ * Tela Settings, em Compose com os componentes do Material 3 Expressive como vêm (primeira tela
+ * do port): pastas de música, fontes, formato, downloads, aparência, ajustes finos, atualizações e
+ * "About".
  *
- * Cada mudança (toggles, ajustes e pastas) é gravada na hora ([commit]). Com as pastas mudadas,
- * [Job.needsRescan] é ligado e a tela inicial relê as pastas quando volta.
+ * Funciona como a versão em Views: cada mudança (chaves, escolhas e pastas) é gravada na hora
+ * ([commit]); com as pastas mudadas, [Job.needsRescan] é ligado e a tela inicial relê as pastas
+ * quando volta. Theme, Dynamic colors e Pure black mudam as cores na hora, sem abrir a tela de novo.
  */
-class SettingsActivity : Activity() {
+class SettingsActivity : ComponentActivity() {
 
-    /** Toques que começam na barra de navegação não chegam ao app ([com.vidal.ttmldownloader.ui.NavDeadZone]). */
-    private val deadZone = com.vidal.ttmldownloader.ui.NavDeadZone(this)
-    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean = !deadZone.swallow(e) && super.dispatchTouchEvent(e)
+    /** Toques que começam na barra de navegação não chegam ao app ([NavDeadZone]). */
+    private val deadZone = NavDeadZone(this)
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean = !deadZone.swallow(e) && super.dispatchTouchEvent(e)
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private val nf: NumberFormat = NumberFormat.getIntegerInstance(Locale.US)
-    private lateinit var ui: Ui
-    private val p get() = ui.p
-
-    private lateinit var folderCard: LinearLayout
-    private var foldersExpanded = false
-    private lateinit var scroll: ScrollView
+    /** Peças em Views que o [Updater] ainda usa para o aviso de atualização. */
+    private val ui by lazy { Ui(this, Palette(this)) }
 
     // O que está na tela (gravado a cada mudança por [commit])
-    private var lrcred = true
-    private var lrclib = true
-    private var apple = false
-    private var force = false
+    private var lrcred by mutableStateOf(true)
+    private var lrclib by mutableStateOf(true)
+    private var apple by mutableStateOf(false)
+    private var force by mutableStateOf(false)
     /** Sync preference ("word", "line", "plain") e Lyrics type ("both", "ttml", "lrc"). */
-    private var syncPref = "word"
-    private var lyricsType = "both"
+    private var syncPref by mutableStateOf("word")
+    private var lyricsType by mutableStateOf("both")
     /** Backup instead of replacing: só vale com "Download and replace" ligado. */
-    private var backup = false
-    private var folders: List<MusicFolder> = emptyList()
-    private var autoUpdate = false
+    private var backup by mutableStateOf(false)
+    private var folders by mutableStateOf<List<MusicFolder>>(emptyList())
+    private var foldersExpanded by mutableStateOf(false)
+    private var autoUpdate by mutableStateOf(false)
     /** Alcance do slider de ajuste de tempo da prévia, em segundos (de 5 s a 4 min, de 5 em 5). */
-    private var shiftRange = 5
-    private var black = false
-    private var theme = "system"
-    private var themeShown = "system"
+    private var shiftRange by mutableStateOf(5)
+    private var black by mutableStateOf(false)
+    private var theme by mutableStateOf("system")
     /** Cores dinâmicas (do papel de parede); desligado, as cores do ícone do app. */
-    private var dynamic = false
+    private var dynamic by mutableStateOf(false)
     /** Agrupar por tags (artista e álbum do MediaStore) em vez das pastas. */
-    private var byTags = false
+    private var byTags by mutableStateOf(false)
     /** Animação das letras sincronizadas na tela de letra. */
-    private var animateLyrics = false
-    private var nowPlaying = false
+    private var animateLyrics by mutableStateOf(false)
+    private var nowPlaying by mutableStateOf(false)
+    /** Aviso do acesso a notificações na tela. */
+    private var askingNotificationAccess by mutableStateOf(false)
     /** Foi liberar o acesso a notificações para o Now playing: ao voltar, confere se deu certo. */
     private var npPending = false
-    private lateinit var npRow: LinearLayout
-    /** Linha de "Group using tags" (a chave volta a desligar se a permissão for negada). */
-    private lateinit var tagsRow: LinearLayout
-    /** Preto puro das cores desta tela (salvar com outro valor recria a tela). */
-    private var blackShown = false
-    private var dynamicShown = false
+
+    /** Seletor de pastas: as pastas escolhidas entram na lista. */
+    private val folderPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        if (r.resultCode != RESULT_OK) return@registerForActivityResult
+        val added = r.data?.getStringArrayListExtra(FolderPickerActivity.EXTRA_ADDED).orEmpty().mapNotNull { MusicFolder.decode(it) }
+        folders = MusicFolder.normalize(folders + added)
+        commit()
+    }
+
+    /** Resposta ao pedido de acesso às músicas ("Group using tags"). Negado: a chave volta a desligar. */
+    private val tagsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok) toast("Group using tags needs access to your music files.")
+        byTags = ok
+        commit()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ui = Ui(this, Palette(this))
-
         lrcred = prefs.getBoolean("lrcred", true)
         lrclib = prefs.getBoolean("lrclib", true)
         apple = prefs.getBoolean("apple", false)
         force = prefs.getBoolean("force", false)
-        syncPref = prefs.getString(com.vidal.ttmldownloader.download.Downloader.SYNC_PREF, "word") ?: "word"
-        lyricsType = prefs.getString(com.vidal.ttmldownloader.download.Downloader.TYPE_PREF, "both") ?: "both"
+        syncPref = prefs.getString(Downloader.SYNC_PREF, "word") ?: "word"
+        lyricsType = prefs.getString(Downloader.TYPE_PREF, "both") ?: "both"
         backup = prefs.getBoolean("backup", false)
         folders = MusicFolder.load(prefs)
         autoUpdate = prefs.getBoolean("autoUpdate", false)
         shiftRange = prefs.getInt("shiftRange", 5)
-        black = prefs.getBoolean("black", false)
-        theme = prefs.getString(com.vidal.ttmldownloader.ui.Palette.THEME, "system") ?: "system"
-        themeShown = theme
-        dynamic = prefs.getBoolean("dynamic", false)
-        dynamicShown = dynamic
+        val look = Appearance.load(this)
+        black = look.black
+        theme = look.theme
+        dynamic = look.dynamic
         byTags = prefs.getBoolean("byTags", false)
         animateLyrics = prefs.getBoolean("animateLyrics", false)
-        nowPlaying = prefs.getBoolean(com.vidal.ttmldownloader.nowplaying.NowPlaying.PREF, false) && com.vidal.ttmldownloader.nowplaying.NowPlaying.isGranted(this)
-        blackShown = black
-        foldersExpanded = intent.getBooleanExtra(EXTRA_FOLDERS_OPEN, false)
-
-        val content = ui.vertical().apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(24)) }
-
-        // Pastas de música (também só valem ao salvar)
-        content.addView(ui.sectionHeader("Music folders"))
-        folderCard = ui.card()
-        content.addView(folderCard)
-        renderFolders()
-
-        // Fontes das letras: lrc.red, LRCLIB e como o app escolhe entre elas
-        content.addView(ui.sectionHeader("Sources").apply { setPadding(ui.dp(6), ui.dp(14), ui.dp(6), ui.dp(2)) })
-        // Como o app escolhe entre as fontes (resumo das regras de Decision.kt), logo abaixo do título
-        content.addView(ui.text(
-            "The app doesn't favor a source: the best sync wins (word synced > line synced > plain lyrics). On a tie, lrc.red is used.",
-            13f, p.onSurfaceVariant,
-        ).apply { setPadding(ui.dp(6), 0, ui.dp(6), ui.dp(10)) })
-        content.addView(ui.toggleCard().apply {
-            ui.addRow(this, ui.switchRow("lrc.red", lrcred) { lrcred = it; commit() })
-            ui.addRow(this, ui.switchRow("LRCLIB", lrclib) { lrclib = it; commit() })
-        })
-
-        // Formato dos arquivos
-        content.addView(ui.sectionHeader("Format"))
-        content.addView(ui.toggleCard().apply {
-            ui.addRow(this, ui.switchRow(
-                "TTML lyrics in Apple Music format",
-                // "Symfonium" em negrito
-                SpannableStringBuilder("Some music players don't support standard TTML, like ").apply {
-                    val start = length
-                    append("Symfonium")
-                    setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    append(". Turn this on if your synced lyrics show up at the wrong time.")
-                },
-                apple,
-            ) { apple = it; commit() })
-        })
-
-        // O que fazer com as letras que já existem
-        content.addView(ui.sectionHeader("Downloads"))
-        content.addView(ui.toggleCard().apply {
-            // Sincronia e formato das letras baixadas (o download converte o que vier)
-            val syncValues = listOf("word", "line", "plain")
-            ui.addRow(this, ui.choiceRow(
-                "Sync preference",
-                "",
-                listOf("Word synced", "Line synced", "Plain lyrics"),
-                syncValues.indexOf(syncPref).coerceAtLeast(0),
-            ) { syncPref = syncValues[it]; commit() })
-            val typeValues = listOf("both", "ttml", "lrc")
-            ui.addRow(this, ui.choiceRow(
-                "Lyrics type",
-                "In both, TTML is preferred.",
-                listOf("Both", "TTML", "LRC"),
-                typeValues.indexOf(lyricsType).coerceAtLeast(0),
-            ) { lyricsType = typeValues[it]; commit() })
-            // Backup só pode ser ligado com "Download and replace" ligado (sem ele, nada é substituído)
-            lateinit var backupRow: LinearLayout
-            ui.addRow(this, ui.switchRow(
-                "Download and replace",
-                "Replace existing lyrics instead of skipping them.",
-                force,
-            ) { force = it; ui.setRowEnabled(backupRow, it); commit() })
-            backupRow = ui.switchRow(
-                "Backup instead of replacing",
-                "Move the lyrics being replaced to an old_lyrics folder instead of deleting them.",
-                backup,
-            ) { backup = it; commit() }
-            ui.setRowEnabled(backupRow, force)
-            ui.addRow(this, backupRow)
-        })
-
-        // Aparência: tema (claro, escuro ou o do sistema), Dynamic colors e Pure black
-        content.addView(ui.sectionHeader("Appearance"))
-        content.addView(ui.toggleCard().apply {
-            val themeValues = listOf("system", "light", "dark")
-            ui.addRow(this, ui.choiceRow(
-                "Theme",
-                "",
-                listOf("Follow system", "Light", "Dark"),
-                themeValues.indexOf(theme).coerceAtLeast(0),
-            ) { theme = themeValues[it]; commit() })
-            // Cores do papel de parede (Android 12+) ou as do ícone do app
-            if (android.os.Build.VERSION.SDK_INT >= 31) ui.addRow(this, ui.switchRow("Dynamic colors", "Use colors from your wallpaper.", dynamic) { dynamic = it; commit() })
-            ui.addRow(this, ui.switchRow("Pure black", "Black background in dark mode, for AMOLED screens.", black) { black = it; commit() })
-        })
-
-        // Ajustes finos
-        content.addView(ui.sectionHeader("Tweaks"))
-        content.addView(ui.toggleCard().apply {
-            // Alcance do slider de ajuste de tempo da prévia: −, o número e + em grupo (button
-            // group do M3 Expressive), de 5 em 5 segundos; o número em destaque ("emphasized")
-            val value = ui.text("", 18f, p.onSurface, ui.numbers).apply {
-                fontFeatureSettings = "tnum"; gravity = android.view.Gravity.CENTER
-                minWidth = ui.dp(64)
-                setPadding(ui.dp(6), 0, ui.dp(6), 0)
-                setTag(R.id.tone_now, Tone(p.surfaceVariant, p.onSurface))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(44))
-            }
-            fun showRange() {
-                value.text = "$shiftRange s"
-                value.contentDescription = "Timing range, $shiftRange seconds"
-            }
-            showRange()
-            fun step(res: Int, description: String, by: Int) = ui.iconButton(res, p.onSecondaryContainer, description, p.secondaryContainer, 44).apply {
-                setTag(R.id.tone_now, Tone(p.secondaryContainer, p.onSecondaryContainer))
-                layoutParams = LinearLayout.LayoutParams(ui.dp(44), ui.dp(44))
-                setOnClickListener {
-                    val before = shiftRange
-                    shiftRange = (shiftRange + by).coerceIn(5, 240); showRange(); commit()
-                    // O número dá um "pulo" quando muda (no limite, não muda e não pula)
-                    if (shiftRange != before) ui.pulse(value)
-                }
-            }
-            ui.addRow(this, ui.horizontal().apply {
-                setPadding(ui.dp(20), ui.dp(14), ui.dp(12), ui.dp(14))
-                addView(ui.vertical().apply {
-                    addView(ui.text("Timing range", 15.5f, p.onSurface, ui.medium))
-                    addView(ui.text("How far the timing slider in the lyrics preview goes.", 13.5f, p.onSurfaceVariant))
-                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(ui.hgap(8))
-                addView(ui.buttonGroup(listOf(
-                    step(R.drawable.ic_remove, "Smaller range, 5 seconds less", -5),
-                    value,
-                    step(R.drawable.ic_add, "Larger range, 5 seconds more", 5),
-                )))
-            })
-            // Now playing: o que outro app está tocando, no topo da lista e na tela de letra (pede o acesso a notificações)
-            npRow = ui.switchRow("Now playing", "Show the song playing in other apps at the top of the list. Needs notification access.", nowPlaying) { on ->
-                if (on && !com.vidal.ttmldownloader.nowplaying.NowPlaying.isGranted(this@SettingsActivity)) askNotificationAccess()
-                else { nowPlaying = on; commit() }
-            }
-            ui.addRow(this, npRow)
-            ui.addRow(this, ui.switchRow("Animate lyrics", "On the lyrics screen, zoom into the line being sung and fill word synced lyrics.", animateLyrics) { animateLyrics = it; commit() })
-        })
-
-        // Atualização automática pelos releases do GitHub (fora da build da branch compose)
-        if (com.vidal.ttmldownloader.BuildConfig.UPDATES) {
-            content.addView(ui.sectionHeader("Updates"))
-            content.addView(ui.toggleCard().apply {
-                ui.addRow(this, ui.switchRow(
-                    "Auto update",
-                    "Check for a new version when the app opens.",
-                    autoUpdate,
-                ) { autoUpdate = it; commit() })
-            })
-        }
-
-        content.addView(ui.sectionHeader("About"))
-        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" }
-        content.addView(ui.card().apply {
-            addView(ui.horizontal().apply {
-                addView(ImageView(context).apply {
-                    setImageDrawable(getDrawable(R.drawable.ic_logo))
-                    layoutParams = LinearLayout.LayoutParams(ui.dp(40), ui.dp(40))
-                })
-                addView(ui.hgap(14))
-                addView(ui.vertical().apply {
-                    addView(ui.text("${getString(R.string.app_name)} $version", 15.5f, p.onSurface, ui.medium))
-                    addView(ui.text(credits(p.primary), 13.5f, p.onSurfaceVariant).apply {
-                        movementMethod = LinkMovementMethod.getInstance()
-                        highlightColor = 0
-                    })
-                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            })
-        })
-
-        val root = FrameLayout(this)
-        setContentView(root.apply {
-            setBackgroundColor(p.bg)
-            addView(ui.vertical().apply {
-                addView(ui.topBar(R.drawable.ic_back, "Back", "Settings", large = true) { finish() })
-                scroll = ScrollView(context)
-                addView(scroll.apply {
-                    isVerticalScrollBarEnabled = false
-                    addView(content)
-                }, ui.lp(h = 0, weight = 1f))
-            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        })
-        // Barras do sistema transparentes: o topo abaixo da barra de status; o fim da lista acima
-        // da barra de navegação (e do teclado)
-        ui.edgeToEdge(this)
-        // Aberta de novo pelo preto puro: volta ao mesmo ponto da rolagem
-        intent.getIntExtra(EXTRA_SCROLL, -1).takeIf { it > 0 }?.let { y -> scroll.post { scroll.scrollTo(0, y) } }
-        ui.onInsets(root) { b ->
-            root.setPadding(b.left, b.top, b.right, 0)
-            content.setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(24) + b.bottom)
+        nowPlaying = prefs.getBoolean(NowPlaying.PREF, false) && NowPlaying.isGranted(this)
+        setContent {
+            AppTheme(Appearance(theme, dynamic, black)) { Screen() }
         }
     }
 
@@ -300,9 +190,8 @@ class SettingsActivity : Activity() {
     private fun foldersChanged() = folders.map { it.encode() }.toSet() != MusicFolder.load(prefs).map { it.encode() }.toSet()
 
     /**
-     * Grava o que está na tela (a cada mudança). Pastas mudadas ligam [Job.needsRescan]; o Pure
-     * black e as Dynamic colors refazem a tela na hora com as cores novas, no mesmo ponto da
-     * rolagem; ligar o Auto update já procura uma versão nova.
+     * Grava o que está na tela (a cada mudança). Pastas mudadas ligam [Job.needsRescan]; ligar o
+     * Auto update já procura uma versão nova. As cores mudam sozinhas (o tema lê o mesmo estado).
      */
     private fun commit() {
         val newFolders = foldersChanged()
@@ -321,44 +210,35 @@ class SettingsActivity : Activity() {
             .putBoolean("lrclib", lrclib)
             .putBoolean("apple", apple)
             .putBoolean("force", force)
-            .putString(com.vidal.ttmldownloader.download.Downloader.SYNC_PREF, syncPref)
-            .putString(com.vidal.ttmldownloader.download.Downloader.TYPE_PREF, lyricsType)
+            .putString(Downloader.SYNC_PREF, syncPref)
+            .putString(Downloader.TYPE_PREF, lyricsType)
             .putBoolean("backup", backup)
             .putBoolean("autoUpdate", autoUpdate)
             .putInt("shiftRange", shiftRange)
             .putBoolean("black", black)
-            .putString(com.vidal.ttmldownloader.ui.Palette.THEME, theme)
+            .putString(Palette.THEME, theme)
             .putBoolean("dynamic", dynamic)
             .putBoolean("byTags", byTags)
             .putBoolean("animateLyrics", animateLyrics)
-            .putBoolean(com.vidal.ttmldownloader.nowplaying.NowPlaying.PREF, nowPlaying)
+            .putBoolean(NowPlaying.PREF, nowPlaying)
             .apply()
         if (updateTurnedOn) Updater.checkAndOffer(this, ui, quiet = false)
-        if (black != blackShown || dynamic != dynamicShown || theme != themeShown) {
-            // Cores mudaram: abre a tela de novo com as cores novas, num fade rápido, no mesmo
-            // ponto da rolagem e com as pastas abertas ou fechadas como estavam (depois de a
-            // chave terminar de mexer: a animação dela dura ~300 ms)
-            blackShown = black; dynamicShown = dynamic; themeShown = theme
-            scroll.postDelayed({
-                if (isFinishing) return@postDelayed
-                startActivity(Intent(this, SettingsActivity::class.java)
-                    .putExtra(EXTRA_SCROLL, scroll.scrollY)
-                    .putExtra(EXTRA_FOLDERS_OPEN, foldersExpanded))
-                finish()
-                @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
-            }, 420)
-        }
     }
 
-    /** Resposta ao pedido de acesso às músicas ("Group using tags"). Negado: a chave volta a desligar. */
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != PERMISSION_TAGS) return
-        val ok = grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (ok) { byTags = true; commit(); return }
-        toast("Group using tags needs access to your music files.")
-        (tagsRow.getChildAt(tagsRow.childCount - 1) as? com.vidal.ttmldownloader.ui.ToggleSwitch)?.isChecked = false
-        byTags = false; commit()
+    private fun switchNowPlaying(on: Boolean) { nowPlaying = on; commit() }
+
+    override fun onStart() {
+        super.onStart()
+        // Voltou da página do acesso a notificações: liga o Now playing se deu certo; senão, a chave volta
+        if (npPending) {
+            npPending = false
+            val ok = NowPlaying.isGranted(this)
+            if (!ok) toast("Now playing needs notification access.")
+            switchNowPlaying(ok)
+        }
+        Updater.onScreenStart(this, ui)
+        // Voltou da tela de permissão de instalar apps (atualização baixada a partir daqui): instala
+        Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
     }
 
     override fun onStop() {
@@ -366,198 +246,383 @@ class SettingsActivity : Activity() {
         Updater.onScreenStop(this)
     }
 
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+    private fun plural(n: Int, one: String, many: String) = nf.format(n) + " " + if (n == 1) one else many
+
+    // ---------------------------------------------------------------- pastas
+
+    /** Tira a pasta da lista. Bloqueado durante o download. */
+    private fun removeFolder(f: MusicFolder) {
+        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
+        folders = folders.filter { it.docId != f.docId }
+        commit()
+    }
+
+    /** Abre o seletor de pastas com a lista atual. Bloqueado durante o download. */
+    private fun pickFolders() {
+        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
+        folderPicker.launch(
+            Intent(this, FolderPickerActivity::class.java)
+                .putStringArrayListExtra(FolderPickerActivity.EXTRA_DRAFT, ArrayList(folders.map { it.encode() })),
+        )
+    }
+
+    // ---------------------------------------------------------------- tela
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun Screen() {
+        val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+        Scaffold(
+            modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+            topBar = {
+                LargeTopAppBar(
+                    title = { Text("Settings") },
+                    navigationIcon = {
+                        IconButton(onClick = { finish() }) { Icon(painterResource(R.drawable.ic_back), contentDescription = "Back") }
+                    },
+                    scrollBehavior = scroll,
+                )
+            },
+        ) { bars ->
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(top = bars.calculateTopPadding())
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, bottom = bars.calculateBottomPadding() + 24.dp),
+            ) {
+                Header("Music folders")
+                FoldersCard()
+
+                // Fontes das letras: lrc.red, LRCLIB e como o app escolhe entre elas (Decision.kt)
+                Header("Sources")
+                Text(
+                    "The app doesn't favor a source: the best sync wins (word synced > line synced > plain lyrics). On a tie, lrc.red is used.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                )
+                Group {
+                    SwitchItem("lrc.red", lrcred) { lrcred = it; commit() }
+                    SwitchItem("LRCLIB", lrclib) { lrclib = it; commit() }
+                }
+
+                Header("Format")
+                Group {
+                    SwitchItem(
+                        "TTML lyrics in Apple Music format",
+                        apple,
+                        // "Symfonium" em negrito
+                        buildAnnotatedString {
+                            append("Some music players don't support standard TTML, like ")
+                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Symfonium") }
+                            append(". Turn this on if your synced lyrics show up at the wrong time.")
+                        },
+                    ) { apple = it; commit() }
+                }
+
+                // O que fazer com as letras que já existem, e a sincronia e o formato das baixadas
+                Header("Downloads")
+                Group {
+                    val syncValues = listOf("word", "line", "plain")
+                    ChoiceItem("Sync preference", null, listOf("Word synced", "Line synced", "Plain lyrics"), syncValues.indexOf(syncPref).coerceAtLeast(0)) {
+                        syncPref = syncValues[it]; commit()
+                    }
+                    val typeValues = listOf("both", "ttml", "lrc")
+                    ChoiceItem("Lyrics type", "In both, TTML is preferred.", listOf("Both", "TTML", "LRC"), typeValues.indexOf(lyricsType).coerceAtLeast(0)) {
+                        lyricsType = typeValues[it]; commit()
+                    }
+                    SwitchItem("Download and replace", force, AnnotatedString("Replace existing lyrics instead of skipping them.")) { force = it; commit() }
+                    // Backup só pode ser ligado com "Download and replace" ligado (sem ele, nada é substituído)
+                    SwitchItem(
+                        "Backup instead of replacing",
+                        backup,
+                        AnnotatedString("Move the lyrics being replaced to an old_lyrics folder instead of deleting them."),
+                        enabled = force,
+                    ) { backup = it; commit() }
+                }
+
+                // Aparência: tema (claro, escuro ou o do sistema), Dynamic colors e Pure black
+                Header("Appearance")
+                Group {
+                    val themeValues = listOf("system", "light", "dark")
+                    ChoiceItem("Theme", null, listOf("Follow system", "Light", "Dark"), themeValues.indexOf(theme).coerceAtLeast(0)) {
+                        theme = themeValues[it]; commit()
+                    }
+                    // Cores do papel de parede (Android 12+) ou as do ícone do app
+                    if (android.os.Build.VERSION.SDK_INT >= 31) {
+                        SwitchItem("Dynamic colors", dynamic, AnnotatedString("Use colors from your wallpaper.")) { dynamic = it; commit() }
+                    }
+                    SwitchItem("Pure black", black, AnnotatedString("Black background in dark mode, for AMOLED screens.")) { black = it; commit() }
+                }
+
+                Header("Tweaks")
+                Group {
+                    TimingRangeItem()
+                    // Now playing: o que outro app está tocando, no topo da lista e na tela de letra (pede o acesso a notificações)
+                    SwitchItem("Now playing", nowPlaying, AnnotatedString("Show the song playing in other apps at the top of the list. Needs notification access.")) { on ->
+                        if (on && !NowPlaying.isGranted(this@SettingsActivity)) askingNotificationAccess = true
+                        else switchNowPlaying(on)
+                    }
+                    SwitchItem("Animate lyrics", animateLyrics, AnnotatedString("On the lyrics screen, zoom into the line being sung and fill word synced lyrics.")) { animateLyrics = it; commit() }
+                }
+
+                // Atualização automática pelos releases do GitHub (fora da build da branch compose)
+                if (BuildConfig.UPDATES) {
+                    Header("Updates")
+                    Group {
+                        SwitchItem("Auto update", autoUpdate, AnnotatedString("Check for a new version when the app opens.")) { autoUpdate = it; commit() }
+                    }
+                }
+
+                Header("About")
+                AboutCard()
+            }
+        }
+        if (askingNotificationAccess) NotificationAccessDialog()
+    }
+
+    @Composable
+    private fun Header(text: String) {
+        Text(
+            text,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp),
+        )
+    }
+
+    /** Cartão de um grupo de opções. */
+    @Composable
+    private fun Group(content: @Composable ColumnScope.() -> Unit) {
+        Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(vertical = 4.dp), content = content) }
+    }
+
+    /** As linhas ficam sobre a cor do cartão. */
+    private val itemColors: ListItemColors
+        @Composable get() = ListItemDefaults.colors(containerColor = Color.Transparent)
+
+    /** Linha com chave: a linha inteira liga e desliga. */
+    @Composable
+    private fun SwitchItem(title: String, checked: Boolean, subtitle: AnnotatedString? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+        ListItem(
+            headlineContent = { Text(title) },
+            supportingContent = subtitle?.let { { Text(it) } },
+            trailingContent = {
+                Switch(
+                    checked = checked,
+                    onCheckedChange = null,
+                    enabled = enabled,
+                    thumbContent = if (checked) {
+                        { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
+                    } else null,
+                )
+            },
+            colors = itemColors,
+            modifier = Modifier
+                .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+                .alpha(if (enabled) 1f else 0.38f),
+        )
+    }
+
+    /** Linha de escolha: mostra a opção atual e abre um menu com as outras. */
+    @Composable
+    private fun ChoiceItem(title: String, subtitle: String?, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+        var open by remember { mutableStateOf(false) }
+        Box {
+            ListItem(
+                headlineContent = { Text(title) },
+                supportingContent = subtitle?.let { { Text(it) } },
+                trailingContent = { Text(options[selected], style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) },
+                colors = itemColors,
+                modifier = Modifier.clickable { open = true },
+            )
+            // O menu abre do lado direito, embaixo da opção atual
+            Box(Modifier.fillMaxWidth().wrapContentSize(Alignment.TopEnd)) {
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    options.forEachIndexed { i, label ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = { open = false; if (i != selected) onPick(i) },
+                            trailingIcon = if (i == selected) {
+                                { Icon(painterResource(R.drawable.ic_check), contentDescription = null) }
+                            } else null,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Alcance do slider de ajuste de tempo da prévia: −, o número e +, de 5 em 5 segundos. */
+    @Composable
+    private fun TimingRangeItem() {
+        fun step(by: Int) { shiftRange = (shiftRange + by).coerceIn(5, 240); commit() }
+        ListItem(
+            headlineContent = { Text("Timing range") },
+            supportingContent = { Text("How far the timing slider in the lyrics preview goes.") },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalIconButton(onClick = { step(-5) }) {
+                        Icon(painterResource(R.drawable.ic_remove), contentDescription = "Smaller range, 5 seconds less")
+                    }
+                    // O número novo entra por cima (maior) ou por baixo (menor)
+                    AnimatedContent(
+                        targetState = shiftRange,
+                        transitionSpec = {
+                            val up = targetState > initialState
+                            (slideInVertically { if (up) it else -it } + fadeIn()) togetherWith (slideOutVertically { if (up) -it else it } + fadeOut())
+                        },
+                        label = "timing range",
+                        modifier = Modifier.semantics { contentDescription = "Timing range, $shiftRange seconds" },
+                    ) { value ->
+                        Text(
+                            "$value s",
+                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(min = 56.dp),
+                        )
+                    }
+                    FilledTonalIconButton(onClick = { step(5) }) {
+                        Icon(painterResource(R.drawable.ic_add), contentDescription = "Larger range, 5 seconds more")
+                    }
+                }
+            },
+            colors = itemColors,
+        )
+    }
+
+    /**
+     * Cartão das pastas: uma linha por pasta (com o número de músicas, contado na última procura
+     * da tela inicial, e um botão para tirar), o botão Add folders e "Group using tags". Com mais
+     * de 2 pastas, mostra um resumo que abre e fecha.
+     */
+    @Composable
+    private fun FoldersCard() {
+        val counts = Job.folderCounts
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(vertical = 8.dp).animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
+                if (folders.isEmpty()) {
+                    Text(
+                        "Choose where your music is. The app looks for .flac, .mp3, .m4a, .opus and .ogg files there and in every folder inside.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+                val collapsible = folders.size > 2
+                if (collapsible) {
+                    val total = folders.sumOf { counts[it.docId] ?: 0 }
+                    val angle by animateFloatAsState(if (foldersExpanded) 270f else 90f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "chevron")
+                    ListItem(
+                        headlineContent = { Text(plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else "") },
+                        trailingContent = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (foldersExpanded) "Hide" else "Show", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Icon(
+                                    painterResource(R.drawable.ic_chevron_right), contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.rotate(angle),
+                                )
+                            }
+                        },
+                        colors = itemColors,
+                        modifier = Modifier
+                            .clickable { foldersExpanded = !foldersExpanded }
+                            .semantics { contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed" },
+                    )
+                }
+                AnimatedVisibility(visible = !collapsible || foldersExpanded) {
+                    Column {
+                        for (f in folders) key(f.docId) { FolderItem(f, counts[f.docId]) }
+                    }
+                }
+                FilledTonalButton(onClick = { pickFolders() }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                    Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+                    Text("Add folders")
+                }
+                // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar
+                SwitchItem(
+                    "Group using tags",
+                    byTags,
+                    AnnotatedString("Group the list by the artist and album tags of your songs, read from Android's music index (MediaStore). Off: one group per folder."),
+                ) { on ->
+                    if (on && !TagIndex.granted(this@SettingsActivity)) tagsPermission.launch(TagIndex.permission())
+                    else { byTags = on; commit() }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun FolderItem(f: MusicFolder, songs: Int?) {
+        ListItem(
+            leadingContent = { Icon(painterResource(R.drawable.ic_folder), contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            headlineContent = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            supportingContent = {
+                Text(f.path + if (songs == null) "" else "  ·  " + plural(songs, "song", "songs"), maxLines = 1, overflow = TextOverflow.StartEllipsis)
+            },
+            trailingContent = {
+                IconButton(onClick = { removeFolder(f) }) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Remove folder") }
+            },
+            colors = itemColors,
+        )
+    }
+
+    // ---------------------------------------------------------------- About e avisos
+
+    @Composable
+    private fun AboutCard() {
+        val version = remember { try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" } }
+        Card(Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(40.dp))
+                Spacer(Modifier.width(16.dp))
+                Column {
+                    Text("${getString(R.string.app_name)} $version", style = MaterialTheme.typography.titleMedium)
+                    Text(credits(MaterialTheme.colorScheme.primary), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+
+    /** "Lyrics from lrc.red and LRCLIB", "Designed by vidalwannabe" e "Made by Claude Opus 5.5", com os nomes tocáveis. */
+    private fun credits(color: Color): AnnotatedString = buildAnnotatedString {
+        val style = TextLinkStyles(SpanStyle(color = color, fontWeight = FontWeight.Bold))
+        fun link(label: String, url: String) = withLink(LinkAnnotation.Url(url, style)) { append(label) }
+        append("Lyrics from ")
+        link("lrc.red", "https://lrc.red")
+        append(" and ")
+        link("LRCLIB", "https://lrclib.net")
+        append("\nDesigned by ")
+        link("vidalwannabe", "https://github.com/vidalwannabe")
+        append("\nMade by Claude Opus 5.5")
+    }
+
     /**
      * Explica o acesso a notificações e abre a página do Android. Num APK instalado fora da Play
      * Store, o Android 13+ marca a opção como restrita: o botão App info leva para onde liberar.
      */
-    private fun askNotificationAccess() {
-        ui.dialog()
-            .setTitle("Allow notification access")
-            .setMessage("Android only shares what other apps are playing with apps that have notification access. TTML Downloader doesn't read your notifications.\n\nIf Android says the setting is restricted, open App info, tap ⋮ and choose Allow restricted settings, then try again.")
-            .setPositiveButton("Open settings") { _, _ -> npPending = true; com.vidal.ttmldownloader.nowplaying.NowPlaying.openSettings(this) }
-            .setNeutralButton("App info") { _, _ -> npPending = true; com.vidal.ttmldownloader.nowplaying.NowPlaying.openAppInfo(this) }
-            .setNegativeButton("Cancel") { _, _ -> setNowPlayingSwitch(false) }
-            .setOnCancelListener { setNowPlayingSwitch(false) }
-            .show()
-    }
-
-    private fun setNowPlayingSwitch(on: Boolean) {
-        (npRow.getChildAt(npRow.childCount - 1) as? com.vidal.ttmldownloader.ui.ToggleSwitch)?.isChecked = on
-        nowPlaying = on; commit()
-    }
-
-    override fun onStart() {
-        super.onStart()
-        // Voltou da página do acesso a notificações: liga o Now playing se deu certo; senão, a chave volta
-        if (npPending) {
-            npPending = false
-            val ok = com.vidal.ttmldownloader.nowplaying.NowPlaying.isGranted(this)
-            if (!ok) toast("Now playing needs notification access.")
-            setNowPlayingSwitch(ok)
-        }
-        Updater.onScreenStart(this, ui)
-        // Voltou da tela de permissão de instalar apps (atualização baixada a partir daqui): instala
-        Updater.pending?.let { f -> if (packageManager.canRequestPackageInstalls()) Updater.install(this, f) }
-    }
-
-    // ---------------------------------------------------------------- pastas
-
-    private fun plural(n: Int, one: String, many: String) = nf.format(n) + " " + if (n == 1) one else many
-
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
-
-    /**
-     * Cartão das pastas: uma linha por pasta (com o número de músicas, contado na última procura
-     * da tela inicial, e um botão para tirar) e o botão Add folders. Com mais de 2 pastas, mostra
-     * só um resumo, que abre ao tocar.
-     */
-    // Partes fixas do cartão das pastas: montadas uma vez; abrir, fechar, tirar ou pôr pastas só
-    // troca as linhas das pastas (antes, o cartão inteiro era refeito e tudo piscava na transição)
-    private var folderHint: TextView? = null
-    private lateinit var folderHeader: LinearLayout
-    private lateinit var folderHeaderText: TextView
-    private lateinit var folderHeaderAction: TextView
-    private lateinit var folderChevron: ImageView
-    private lateinit var folderRows: LinearLayout
-
-    private fun buildFolderCard() {
-        folderHint = ui.text(
-            "Choose where your music is. The app looks for .flac, .mp3, .m4a, .opus and .ogg files there and in every folder inside.",
-            14f, p.onSurfaceVariant,
-        ).apply { setPadding(0, 0, 0, ui.dp(14)) }
-        folderCard.addView(folderHint)
-        folderHeaderText = ui.text("", 14.5f, p.onSurface, ui.medium)
-        folderHeaderAction = ui.text("", 14f, p.primary, ui.medium)
-        folderChevron = ui.icon(R.drawable.ic_chevron_right, p.primary, 20).apply { rotation = if (foldersExpanded) 270f else 90f }
-        folderHeader = ui.horizontal().apply {
-            background = ui.touchable(p.surfaceVariant, 18)
-            setPadding(ui.dp(14), ui.dp(12), ui.dp(10), ui.dp(12))
-            addView(folderHeaderText, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(folderHeaderAction)
-            addView(folderChevron)
-            setOnClickListener { foldersExpanded = !foldersExpanded; animateFolders(); renderFolders() }
-        }
-        folderCard.addView(folderHeader, ui.lp().apply { bottomMargin = ui.dp(8) })
-        folderRows = ui.vertical()
-        folderCard.addView(folderRows)
-        folderCard.addView(ui.horizontal().apply {
-            addView(ui.tonalButton("Add folders", R.drawable.ic_add).apply { setOnClickListener { pickFolders() } })
-        }, ui.lp().apply { topMargin = ui.dp(10) })
-        // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar
-        tagsRow = ui.switchRow("Group using tags", "Group the list by the artist and album tags of your songs, read from Android's music index (MediaStore). Off: one group per folder.", byTags) { on ->
-            if (on && !com.vidal.ttmldownloader.scan.TagIndex.granted(this)) {
-                requestPermissions(arrayOf(com.vidal.ttmldownloader.scan.TagIndex.permission()), PERMISSION_TAGS)
-            } else { byTags = on; commit() }
-        }.apply { setPadding(0, ui.dp(14), 0, 0) }
-        folderCard.addView(tagsRow, ui.lp().apply { topMargin = ui.dp(6) })
-    }
-
-    private fun renderFolders() {
-        if (folderHint == null) buildFolderCard()
-        val counts = Job.folderCounts
-        folderHint?.visibility = if (folders.isEmpty()) View.VISIBLE else View.GONE
-        val collapsible = folders.size > 2
-        folderHeader.visibility = if (collapsible) View.VISIBLE else View.GONE
-        if (collapsible) {
-            val total = folders.sumOf { counts[it.docId] ?: 0 }
-            folderHeaderText.text = plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else ""
-            folderHeaderAction.text = if (foldersExpanded) "Hide" else "Show"
-            folderHeader.contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed"
-            // Seta: gira para cima (aberto) ou para baixo (fechado), com a mesma mola das linhas
-            val target = if (foldersExpanded) 270f else 90f
-            if (folderChevron.rotation != target) {
-                folderChevron.animate().cancel()
-                if (folderChevron.isLaidOut) folderChevron.animate().rotation(target).setDuration(300).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(300)).start()
-                else folderChevron.rotation = target
-            }
-        }
-        folderRows.removeAllViews()
-        val rows = ArrayList<View>()
-        for (f in if (collapsible && !foldersExpanded) emptyList() else folders) {
-            val songs = counts[f.docId]
-            folderRows.addView(ui.horizontal().apply {
-                rows += this
-                setPadding(ui.dp(14), ui.dp(6), ui.dp(6), ui.dp(6))
-                addView(ui.icon(R.drawable.ic_folder, p.primary, 22))
-                addView(ui.hgap(12))
-                addView(ui.vertical().apply {
-                    addView(ui.text(f.name, 15f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
-                    addView(ui.text(f.path + if (songs == null) "" else "  ·  " + plural(songs, "song", "songs"), 12.5f, p.onSurfaceVariant).apply {
-                        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.START
-                    })
-                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(ui.iconButton(R.drawable.ic_close, p.onSurfaceVariant, "Remove folder").apply {
-                    setOnClickListener { removeFolder(f) }
-                })
-            }, ui.lp().apply { bottomMargin = ui.dp(Ui.GROUP_GAP) })
-        }
-        // As pastas formam um grupo (cantos grandes só nas pontas), dentro do cartão
-        ui.segment(rows, 18, 4) { p.surfaceVariant }
-    }
-
-    /** Anima a próxima mudança do cartão das pastas (abrir, fechar, tirar ou pôr pastas). */
-    private fun animateFolders() {
-        // Na página inteira (e não só no cartão): os cartões de baixo deslizam junto com o cartão
-        // que cresce ou encolhe, em vez de pular. As linhas que entram aparecem com fade; as que
-        // saem somem com fade, enquanto o resto desliza (300 ms, mola espacial)
-        val scene = folderCard.parent as? ViewGroup ?: folderCard
-        if (folderCard.isLaidOut) android.transition.TransitionManager.beginDelayedTransition(scene,
-            android.transition.AutoTransition().setDuration(300).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(300))
-                .setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER))
-    }
-
-    /** Tira a pasta do rascunho (vale ao salvar). Bloqueado durante o download. */
-    private fun removeFolder(f: MusicFolder) {
-        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
-        folders = folders.filter { it.docId != f.docId }
-        animateFolders(); renderFolders(); commit()
-    }
-
-    /** Abre o seletor com o rascunho; as pastas escolhidas voltam para o rascunho (vale ao salvar). */
-    private fun pickFolders() {
-        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
-        startActivityForResult(
-            Intent(this, FolderPickerActivity::class.java)
-                .putStringArrayListExtra(FolderPickerActivity.EXTRA_DRAFT, ArrayList(folders.map { it.encode() })),
-            2,
+    @Composable
+    private fun NotificationAccessDialog() {
+        fun close() { askingNotificationAccess = false }
+        AlertDialog(
+            onDismissRequest = { close(); switchNowPlaying(false) },
+            title = { Text("Allow notification access") },
+            text = {
+                Text("Android only shares what other apps are playing with apps that have notification access. TTML Downloader doesn't read your notifications.\n\nIf Android says the setting is restricted, open App info, tap ⋮ and choose Allow restricted settings, then try again.")
+            },
+            confirmButton = {
+                TextButton(onClick = { close(); npPending = true; NowPlaying.openSettings(this) }) { Text("Open settings") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { close(); npPending = true; NowPlaying.openAppInfo(this@SettingsActivity) }) { Text("App info") }
+                    TextButton(onClick = { close(); switchNowPlaying(false) }) { Text("Cancel") }
+                }
+            },
         )
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 2 && resultCode == RESULT_OK) {
-            val added = data?.getStringArrayListExtra(FolderPickerActivity.EXTRA_ADDED).orEmpty().mapNotNull { MusicFolder.decode(it) }
-            folders = MusicFolder.normalize(folders + added)
-            animateFolders(); renderFolders(); commit()
-        }
-    }
-
-    // ---------------------------------------------------------------- About
-
-    /** "Lyrics from lrc.red and LRCLIB", "Designed by vidalwannabe" e "Made by Claude Opus 5.5", com os nomes tocáveis. */
-    private fun credits(color: Int): CharSequence = SpannableStringBuilder().apply {
-        fun clickable(label: String, url: String) {
-            val start = length
-            append(label)
-            setSpan(object : ClickableSpan() {
-                override fun onClick(widget: View) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                override fun updateDrawState(ds: TextPaint) { ds.color = color; ds.isUnderlineText = false; ds.isFakeBoldText = true }
-            }, start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        append("Lyrics from ")
-        clickable("lrc.red", "https://lrc.red")
-        append(" and ")
-        clickable("LRCLIB", "https://lrclib.net")
-        append("\nDesigned by ")
-        clickable("vidalwannabe", "https://github.com/vidalwannabe")
-        append("\nMade by Claude Opus 5.5")
-    }
-
-    companion object {
-        /** Posição da rolagem e pastas abertas, ao abrir a tela de novo depois de mudar o preto puro. */
-        private const val EXTRA_SCROLL = "scrollY"
-        private const val EXTRA_FOLDERS_OPEN = "foldersOpen"
-        private const val PERMISSION_TAGS = 5
     }
 }
