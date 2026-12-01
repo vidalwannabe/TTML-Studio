@@ -51,7 +51,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconButtonShapes
 import androidx.compose.material3.ListItemColors
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
@@ -77,7 +76,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -91,7 +89,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -109,6 +106,8 @@ import com.vidal.ttmldownloader.ui.picker.FolderPickerActivity
 import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
+import com.vidal.ttmldownloader.ui.theme.groupItemColors
+import com.vidal.ttmldownloader.ui.theme.groupItemShapes
 import com.vidal.ttmldownloader.update.Updater
 import java.text.NumberFormat
 import java.util.Locale
@@ -299,7 +298,7 @@ class SettingsActivity : ComponentActivity() {
 
     /** Cores das linhas dos grupos: o cartão da 4.0, também com a linha desativada. */
     private val rowColors: ListItemColors
-        @Composable get() = LocalAppSurfaces.current.card.let { ListItemDefaults.segmentedColors(containerColor = it, disabledContainerColor = it) }
+        @Composable get() = groupItemColors(LocalAppSurfaces.current.card)
 
     /** Botões tonais redondos que mudam de formato ao apertar (M3 Expressive). */
     private val pillShapes @Composable get() = ButtonDefaults.shapes(shape = CircleShape)
@@ -469,29 +468,8 @@ class SettingsActivity : ComponentActivity() {
     private fun Group(build: GroupScope.() -> Unit) {
         val rows = GroupScope().apply(build).rows
         Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            rows.forEachIndexed { i, row -> row(segmentShapes(i, rows.size, 24.dp, 6.dp)) }
+            rows.forEachIndexed { i, row -> row(groupItemShapes(i, rows.size, 24.dp, 6.dp)) }
         }
-    }
-
-    /**
-     * Formatos de um item num grupo: em repouso, [big] nas pontas e [small] entre os itens (os
-     * cantos da 4.0); apertado, focado ou arrastado, os formatos do M3 Expressive para listas
-     * segmentadas ([ListItemDefaults.segmentedShapes]).
-     */
-    @Composable
-    private fun segmentShapes(index: Int, count: Int, big: Dp, small: Dp): ListItemShapes {
-        val top = if (index == 0) big else small
-        val bottom = if (index == count - 1) big else small
-        val rest: Shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
-        val m3 = ListItemDefaults.segmentedShapes(index, count)
-        return ListItemShapes(
-            shape = rest,
-            selectedShape = m3.selectedShape,
-            pressedShape = m3.pressedShape,
-            focusedShape = m3.focusedShape,
-            hoveredShape = m3.hoveredShape,
-            draggedShape = m3.draggedShape,
-        )
     }
 
     /** Linha com título, explicação e chave: a linha inteira liga e desliga. */
@@ -667,7 +645,7 @@ class SettingsActivity : ComponentActivity() {
         val counts = Job.folderCounts
         val surfaces = LocalAppSurfaces.current
         val motion = MaterialTheme.motionScheme
-        val insetColors = ListItemDefaults.segmentedColors(containerColor = surfaces.inset)
+        val insetColors = groupItemColors(surfaces.inset)
         Card(
             shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(containerColor = surfaces.card),
@@ -688,7 +666,7 @@ class SettingsActivity : ComponentActivity() {
                     val angle by animateFloatAsState(if (foldersExpanded) 270f else 90f, motion.defaultSpatialSpec(), label = "chevron")
                     SegmentedListItem(
                         onClick = { foldersExpanded = !foldersExpanded },
-                        shapes = segmentShapes(0, 1, 18.dp, 18.dp),
+                        shapes = groupItemShapes(0, 1, 18.dp, 18.dp),
                         colors = insetColors,
                         contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 10.dp, bottom = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -720,7 +698,7 @@ class SettingsActivity : ComponentActivity() {
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         folders.forEachIndexed { i, f ->
-                            key(f.docId) { FolderRow(f, counts[f.docId], segmentShapes(i, folders.size, 18.dp, 4.dp), insetColors) }
+                            key(f.docId) { FolderRow(f, counts[f.docId], groupItemShapes(i, folders.size, 18.dp, 4.dp), insetColors) }
                         }
                     }
                 }
@@ -739,9 +717,9 @@ class SettingsActivity : ComponentActivity() {
                 SwitchRow(
                     "Group using tags",
                     byTags,
-                    segmentShapes(0, 1, 18.dp, 18.dp),
+                    groupItemShapes(0, 1, 18.dp, 18.dp),
                     AnnotatedString("Group the list by the artist and album tags of your songs, read from Android's music index (MediaStore). Off: one group per folder."),
-                    colors = ListItemDefaults.segmentedColors(containerColor = Color.Transparent),
+                    colors = groupItemColors(Color.Transparent),
                     padding = PaddingValues(top = 20.dp),
                 ) { on ->
                     if (on && !TagIndex.granted(this@SettingsActivity)) tagsPermission.launch(TagIndex.permission())
