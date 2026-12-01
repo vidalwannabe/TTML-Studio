@@ -21,7 +21,6 @@ public class DevCheck {
             "com.vidal.ttmldownloader.lyrics.TtmlStandard", "com.vidal.ttmldownloader.lyrics.Uncensor", "com.vidal.ttmldownloader.lyrics.WordLrc",
             "com.vidal.ttmldownloader.model.Track", "com.vidal.ttmldownloader.net.Lrclib", "com.vidal.ttmldownloader.net.LrcRedSearch",
             "com.vidal.ttmldownloader.nowplaying.NowPlaying", "com.vidal.ttmldownloader.scan.EmbeddedLyrics", "com.vidal.ttmldownloader.scan.Tags",
-            "com.vidal.ttmldownloader.ui.preview.LyricsPreviewActivity",
         };
         for (String c : classes) init(c);
         String tt = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\" xmlns:ttp=\"http://www.w3.org/ns/ttml#parameter\" ttp:frameRate=\"30\"><head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/><ttm:agent type=\"group\" xml:id=\"v1000\"/></metadata></head><body><div><!-- c --><p begin='00:00:01:15' dur=\"2s\" ttm:agent=\"v1\"><span begin=\"1.5\" end=\"2\">Good</span> <span begin=\"2\" end=\"2.5\">morn</span><span begin=\"2.5\" end=\"3\">ing</span> <span ttm:role=\"x-bg\"><span begin=\"3\" end=\"3.4\">(oh)</span></span><br/>Caf&#233; <![CDATA[x]]></p><p begin=\"25f\" end=\"50f\" ttm:agent=\"v1000\">B<span ttm:role=\"x-translation\">T</span></p></div></body></tt>";

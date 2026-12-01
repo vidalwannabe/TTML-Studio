@@ -451,7 +451,7 @@ class FolderPickerActivity : ComponentActivity() {
         val checked = docId in selected
         val dim by animateFloatAsState(if (state == "Included") 0.55f else 1f, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "included")
         val colors = groupItemColors(surfaces.card)
-        val padding = PaddingValues(start = 16.dp, top = 10.dp, end = 8.dp, bottom = 10.dp)
+        val padding = PaddingValues(start = 20.dp, top = 10.dp, end = 16.dp, bottom = 10.dp) // as margens das linhas do Settings
         val leading: @Composable () -> Unit = {
             Icon(painterResource(R.drawable.ic_folder), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
         }

@@ -31,6 +31,13 @@ object EmbeddedLyrics {
 
     private val LRC_TIME = Regex("""^\[\d{1,3}:\d{2}""", RegexOption.MULTILINE)
 
+    /**
+     * A letra embutida tem tempos de LRC ("[mm:ss" no começo de uma linha): a tela de letra a lê
+     * como LRC; sem eles, como texto. Antes era um regex da própria tela (o device-check o testava
+     * carregando a classe da tela).
+     */
+    fun looksSynced(text: String): Boolean = LRC_TIME.containsMatchIn(text)
+
     // ---------------------------------------------------------------- MP3 (ID3v2)
 
     private fun synchsafe(b: ByteArray, p: Int) = ((b[p].toInt() and 0x7F) shl 21) or ((b[p + 1].toInt() and 0x7F) shl 14) or

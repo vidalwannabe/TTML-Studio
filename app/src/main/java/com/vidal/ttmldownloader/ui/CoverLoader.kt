@@ -98,6 +98,20 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
     }
 
     /**
+     * Como [load], sem View (telas em Compose): [done] recebe a capa, ou null sem capa, na thread
+     * principal (na hora, se ela já está na memória).
+     */
+    fun loadBitmap(key: String, tree: Uri, coverId: String?, firstTrackId: String, mediaId: Long? = null, done: (Bitmap?) -> Unit) {
+        val k = cacheKey(key, coverId)
+        cache.get(k)?.let { done(it); return }
+        if (k in missing) { done(null); return }
+        pool.execute {
+            val bmp = try { fetch(key, tree, coverId, firstTrackId, mediaId) } catch (_: Throwable) { null }
+            main.post { done(bmp) }
+        }
+    }
+
+    /**
      * Carrega na memória, por trás, a capa do álbum de cada música de [tracks] e chama [done] na
      * thread principal quando todas chegarem (ou depois de 3 s, no máximo).
      */
