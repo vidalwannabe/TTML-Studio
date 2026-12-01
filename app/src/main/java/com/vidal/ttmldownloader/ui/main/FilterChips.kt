@@ -40,8 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -85,10 +85,12 @@ internal fun FilterChipRows(
     }
 
     val indexByKey = remember(filters) { filters.withIndex().associate { it.value.key to it.index } }
-    val top = filters.withIndex().filter { (i, f) ->
-        val c = counts.getOrElse(i) { 0 }
-        f.key !in chosenKeys && !(f.hideEmpty && c == 0 && !isLoading(f) && !isSelected(f))
-    }.map { it.value }
+    val top = remember(filters, counts, chosenKeys, scanning, lyricsDone, selectedFilter) {
+        filters.withIndex().filter { (i, f) ->
+            val c = counts.getOrElse(i) { 0 }
+            f.key !in chosenKeys && !(f.hideEmpty && c == 0 && !isLoading(f) && !isSelected(f))
+        }.map { it.value }
+    }
     val bottom = multi
     var lastBottom by remember { mutableStateOf<List<Filter>>(emptyList()) }
     SideEffect {
@@ -114,7 +116,7 @@ internal fun FilterChipRows(
                     selected = isSelected(f),
                     loading = isLoading(f),
                     infoPercent = infoPercent,
-                    countAlpha = countFade.value,
+                    countAlpha = { countFade.value },
                     nf = nf,
                     onClick = { onToggle(f) },
                     modifier = Modifier.animateItem(
@@ -127,8 +129,8 @@ internal fun FilterChipRows(
         }
         AnimatedVisibility(
             visible = bottom.isNotEmpty(),
-            enter = expandVertically(rowSpec) + fadeIn(tween(170)),
-            exit = shrinkVertically(rowSpec) + fadeOut(tween(130)),
+            enter = expandVertically(rowSpec, expandFrom = Alignment.Top) + fadeIn(tween(170)),
+            exit = shrinkVertically(rowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(130)),
         ) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -144,7 +146,7 @@ internal fun FilterChipRows(
                         selected = true,
                         loading = isLoading(f),
                         infoPercent = infoPercent,
-                        countAlpha = countFade.value,
+                        countAlpha = { countFade.value },
                         nf = nf,
                         onClick = { onToggle(f) },
                         modifier = Modifier.animateItem(
@@ -167,7 +169,7 @@ private fun ChipItem(
     selected: Boolean,
     loading: Boolean,
     infoPercent: Int?,
-    countAlpha: Float,
+    countAlpha: () -> Float,
     nf: NumberFormat,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -240,7 +242,7 @@ private fun ChipItem(
                         fontWeight = FontWeight.Medium,
                         fontFeatureSettings = "tnum",
                     ),
-                    modifier = Modifier.alpha(countAlpha),
+                    modifier = Modifier.graphicsLayer { alpha = countAlpha() },
                 )
             }
         },

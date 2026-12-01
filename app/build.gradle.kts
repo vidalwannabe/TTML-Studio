@@ -13,8 +13,8 @@ android {
         applicationId = "com.vidal.ttmldownloader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 75
-        versionName = "4.14"
+        versionCode = 76
+        versionName = "4.29"
         resValue("string", "app_name", "TTML Downloader")
         // Branch compose: sem Auto update (o release da main instalaria o app antigo). No merge, true
         buildConfigField("boolean", "UPDATES", "false")
@@ -22,7 +22,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         // Branch compose: instala ao lado do app da main, com outro nome. No merge, tirar
         debug {

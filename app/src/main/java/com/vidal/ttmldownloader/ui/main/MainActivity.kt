@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.DownloadService
@@ -117,12 +118,8 @@ class MainActivity : ComponentActivity() {
     private var appearance by mutableStateOf(Appearance("system", dynamic = false, black = false))
     private var folders by mutableStateOf<List<MusicFolder>>(emptyList())
     private var allTracks by mutableStateOf<List<Track>>(emptyList())
-    private var rows by mutableStateOf<List<Library.Row>>(emptyList())
+    private var tree by mutableStateOf<List<Library.GroupNode>>(emptyList())
     private var selectedKeys by mutableStateOf<Set<String>>(emptySet())
-    private var closingKeys by mutableStateOf<Set<String>>(emptySet())
-    private var openingKey by mutableStateOf<String?>(null)
-    private val closeRunnables = HashMap<String, Runnable>()
-    private var openClearRunnable: Runnable? = null
     private var query by mutableStateOf("")
     private var currentSort by mutableStateOf(Sort.ALBUM)
     private var sortAsc by mutableStateOf(true)
@@ -270,8 +267,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        closeRunnables.clear()
-        openClearRunnable = null
         handler.removeCallbacksAndMessages(null)
     }
 
@@ -324,7 +319,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun rebuildList() {
-        rows = library.buildRows(allTracks)
+        tree = library.buildTree(allTracks)
         renderTick++
     }
 
@@ -352,7 +347,6 @@ class MainActivity : ComponentActivity() {
             toast("Wait until the download finishes, or tap Stop.")
             return
         }
-        flushClosing()
         InfoJob.cancel()
         ScanJob.request(this, full = full)
     }
@@ -425,53 +419,25 @@ class MainActivity : ComponentActivity() {
 
     private fun applyGrouping(tags: Boolean, then: () -> Unit) {
         prefs.edit().putBoolean("byTags", tags).apply()
-        flushClosing()
         library.updateByTags(tags)
         byTags = tags
         rebuildList()
         then()
     }
 
-    private fun flushClosing() {
-        for (k in closingKeys) {
-            closeRunnables.remove(k)?.let { handler.removeCallbacks(it) }
-            if (library.isOpen(k)) library.toggleOpen(k)
-        }
-        if (closingKeys.isNotEmpty()) closingKeys = emptySet()
-        openClearRunnable?.let { handler.removeCallbacks(it) }
-        openClearRunnable = null
-        openingKey = null
-    }
-
     private fun toggleGroupOpen(key: String) {
-        if (key in closingKeys) {
-            closeRunnables.remove(key)?.let { handler.removeCallbacks(it) }
-            closingKeys = closingKeys - key
-            openingKey = key
-            openClearRunnable?.let { handler.removeCallbacks(it) }
-            openClearRunnable = Runnable { if (!isDestroyed) openingKey = null }.also { handler.postDelayed(it, 350L) }
-            return
-        }
-        if (library.isOpen(key)) {
-            closingKeys = closingKeys + key
-            val r = Runnable {
-                closeRunnables.remove(key)
-                if (isDestroyed) return@Runnable
-                closingKeys = closingKeys - key
-                if (library.isOpen(key)) library.toggleOpen(key)
-                rebuildList()
+        val opened = library.toggleOpen(key)
+        if (opened) {
+            fun findShown(nodes: List<Library.GroupNode>): List<Track>? {
+                for (n in nodes) {
+                    if (n.row.key == key) return n.row.shown
+                    findShown(n.children)?.let { return it }
+                }
+                return null
             }
-            closeRunnables[key] = r
-            handler.postDelayed(r, 240L)
-        } else {
-            library.toggleOpen(key)
-            val row = rows.firstOrNull { it is Library.Row.Group && it.key == key } as? Library.Row.Group
-            if (row != null) InfoJob.reader?.prioritize(row.shown)
-            openingKey = key
-            openClearRunnable?.let { handler.removeCallbacks(it) }
-            openClearRunnable = Runnable { if (!isDestroyed) openingKey = null }.also { handler.postDelayed(it, 350L) }
-            rebuildList()
+            findShown(tree)?.let { InfoJob.reader?.prioritize(it) }
         }
+        rebuildList()
     }
 
     // ---------------------------------------------------------------- seleção, download e exclusão
@@ -512,7 +478,6 @@ class MainActivity : ComponentActivity() {
             else -> library.setFilters(Filter.ALL, library.multi + f)
         }
         if (changed) {
-            flushClosing()
             activeFilter = library.filter
             multiFilters = library.multi
             rebuildList()
@@ -754,11 +719,11 @@ class MainActivity : ComponentActivity() {
         var firstRowHeightPx by remember { mutableIntStateOf(0) }
         var dockHeightPx by remember { mutableIntStateOf(0) }
 
-        LaunchedEffect(pinTopRequest, rows.size, nowPlaying?.key, headerHeightPx) {
+        LaunchedEffect(pinTopRequest, tree.size, nowPlaying?.key, headerHeightPx) {
             if (SystemClock.uptimeMillis() < pinTopUntil) listState.scrollToItem(0)
         }
 
-        val scrolledPx by remember {
+        val scrolledPxState = remember {
             derivedStateOf {
                 when (listState.firstVisibleItemIndex) {
                     0 -> listState.firstVisibleItemScrollOffset.toFloat()
@@ -787,11 +752,9 @@ class MainActivity : ComponentActivity() {
                 hasFolders = folders.isNotEmpty(),
                 scanning = scanning,
                 allTracks = allTracks,
-                rows = rows,
+                tree = tree,
                 library = library,
                 selectedKeys = selectedKeys,
-                closingKeys = closingKeys,
-                openingKey = openingKey,
                 filtered = library.narrowed,
                 byTags = byTags,
                 canSelect = !jobState.running,
@@ -830,14 +793,13 @@ class MainActivity : ComponentActivity() {
                 lyricsDone = lyricsDone,
                 infoPercent = infoState.percent,
                 fadeCountsTrigger = fadeCountsTrigger,
-                scrolledPx = scrolledPx,
+                scrolledPx = { scrolledPxState.value },
                 nf = nf,
                 onRescan = { rescan(full = true) },
                 onOpenSettings = { openSettings() },
                 onQueryChange = { next ->
                     query = next
                     if (library.updateQuery(next)) {
-                        flushClosing()
                         rebuildList()
                         recountChips()
                     }
@@ -846,7 +808,6 @@ class MainActivity : ComponentActivity() {
                 onSearchFocusChanged = { searchFocused = it },
                 onPickSort = { s, asc ->
                     if (library.setSort(s, asc)) {
-                        flushClosing()
                         currentSort = s
                         sortAsc = asc
                         prefs.edit().putString("sort", s.key).putBoolean("sortAsc", asc).apply()
@@ -856,10 +817,11 @@ class MainActivity : ComponentActivity() {
                 onToggleFilter = { toggleFilter(it) },
                 onMeasuredHeight = { headerHeightPx = it },
                 onCollapseLimit = {},
+                modifier = Modifier.zIndex(2f),
             )
 
             // Faixa opaca atrás da barra de status (a linha do nome do app passa por baixo dela)
-            Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(surfaces.screen))
+            Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(surfaces.screen).zIndex(3f))
 
             DownloadDock(
                 hasFolders = folders.isNotEmpty(),
@@ -890,7 +852,7 @@ class MainActivity : ComponentActivity() {
                 onSelectAll = { selectAllVisible() },
                 onInvertSelection = { invertSelection() },
                 onHeightChanged = { dockHeightPx = it },
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier.align(Alignment.BottomCenter).zIndex(3f),
             )
         }
 

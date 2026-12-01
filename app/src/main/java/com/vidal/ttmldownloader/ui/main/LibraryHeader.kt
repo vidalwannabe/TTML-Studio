@@ -66,7 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
@@ -128,7 +128,7 @@ internal fun PinnedLibraryHeader(
     lyricsDone: Boolean,
     infoPercent: Int?,
     fadeCountsTrigger: Int,
-    scrolledPx: Float,
+    scrolledPx: () -> Float,
     nf: NumberFormat,
     onRescan: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -139,6 +139,7 @@ internal fun PinnedLibraryHeader(
     onToggleFilter: (Filter) -> Unit,
     onMeasuredHeight: (Int) -> Unit,
     onCollapseLimit: (Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
@@ -152,8 +153,7 @@ internal fun PinnedLibraryHeader(
 
     var appRowHeightPx by remember { mutableIntStateOf(0) }
     var songsRowHeightPx by remember { mutableIntStateOf(0) }
-    val collapseFraction = if (hasFolders && appRowHeightPx > 0) (scrolledPx / appRowHeightPx).coerceIn(0f, 1f) else 0f
-    val translateY = -collapseFraction * appRowHeightPx
+    fun collapse(): Float = if (hasFolders && appRowHeightPx > 0) (scrolledPx() / appRowHeightPx).coerceIn(0f, 1f) else 0f
 
     val topBtnY = ((appRowHeightPx - btnHeightPx) / 2f).coerceAtLeast(0f)
     val songsBtnY = if (hasFolders && appRowHeightPx > 0 && songsRowHeightPx > 0) {
@@ -183,10 +183,11 @@ internal fun PinnedLibraryHeader(
     var sortOpen by remember { mutableStateOf(false) }
 
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .onSizeChanged { onMeasuredHeight(it.height) }
-            .graphicsLayer { translationY = translateY }
+            .graphicsLayer { translationY = -collapse() * appRowHeightPx }
+            .clipToBounds()
             .background(surfaces.screen)
             .statusBarsPadding(),
     ) {
@@ -204,7 +205,7 @@ internal fun PinnedLibraryHeader(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
-                        Modifier.weight(1f).graphicsLayer { alpha = 1f - collapseFraction },
+                        Modifier.weight(1f).graphicsLayer { alpha = 1f - collapse() },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Image(painterResource(R.drawable.ic_logo), contentDescription = appName, modifier = Modifier.size(44.dp))
@@ -254,7 +255,7 @@ internal fun PinnedLibraryHeader(
                 Modifier
                     .align(Alignment.TopEnd)
                     .padding(end = 16.dp)
-                    .offset { IntOffset(0, (topBtnY + (songsBtnY - topBtnY) * collapseFraction).roundToInt()) },
+                    .offset { IntOffset(0, (topBtnY + (songsBtnY - topBtnY) * collapse()).roundToInt()) },
             ) {
                 HeaderButtonGroup(
                     hasFolders = hasFolders,
@@ -276,10 +277,12 @@ internal fun PinnedLibraryHeader(
             Column(Modifier.fillMaxWidth()) {
                 // Resumo e contagem do scan
                 val summaryKind = if (scanning) 0 else if (trackCount == 0) 1 else 2
-                val summaryText = when (summaryKind) {
-                    0 -> AnnotatedString("Looking for songs in your folders…")
-                    1 -> AnnotatedString("No songs yet.")
-                    else -> buildSummary(trackCount, ttmlCount, lrcCount, colors.onSurface, nf)
+                val summaryText = remember(summaryKind, trackCount, ttmlCount, lrcCount, colors.onSurface) {
+                    when (summaryKind) {
+                        0 -> AnnotatedString("Looking for songs in your folders…")
+                        1 -> AnnotatedString("No songs yet.")
+                        else -> buildSummary(trackCount, ttmlCount, lrcCount, colors.onSurface, nf)
+                    }
                 }
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 24.dp).padding(start = 20.dp, top = 2.dp, end = 20.dp),
@@ -529,7 +532,6 @@ private fun SortDropdownMenu(
 ) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
-    val motion = MaterialTheme.motionScheme
 
     DropdownMenu(
         expanded = expanded,
@@ -545,21 +547,11 @@ private fun SortDropdownMenu(
         ) {
             val iAsc = remember { MutableInteractionSource() }
             val iDesc = remember { MutableInteractionSource() }
-            val ascBg by animateColorAsState(if (ascending) colors.secondaryContainer else Color.Transparent, motion.fastEffectsSpec(), label = "asc_bg")
-            val ascFg by animateColorAsState(if (ascending) colors.onSecondaryContainer else colors.onSurfaceVariant, motion.fastEffectsSpec(), label = "asc_fg")
-            val descBg by animateColorAsState(if (!ascending) colors.secondaryContainer else Color.Transparent, motion.fastEffectsSpec(), label = "desc_bg")
-            val descFg by animateColorAsState(if (!ascending) colors.onSecondaryContainer else colors.onSurfaceVariant, motion.fastEffectsSpec(), label = "desc_fg")
-            val ascColors = ToggleButtonDefaults.colors(
-                containerColor = ascBg,
-                contentColor = ascFg,
-                checkedContainerColor = ascBg,
-                checkedContentColor = ascFg,
-            )
-            val descColors = ToggleButtonDefaults.colors(
-                containerColor = descBg,
-                contentColor = descFg,
-                checkedContainerColor = descBg,
-                checkedContentColor = descFg,
+            val dirColors = ToggleButtonDefaults.colors(
+                containerColor = Color.Transparent,
+                contentColor = colors.onSurfaceVariant,
+                checkedContainerColor = colors.secondaryContainer,
+                checkedContentColor = colors.onSecondaryContainer,
             )
             ButtonGroup(
                 overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
@@ -572,7 +564,7 @@ private fun SortDropdownMenu(
                             checked = ascending,
                             onCheckedChange = { if (!ascending) onToggleDir(true) },
                             shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                            colors = ascColors,
+                            colors = dirColors,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             interactionSource = iAsc,
                             modifier = Modifier.weight(1f).animateWidth(iAsc),
@@ -590,7 +582,7 @@ private fun SortDropdownMenu(
                             checked = !ascending,
                             onCheckedChange = { if (ascending) onToggleDir(false) },
                             shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                            colors = descColors,
+                            colors = dirColors,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             interactionSource = iDesc,
                             modifier = Modifier.weight(1f).animateWidth(iDesc),

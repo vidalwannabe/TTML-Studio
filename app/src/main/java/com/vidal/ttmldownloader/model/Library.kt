@@ -247,6 +247,36 @@ class Library {
         }
     }
 
+    class GroupNode(
+        val row: Row.Group,
+        val children: List<GroupNode>,
+        val songs: List<Track>,
+    )
+
+    fun buildTree(all: List<Track>): List<GroupNode> {
+        regroup(all)
+        fun albumNodes(groups: List<Map.Entry<String, List<Track>>>, depth: Int, parent: String?): List<GroupNode> {
+            val out = ArrayList<GroupNode>(groups.size)
+            for ((key, group) in groups) {
+                val shown = group.filter { matches(it) }
+                if (shown.isEmpty()) continue
+                val row = Row.Group(key, group, depth, false, parent, shown, isOpen(key))
+                out += GroupNode(row, emptyList(), shown)
+            }
+            return out
+        }
+        if (!byTags) return albumNodes(albumGroups, 0, null)
+        val out = ArrayList<GroupNode>(artistGroups.size)
+        for ((artist, albumsInside) in searchRanked()) {
+            val (key, group) = artist
+            val shown = group.filter { matches(it) }
+            if (shown.isEmpty()) continue
+            val row = Row.Group(key, group, 0, true, null, shown, isOpen(key))
+            out += GroupNode(row, albumNodes(albumRanked(albumsInside), 1, key), emptyList())
+        }
+        return out
+    }
+
     /** Álbuns de um artista na pesquisa: os que têm o termo no nome primeiro. */
     private fun albumRanked(albums: List<Map.Entry<String, List<Track>>>) =
         if (normQuery.isEmpty()) albums else albums.sortedBy { if (it.value.first().albumSort.contains(normQuery)) 0 else 1 }

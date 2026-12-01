@@ -112,7 +112,7 @@ internal fun RoundReportContent(
         val always: Boolean = false,
     )
 
-    val combos = reportCombos()
+    val combos = remember(jobState.done, jobState.finished, jobState.counts) { reportCombos() }
     val pills = buildList {
         if (jobState.fixing) {
             add(PillData(c.fixed, "fully fixed", tones.successContainer, tones.success, always = true))
@@ -215,13 +215,13 @@ internal fun RoundReportContent(
         val maxH = (LocalConfiguration.current.screenHeightDp.dp / 2)
         AnimatedVisibility(
             visible = reportCat != null,
-            enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeIn(tween(180)),
-            exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeOut(tween(130)),
+            enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Top) + fadeIn(tween(150, delayMillis = 50)),
+            exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
         ) {
             val activeCat = reportCat ?: lastCat ?: return@AnimatedVisibility
             AnimatedContent(
                 targetState = activeCat,
-                transitionSpec = { (fadeIn(tween(150)) togetherWith fadeOut(tween(110))).using(SizeTransform(clip = false)) },
+                transitionSpec = { (fadeIn(tween(140, delayMillis = 70)) togetherWith fadeOut(tween(70))).using(SizeTransform(clip = false)) },
                 label = "report category",
             ) { cat ->
                 val items = categoryTracks(cat, combos)

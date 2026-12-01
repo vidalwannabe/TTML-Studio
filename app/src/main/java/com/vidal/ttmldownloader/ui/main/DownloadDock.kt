@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -51,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,8 +80,12 @@ import com.vidal.ttmldownloader.ui.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import java.text.NumberFormat
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 internal enum class Panel { NONE, PROGRESS, REPORT, FIX }
+
+private val CENSORED_ONLY = setOf(Filter.CENSORED.key)
 
 /**
  * Cartão flutuante preso embaixo da tela: mostra o progresso do download, o relatório da rodada
@@ -117,26 +123,27 @@ internal fun DownloadDock(
     val extraSlidePx = with(LocalDensity.current) { 48.dp.roundToPx() }
 
     val running = jobState.running
+    var showReport by remember { mutableStateOf(jobState.finished && !running) }
+    LaunchedEffect(jobState.finished, running) {
+        if (!jobState.finished || running) {
+            showReport = false
+        } else if (!showReport) {
+            if (jobState.total > 0 && jobState.done >= jobState.total) delay(260L)
+            showReport = true
+        }
+    }
+
     val panelMode = when {
         running -> Panel.PROGRESS
-        jobState.finished -> Panel.REPORT
-        activeKeys == setOf(Filter.CENSORED.key) && !scanning && hasFolders -> Panel.FIX
+        showReport -> Panel.REPORT
+        jobState.finished -> Panel.PROGRESS
+        activeKeys == CENSORED_ONLY && !scanning && hasFolders -> Panel.FIX
         else -> Panel.NONE
     }
     val visible = hasFolders && (running || selectedCount > 0 || panelMode != Panel.NONE)
 
-    var lastRunning by remember { mutableStateOf(running) }
-    var lastStopping by remember { mutableStateOf(jobState.stop) }
-    var lastPaused by remember { mutableStateOf(jobState.paused) }
-    var lastSelected by remember { mutableIntStateOf(selectedCount) }
     var shownSelected by remember { mutableIntStateOf(selectedCount) }
     SideEffect {
-        if (panelMode != Panel.REPORT) {
-            lastRunning = running
-            lastStopping = jobState.stop
-            lastPaused = jobState.paused
-            lastSelected = selectedCount
-        }
         if (selectedCount > 0) shownSelected = selectedCount
     }
 
@@ -151,7 +158,7 @@ internal fun DownloadDock(
         }
         val dockBg by animateColorAsState(
             targetValue = if (panelMode == Panel.REPORT || panelMode == Panel.FIX) surfaces.dock else colors.primaryContainer,
-            animationSpec = motion.defaultEffectsSpec(),
+            animationSpec = tween(180),
             label = "dock bg",
         )
         Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp)) {
@@ -161,17 +168,19 @@ internal fun DownloadDock(
                 shadowElevation = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)),
+                    .animateContentSize(
+                        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+                        alignment = Alignment.BottomCenter,
+                    ),
             ) {
-                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                Box(Modifier.fillMaxWidth().padding(12.dp)) {
                     AnimatedContent(
-                        targetState = panelMode,
-                        transitionSpec = { (fadeIn(tween(180)) togetherWith fadeOut(tween(130))).using(SizeTransform(clip = false)) },
-                        label = "dock panel",
-                    ) { mode ->
-                        when (mode) {
-                            Panel.PROGRESS -> ProgressPanel(jobState, nf)
-                            Panel.REPORT -> RoundReportContent(
+                        targetState = panelMode == Panel.REPORT,
+                        transitionSpec = { (fadeIn(tween(150, delayMillis = 100)) togetherWith fadeOut(tween(90))).using(SizeTransform(clip = false)) },
+                        label = "dock report switch",
+                    ) { isReport ->
+                        if (isReport) {
+                            RoundReportContent(
                                 jobState = jobState,
                                 reportCat = reportCat,
                                 byTags = byTags,
@@ -181,41 +190,47 @@ internal fun DownloadDock(
                                 onCloseReport = onCloseReport,
                                 onOpenPreview = onOpenPreview,
                             )
-                            Panel.FIX -> FixCensoredCard(onClick = onConfirmFix)
-                            Panel.NONE -> Spacer(Modifier.fillMaxWidth())
+                        } else {
+                            Column(Modifier.fillMaxWidth()) {
+                                AnimatedContent(
+                                    targetState = panelMode,
+                                    transitionSpec = { (fadeIn(tween(150)) togetherWith fadeOut(tween(100))).using(SizeTransform(clip = false)) },
+                                    label = "dock top panel",
+                                ) { mode ->
+                                    when (mode) {
+                                        Panel.PROGRESS -> ProgressPanel(jobState, nf)
+                                        Panel.FIX -> FixCensoredCard(onClick = onConfirmFix)
+                                        else -> Spacer(Modifier.fillMaxWidth())
+                                    }
+                                }
+
+                                AnimatedVisibility(
+                                    visible = selectedCount > 0 && !running,
+                                    enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Bottom) + fadeIn(tween(150)),
+                                    exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Bottom) + fadeOut(tween(110)),
+                                ) {
+                                    SelectionDockRow(
+                                        selectedCount = shownSelected,
+                                        onSurface = panelMode == Panel.FIX,
+                                        nf = nf,
+                                        onClear = onClearSelection,
+                                        onSelectAll = onSelectAll,
+                                        onInvert = onInvertSelection,
+                                    )
+                                }
+
+                                DockButtonsRow(
+                                    running = running || jobState.finished,
+                                    stop = jobState.stop,
+                                    paused = jobState.paused,
+                                    selectedCount = selectedCount,
+                                    nf = nf,
+                                    onDownloadClick = { if (running) onStopDownload() else onStartDownload() },
+                                    onPauseClick = onTogglePause,
+                                    onDeleteClick = onDeleteLyrics,
+                                )
+                            }
                         }
-                    }
-
-                    AnimatedVisibility(
-                        visible = selectedCount > 0 && !running && panelMode != Panel.REPORT,
-                        enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeIn(tween(150)),
-                        exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeOut(tween(120)),
-                    ) {
-                        SelectionDockRow(
-                            selectedCount = shownSelected,
-                            onSurface = panelMode == Panel.FIX,
-                            nf = nf,
-                            onClear = onClearSelection,
-                            onSelectAll = onSelectAll,
-                            onInvert = onInvertSelection,
-                        )
-                    }
-
-                    AnimatedVisibility(
-                        visible = panelMode != Panel.REPORT,
-                        enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeIn(tween(160)),
-                        exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeOut(tween(120)),
-                    ) {
-                        DockButtonsRow(
-                            running = lastRunning,
-                            stop = lastStopping,
-                            paused = lastPaused,
-                            selectedCount = lastSelected,
-                            nf = nf,
-                            onDownloadClick = { if (running) onStopDownload() else onStartDownload() },
-                            onPauseClick = onTogglePause,
-                            onDeleteClick = onDeleteLyrics,
-                        )
                     }
                 }
             }
@@ -319,8 +334,12 @@ private fun ProgressPanel(jobState: JobState, nf: NumberFormat) {
     val done = jobState.done
     val total = jobState.total
     val progressTarget = if (total == 0) 0f else done / total.toFloat()
-    val progress by animateFloatAsState(progressTarget, motion.defaultSpatialSpec(), label = "dock progress")
-    val pct = if (total == 0) "" else "${done * 100 / total}%"
+    val progressState = animateFloatAsState(
+        targetValue = progressTarget,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "dock progress",
+    )
+    val pct = if (total == 0) "" else "${(progressState.value * 100f).roundToInt().coerceIn(0, 100)}%"
     val title = when {
         jobState.stop -> "Stopping after this song…"
         jobState.paused -> "Paused"
@@ -364,13 +383,21 @@ private fun ProgressPanel(jobState: JobState, nf: NumberFormat) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        LinearWavyProgressIndicator(
-            progress = { progress.coerceIn(0f, 1f) },
-            color = colors.primary,
-            trackColor = colors.onPrimaryContainer.copy(alpha = 0.2f),
-            amplitude = { if (!jobState.paused) 1f else 0f },
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (done == 0 && !jobState.paused) {
+            LinearWavyProgressIndicator(
+                color = colors.primary,
+                trackColor = colors.onPrimaryContainer.copy(alpha = 0.2f),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            LinearWavyProgressIndicator(
+                progress = { progressState.value.coerceIn(0f, 1f) },
+                color = colors.primary,
+                trackColor = colors.onPrimaryContainer.copy(alpha = 0.2f),
+                amplitude = { if (!jobState.paused) 1f else 0f },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 

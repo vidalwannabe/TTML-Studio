@@ -4,10 +4,9 @@ import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -59,7 +58,6 @@ import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -67,9 +65,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -100,10 +98,24 @@ import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import com.vidal.ttmldownloader.ui.theme.groupItemColors
 
+private const val CURTAIN_LIMIT = 40
+
+private sealed class FlatItem {
+    abstract val stableKey: String
+
+    class GroupBlock(val node: Library.GroupNode, val inlineChildren: Boolean) : FlatItem() {
+        override val stableKey get() = node.row.stableKey
+    }
+
+    class MegaSong(val track: Track, val depth: Int, val segIdx: Int, val segCount: Int) : FlatItem() {
+        override val stableKey get() = "s:${track.key}"
+    }
+}
+
 /**
  * Lista agrupada da biblioteca (artista/álbum/música) em [LazyColumn] com chaves estáveis,
- * animação suave de abertura e colapso, cartão Now playing no topo e destaque nos cartões
- * selecionados.
+ * cortina animada para abertura e colapso sem saltos, cartão Now playing no topo e destaque nos
+ * cartões selecionados.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -114,11 +126,9 @@ internal fun TrackList(
     hasFolders: Boolean,
     scanning: Boolean,
     allTracks: List<Track>,
-    rows: List<Library.Row>,
+    tree: List<Library.GroupNode>,
     library: Library,
     selectedKeys: Set<String>,
-    closingKeys: Set<String>,
-    openingKey: String?,
     filtered: Boolean,
     byTags: Boolean,
     canSelect: Boolean,
@@ -141,23 +151,27 @@ internal fun TrackList(
     val selecting = selectedKeys.isNotEmpty()
     val placeSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
 
-    val visibleSegments = remember(rows, closingKeys) {
-        if (closingKeys.isEmpty()) {
-            rows.indices.map { library.segmentOf(rows, it) }
-        } else {
-            val activeRows = ArrayList<Library.Row>(rows.size)
-            val activeIndexByOrig = IntArray(rows.size) { -1 }
-            for ((idx, r) in rows.withIndex()) {
-                if (!isRowClosing(r, closingKeys)) {
-                    activeIndexByOrig[idx] = activeRows.size
-                    activeRows.add(r)
+    val flatItems = remember(tree) {
+        val out = ArrayList<FlatItem>(tree.size)
+        for (node in tree) {
+            val inline = node.row.artist || node.songs.size <= CURTAIN_LIMIT
+            out += FlatItem.GroupBlock(node, inline)
+            if (!inline && node.row.open) {
+                val count = node.songs.size
+                for ((i, t) in node.songs.withIndex()) {
+                    out += FlatItem.MegaSong(t, depth = node.row.depth + 1, segIdx = i, segCount = count)
                 }
             }
-            rows.indices.map { idx ->
-                val aIdx = activeIndexByOrig[idx]
-                if (aIdx >= 0) library.segmentOf(activeRows, aIdx) else library.segmentOf(rows, idx)
-            }
         }
+        out
+    }
+
+    fun blockSegment(index: Int, curr: Library.GroupNode): Pair<Int, Int> {
+        val prev = (flatItems.getOrNull(index - 1) as? FlatItem.GroupBlock)?.node
+        val next = (flatItems.getOrNull(index + 1) as? FlatItem.GroupBlock)?.node
+        val connectPrev = prev != null && !prev.row.open && !curr.row.open
+        val connectNext = next != null && !curr.row.open && !next.row.open
+        return segmentPair(connectPrev, connectNext)
     }
 
     LazyColumn(
@@ -184,65 +198,143 @@ internal fun TrackList(
             }
         }
 
-        itemsIndexed(rows, key = { _, r -> r.stableKey }) { index, row ->
-            val (segIdx, segCount) = visibleSegments[index]
-            val topGap = when {
-                index == 0 -> 8.dp
-                segIdx == 0 -> 10.dp // sozinho ou início de grupo
-                else -> 3.dp // dentro do grupo
-            }
-            val closing = isRowClosing(row, closingKeys)
-            val justOpened = !closing && isRowOpening(row, openingKey)
+        itemsIndexed(flatItems, key = { _, it -> it.stableKey }) { index, item ->
             val itemAnim = Modifier.animateItem(
-                fadeInSpec = motion.defaultEffectsSpec(),
+                fadeInSpec = null,
                 placementSpec = placeSpec,
-                fadeOutSpec = tween(140),
+                fadeOutSpec = null,
             )
             val rowModifier = if (index == 0) {
                 itemAnim.onSizeChanged { onFirstRowHeightChanged(it.height) }
             } else {
                 itemAnim
             }
-            val hasParent = when (row) {
-                is Library.Row.Group -> row.depth > 0
-                is Library.Row.Song -> row.depth > 0
-            }
-            RowReveal(closing = closing, justOpened = justOpened, enabled = hasParent, modifier = rowModifier) {
-                when (row) {
-                    is Library.Row.Group -> GroupRow(
-                        row = row,
-                        effectiveOpen = row.open && row.key !in closingKeys,
-                        segIdx = segIdx,
-                        segCount = segCount,
-                        topGap = topGap,
-                        library = library,
-                        selectedKeys = selectedKeys,
+            when (item) {
+                is FlatItem.GroupBlock -> {
+                    val node = item.node
+                    val (segIdx, segCount) = blockSegment(index, node)
+                    val topGap = when {
+                        index == 0 -> 8.dp
+                        segIdx == 0 -> 10.dp
+                        else -> 3.dp
+                    }
+                    Column(rowModifier.fillMaxWidth()) {
+                        GroupRow(
+                            row = node.row,
+                            segIdx = segIdx,
+                            segCount = segCount,
+                            topGap = topGap,
+                            library = library,
+                            selectedKeys = selectedKeys,
+                            selecting = selecting,
+                            filtered = filtered,
+                            byTags = byTags,
+                            canSelect = canSelect,
+                            renderTick = renderTick,
+                            covers = covers,
+                            onToggleOpen = { onToggleOpen(node.row.key) },
+                            onToggleGroup = { onToggleGroup(node.row.tracks) },
+                        )
+                        if (item.inlineChildren) {
+                            AnimatedVisibility(
+                                visible = node.row.open,
+                                enter = expandVertically(tween(260, easing = FastOutSlowInEasing), expandFrom = Alignment.Top, clip = true) + fadeIn(tween(180)),
+                                exit = shrinkVertically(tween(220, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top, clip = true) + fadeOut(tween(150)),
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    if (node.row.artist) {
+                                        val albums = node.children
+                                        for ((ai, album) in albums.withIndex()) {
+                                            val prevA = albums.getOrNull(ai - 1)
+                                            val nextA = albums.getOrNull(ai + 1)
+                                            val connectPrev = prevA != null && !prevA.row.open && !album.row.open
+                                            val connectNext = nextA != null && !album.row.open && !nextA.row.open
+                                            val (aSegIdx, aSegCount) = segmentPair(connectPrev, connectNext)
+                                            val aGap = if (!connectPrev) 10.dp else 3.dp
+                                            GroupRow(
+                                                row = album.row,
+                                                segIdx = aSegIdx,
+                                                segCount = aSegCount,
+                                                topGap = aGap,
+                                                library = library,
+                                                selectedKeys = selectedKeys,
+                                                selecting = selecting,
+                                                filtered = filtered,
+                                                byTags = byTags,
+                                                canSelect = canSelect,
+                                                renderTick = renderTick,
+                                                covers = covers,
+                                                onToggleOpen = { onToggleOpen(album.row.key) },
+                                                onToggleGroup = { onToggleGroup(album.row.tracks) },
+                                            )
+                                            AnimatedVisibility(
+                                                visible = album.row.open,
+                                                enter = expandVertically(tween(240, easing = FastOutSlowInEasing), expandFrom = Alignment.Top, clip = true) + fadeIn(tween(170)),
+                                                exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Top, clip = true) + fadeOut(tween(140)),
+                                            ) {
+                                                Column(Modifier.fillMaxWidth()) {
+                                                    val songs = album.songs
+                                                    for ((si, track) in songs.withIndex()) {
+                                                        SongRow(
+                                                            track = track,
+                                                            depth = album.row.depth + 1,
+                                                            segIdx = si,
+                                                            segCount = songs.size,
+                                                            topGap = if (si == 0) 10.dp else 3.dp,
+                                                            isSelected = track.key in selectedKeys,
+                                                            selecting = selecting,
+                                                            canSelect = canSelect,
+                                                            renderTick = renderTick,
+                                                            onToggleSong = { onToggleSong(track) },
+                                                            onOpenLyrics = { onOpenLyrics(track, false) },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val songs = node.songs
+                                        for ((si, track) in songs.withIndex()) {
+                                            SongRow(
+                                                track = track,
+                                                depth = node.row.depth + 1,
+                                                segIdx = si,
+                                                segCount = songs.size,
+                                                topGap = if (si == 0) 10.dp else 3.dp,
+                                                isSelected = track.key in selectedKeys,
+                                                selecting = selecting,
+                                                canSelect = canSelect,
+                                                renderTick = renderTick,
+                                                onToggleSong = { onToggleSong(track) },
+                                                onOpenLyrics = { onOpenLyrics(track, false) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                is FlatItem.MegaSong -> {
+                    SongRow(
+                        track = item.track,
+                        depth = item.depth,
+                        segIdx = item.segIdx,
+                        segCount = item.segCount,
+                        topGap = if (item.segIdx == 0) 10.dp else 3.dp,
+                        isSelected = item.track.key in selectedKeys,
                         selecting = selecting,
-                        filtered = filtered,
-                        byTags = byTags,
                         canSelect = canSelect,
                         renderTick = renderTick,
-                        covers = covers,
-                        onToggleOpen = { onToggleOpen(row.key) },
-                        onToggleGroup = { onToggleGroup(row.tracks) },
-                    )
-                    is Library.Row.Song -> SongRow(
-                        row = row,
-                        segIdx = segIdx,
-                        segCount = segCount,
-                        topGap = topGap,
-                        isSelected = row.track.key in selectedKeys,
-                        selecting = selecting,
-                        canSelect = canSelect,
-                        renderTick = renderTick,
-                        onToggleSong = { onToggleSong(row.track) },
-                        onOpenLyrics = { onOpenLyrics(row.track, false) },
+                        onToggleSong = { onToggleSong(item.track) },
+                        onOpenLyrics = { onOpenLyrics(item.track, false) },
+                        modifier = rowModifier,
                     )
                 }
             }
         }
 
-        if (!hasFolders || rows.isEmpty()) {
+        if (!hasFolders || flatItems.isEmpty()) {
             item(key = "empty") {
                 EmptyLibraryFooter(
                     noFolders = !hasFolders,
@@ -260,57 +352,17 @@ internal fun TrackList(
     }
 }
 
-private fun isRowClosing(row: Library.Row, closingKeys: Set<String>): Boolean {
-    if (closingKeys.isEmpty()) return false
-    return when (row) {
-        is Library.Row.Group -> row.parent in closingKeys
-        is Library.Row.Song -> row.parent in closingKeys || (row.grand != null && row.grand in closingKeys)
-    }
-}
-
-private fun isRowOpening(row: Library.Row, openingKey: String?): Boolean {
-    if (openingKey == null) return false
-    return when (row) {
-        is Library.Row.Group -> row.parent == openingKey
-        is Library.Row.Song -> row.parent == openingKey || row.grand == openingKey
-    }
-}
-
-@Composable
-private fun RowReveal(
-    closing: Boolean,
-    justOpened: Boolean,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    if (!enabled) {
-        Box(modifier.fillMaxWidth()) { content() }
-        return
-    }
-    val state = remember { MutableTransitionState(!justOpened) }
-    SideEffect { state.targetState = !closing }
-    AnimatedVisibility(
-        visibleState = state,
-        enter = expandVertically(
-            animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow),
-            expandFrom = Alignment.Top,
-        ) + fadeIn(tween(180)),
-        exit = shrinkVertically(
-            animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
-            shrinkTowards = Alignment.Top,
-        ) + fadeOut(tween(150)),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        content()
-    }
+private fun segmentPair(connectPrev: Boolean, connectNext: Boolean): Pair<Int, Int> = when {
+    !connectPrev && !connectNext -> 0 to 1
+    !connectPrev -> 0 to 3
+    connectNext -> 1 to 3
+    else -> 2 to 3
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun GroupRow(
     row: Library.Row.Group,
-    effectiveOpen: Boolean,
     segIdx: Int,
     segCount: Int,
     topGap: Dp,
@@ -332,21 +384,25 @@ private fun GroupRow(
     val view = LocalView.current
 
     val first = row.tracks.first()
-    val withLyrics = row.tracks.count { it.hasLyrics }
-    val counts = "$withLyrics of ${row.tracks.size} with lyrics"
-    val title = if (row.artist) library.artistOf(first) else first.albumName
-    val sub = if (row.artist) {
-        val albums = row.tracks.map { it.albumKey }.distinct().size
-        "${if (albums == 1) "1 album" else "$albums albums"}  ·  $counts"
-    } else {
-        if (first.artistName.isEmpty() || row.depth > 0) counts else "${first.artistName}  ·  $counts"
+    val shown = row.shown
+    val (title, sub) = remember(row.key, row.tracks.size, row.artist, byTags, renderTick) {
+        val withLyrics = row.tracks.count { it.hasLyrics }
+        val counts = "$withLyrics of ${row.tracks.size} with lyrics"
+        val t = if (row.artist) library.artistOf(first) else first.albumName
+        val s = if (row.artist) {
+            val albums = row.tracks.map { it.albumKey }.distinct().size
+            "${if (albums == 1) "1 album" else "$albums albums"}  ·  $counts"
+        } else {
+            if (first.artistName.isEmpty() || row.depth > 0) counts else "${first.artistName}  ·  $counts"
+        }
+        t to s
     }
 
-    val shown = row.shown
-    val selCount = shown.count { it.key in selectedKeys }
+    val selCount = remember(shown, selectedKeys) { shown.count { it.key in selectedKeys } }
     val allSel = selCount > 0 && selCount == shown.size
-    val working = row.tracks.any { it.state == State.WORKING }
-    val errors = row.tracks.count { it.state == State.ERROR }
+    val (working, errors) = remember(row.key, renderTick) {
+        row.tracks.any { it.state == State.WORKING } to row.tracks.count { it.state == State.ERROR }
+    }
     val pillState = when {
         allSel -> "all"
         selCount > 0 -> "sel$selCount"
@@ -355,11 +411,15 @@ private fun GroupRow(
         else -> ""
     }
 
-    val angle by animateFloatAsState(if (effectiveOpen) 90f else 0f, motion.defaultSpatialSpec(), label = "group chevron")
-    val desc = "$title, $sub, " + (if (effectiveOpen) "expanded" else "collapsed") +
+    val angle by animateFloatAsState(
+        targetValue = if (row.open) 90f else 0f,
+        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+        label = "group chevron",
+    )
+    val desc = "$title, $sub, " + (if (row.open) "expanded" else "collapsed") +
         (if (allSel) ", selected" else if (selCount > 0) ", $selCount selected" else "") + ". Long press to select"
 
-    val selFg = contrastOn(colors.primaryContainer, colors.onPrimaryContainer)
+    val selFg = remember(colors.primaryContainer, colors.onPrimaryContainer) { contrastOn(colors.primaryContainer, colors.onPrimaryContainer) }
     val cardBg by animateColorAsState(if (allSel) colors.primaryContainer else surfaces.card, motion.fastEffectsSpec(), label = "group card bg")
     val titleColor by animateColorAsState(if (allSel) selFg else colors.onSurface, motion.fastEffectsSpec(), label = "group title fg")
     val subColor by animateColorAsState(if (allSel) selFg.copy(alpha = 0.78f) else colors.onSurfaceVariant, motion.fastEffectsSpec(), label = "group sub fg")
@@ -367,12 +427,8 @@ private fun GroupRow(
     val chevronBg by animateColorAsState(if (allSel) selFg.copy(alpha = 0.14f) else surfaces.screen, motion.fastEffectsSpec(), label = "group chevron bg")
     val chevronFg by animateColorAsState(if (allSel) selFg else colors.onSurfaceVariant, motion.fastEffectsSpec(), label = "group chevron fg")
 
-    // Mesma chave de recomposição quando o estado das músicas do grupo muda ([renderTick])
-    @Suppress("UNUSED_EXPRESSION")
-    renderTick
-
     val gap by animateDpAsState(topGap, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "group top gap")
-    Box(modifier.fillMaxWidth().padding(start = (14 * row.depth).dp, top = gap.coerceAtLeast(0.dp))) {
+    Box(modifier.fillMaxWidth().padding(start = (10 * row.depth).dp, top = gap.coerceAtLeast(0.dp))) {
         SegmentedListItem(
             onClick = { if (selecting) onToggleGroup() else onToggleOpen() },
             onLongClick = if (canSelect) {
@@ -395,7 +451,11 @@ private fun GroupRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (filtered) {
+                    AnimatedVisibility(
+                        visible = filtered,
+                        enter = expandVertically(tween(180), expandFrom = Alignment.Top) + fadeIn(tween(150)),
+                        exit = shrinkVertically(tween(150), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+                    ) {
                         val n = shown.size
                         val word = if (shown.all { it.hasLyrics }) (if (n == 1) "lyric" else "lyrics") else (if (n == 1) "song" else "songs")
                         Text(
@@ -427,7 +487,7 @@ private fun GroupRow(
                     Spacer(Modifier.width(6.dp))
                     FilledTonalIconButton(
                         onClick = onToggleOpen,
-                        shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                        shapes = IconButtonDefaults.shapes(shape = CircleShape, pressedShape = RoundedCornerShape(12.dp)),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = chevronBg,
                             contentColor = chevronFg,
@@ -437,7 +497,7 @@ private fun GroupRow(
                         Icon(
                             painterResource(R.drawable.ic_chevron_right),
                             contentDescription = "Open or close",
-                            modifier = Modifier.rotate(angle),
+                            modifier = Modifier.graphicsLayer { rotationZ = angle },
                         )
                     }
                 }
@@ -458,7 +518,8 @@ private fun GroupRow(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SongRow(
-    row: Library.Row.Song,
+    track: Track,
+    depth: Int,
     segIdx: Int,
     segCount: Int,
     topGap: Dp,
@@ -475,7 +536,7 @@ private fun SongRow(
     val tones = LocalAppTones.current
     val motion = MaterialTheme.motionScheme
     val view = LocalView.current
-    val t = row.track
+    val t = track
 
     @Suppress("UNUSED_EXPRESSION")
     renderTick
@@ -485,7 +546,7 @@ private fun SongRow(
     val instrumental = !t.hasLyrics && (t.instrumental || t.state == State.INSTRUMENTAL)
     val desc = "${t.shownTitle}, $statusDesc" + (if (isSelected) ", selected" else "") + ". Long press to select"
 
-    val selFg = contrastOn(colors.primaryContainer, colors.onPrimaryContainer)
+    val selFg = remember(colors.primaryContainer, colors.onPrimaryContainer) { contrastOn(colors.primaryContainer, colors.onPrimaryContainer) }
     val cardBg by animateColorAsState(if (isSelected) colors.primaryContainer else surfaces.card, motion.fastEffectsSpec(), label = "song card bg")
     val titleColor by animateColorAsState(if (isSelected) selFg else colors.onSurface, motion.fastEffectsSpec(), label = "song title fg")
     val targetStatusFg = when {
@@ -495,9 +556,15 @@ private fun SongRow(
         else -> badgeFg
     }
     val statusColor by animateColorAsState(targetStatusFg, motion.fastEffectsSpec(), label = "song status fg")
+    val editScale by animateFloatAsState(
+        targetValue = if (hasLyrics && !selecting) 1f else 0f,
+        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+        label = "song edit scale",
+    )
+    val formattedTitle = remember(t.key, t.shownTitle, t.media?.number) { songTitle(t) }
 
     val gap by animateDpAsState(topGap, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "song top gap")
-    Box(modifier.fillMaxWidth().padding(start = (14 * row.depth).dp, top = gap.coerceAtLeast(0.dp))) {
+    Box(modifier.fillMaxWidth().padding(start = (10 * depth).dp, top = gap.coerceAtLeast(0.dp))) {
         SegmentedListItem(
             onClick = { if (selecting) onToggleSong() },
             onLongClick = if (canSelect) {
@@ -508,7 +575,7 @@ private fun SongRow(
             } else null,
             shapes = animatedGroupShapes(segIdx, segCount, big = 18.dp, small = 6.dp),
             colors = groupItemColors(cardBg),
-            contentPadding = PaddingValues(start = 14.dp, top = 10.dp, end = 14.dp, bottom = 10.dp),
+            contentPadding = PaddingValues(start = 12.dp, top = 10.dp, end = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.Top,
             leadingContent = {
                 val bg by animateColorAsState(if (isSelected) colors.primary else badgeBg, motion.fastEffectsSpec(), label = "song badge bg")
@@ -554,8 +621,8 @@ private fun SongRow(
                         if (t.hasLyrics || instrumental) {
                             FlowRow(
                                 modifier = Modifier.padding(top = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 if (t.ttmlId != null) {
                                     SongLyricPill(formatLabel(t.ttmlName, "TTML"), "TTML", t.ttmlFacts)
@@ -580,28 +647,35 @@ private fun SongRow(
                 }
             } else null,
             trailingContent = {
-                AnimatedVisibility(
-                    visible = hasLyrics && !selecting,
-                    enter = scaleIn(motion.defaultSpatialSpec(), 0.5f) + fadeIn(motion.fastEffectsSpec()),
-                    exit = scaleOut(motion.fastEffectsSpec(), 0.5f) + fadeOut(motion.fastEffectsSpec()),
-                ) {
-                    FilledTonalIconButton(
-                        onClick = { if (selecting) onToggleSong() else onOpenLyrics() },
-                        shapes = IconButtonDefaults.shapes(shape = CircleShape),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = surfaces.inset,
-                            contentColor = colors.onSurfaceVariant,
-                        ),
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(painterResource(R.drawable.ic_edit), contentDescription = "Open the lyrics")
+                if (hasLyrics) {
+                    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                        FilledTonalIconButton(
+                            onClick = { if (!selecting) onOpenLyrics() },
+                            enabled = !selecting,
+                            shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = surfaces.inset,
+                                contentColor = colors.onSurfaceVariant,
+                                disabledContainerColor = surfaces.inset,
+                                disabledContentColor = colors.onSurfaceVariant,
+                            ),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .graphicsLayer {
+                                    scaleX = editScale
+                                    scaleY = editScale
+                                    alpha = editScale
+                                },
+                        ) {
+                            Icon(painterResource(R.drawable.ic_edit), contentDescription = "Open the lyrics")
+                        }
                     }
                 }
             },
             modifier = Modifier.semantics { contentDescription = desc },
         ) {
             Text(
-                songTitle(t),
+                formattedTitle,
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                 color = titleColor,
                 maxLines = 2,
@@ -666,7 +740,7 @@ private fun SongLyricPill(format: String, kind: String, facts: Track.Facts?) {
         Row(
             Modifier
                 .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg)
@@ -752,25 +826,29 @@ internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp
         Modifier.size(size).clip(RoundedCornerShape(corner)).background(surfaces.inset),
         contentAlignment = Alignment.Center,
     ) {
-        Crossfade(
-            targetState = bitmap,
-            animationSpec = tween(if (cached != null) 0 else 180),
-            label = "track cover",
-        ) { bmp ->
-            if (bmp != null) {
-                Image(
-                    bmp.asImageBitmap(),
+        val bmp = bitmap
+        if (cached != null && bmp != null) {
+            Image(
+                bmp.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            val alpha by animateFloatAsState(if (bmp != null) 1f else 0f, tween(180), label = "cover fade")
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    painterResource(R.drawable.ic_music),
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(if (size >= 48.dp) 24.dp else 20.dp),
                 )
-            } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(
-                        painterResource(R.drawable.ic_music),
+                if (bmp != null) {
+                    Image(
+                        bmp.asImageBitmap(),
                         contentDescription = null,
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(if (size >= 48.dp) 24.dp else 20.dp),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha },
                     )
                 }
             }

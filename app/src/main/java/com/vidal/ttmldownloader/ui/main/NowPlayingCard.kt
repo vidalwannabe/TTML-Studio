@@ -18,7 +18,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,20 +32,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ButtonGroup
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.IconButtonShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -181,106 +176,55 @@ internal fun NowPlayingCard(
                         NowPlayingCover(activeNp, currentTrack, byTags, covers)
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                activeNp.title,
-                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
-                                color = colors.onSecondaryContainer,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val sub = listOfNotNull(activeNp.artist, activeNp.album).joinToString("  ·  ")
-                            if (sub.isNotEmpty()) {
-                                Text(
-                                    sub,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                                    color = colors.onSecondaryContainer.copy(alpha = 0.8f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Text(
-                                "Playing on " + (activeNp.appLabel ?: "another app"),
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                                color = colors.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
                             Row(
-                                Modifier.fillMaxWidth().padding(top = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
                             ) {
-                                Box(Modifier.weight(1f)) {
-                                    NowPlayingStatus(currentTrack, renderTick) { onDownloadOne(currentTrack) }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        activeNp.title,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                                        color = colors.onSecondaryContainer,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sub = listOfNotNull(activeNp.artist, activeNp.album).joinToString("  ·  ")
+                                    if (sub.isNotEmpty()) {
+                                        Text(
+                                            sub,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                            color = colors.onSecondaryContainer.copy(alpha = 0.8f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Text(
+                                        "Playing on " + (activeNp.appLabel ?: "another app"),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                        color = colors.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
                                 }
                                 Spacer(Modifier.width(8.dp))
-                                val ctrl = activeNp.controller
-                                if (ctrl != null) {
-                                    val lead = ButtonGroupDefaults.connectedLeadingButtonShapes().let { IconButtonShapes(it.shape, it.pressedShape) }
-                                    val trail = ButtonGroupDefaults.connectedTrailingButtonShapes().let { IconButtonShapes(it.shape, it.pressedShape) }
-                                    val iSkip = remember { MutableInteractionSource() }
-                                    val iClose = remember { MutableInteractionSource() }
-                                    ButtonGroup(
-                                        overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        customItem(
-                                            buttonGroupContent = {
-                                                FilledTonalIconButton(
-                                                    onClick = {
-                                                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                                        ctrl.transportControls.skipToNext()
-                                                    },
-                                                    shapes = lead,
-                                                    interactionSource = iSkip,
-                                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                                        containerColor = colors.onSecondaryContainer.copy(alpha = 0.14f),
-                                                        contentColor = colors.onSecondaryContainer,
-                                                    ),
-                                                    modifier = Modifier.animateWidth(iSkip).height(40.dp).widthIn(min = 42.dp),
-                                                ) {
-                                                    Icon(painterResource(R.drawable.ic_skip), contentDescription = "Next song")
-                                                }
-                                            },
-                                            menuContent = {},
-                                        )
-                                        customItem(
-                                            buttonGroupContent = {
-                                                FilledTonalIconButton(
-                                                    onClick = {
-                                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                                        dismissedKey = activeNp.key
-                                                    },
-                                                    shapes = trail,
-                                                    interactionSource = iClose,
-                                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                                        containerColor = colors.onSecondaryContainer.copy(alpha = 0.1f),
-                                                        contentColor = colors.onSecondaryContainer,
-                                                    ),
-                                                    modifier = Modifier.animateWidth(iClose).height(40.dp).widthIn(min = 42.dp),
-                                                ) {
-                                                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Close Now playing")
-                                                }
-                                            },
-                                            menuContent = {},
-                                        )
-                                    }
-                                } else {
-                                    FilledTonalIconButton(
-                                        onClick = {
-                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                            dismissedKey = activeNp.key
-                                        },
-                                        shapes = IconButtonDefaults.shapes(shape = CircleShape),
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = colors.onSecondaryContainer.copy(alpha = 0.1f),
-                                            contentColor = colors.onSecondaryContainer,
-                                        ),
-                                        modifier = Modifier.size(40.dp),
-                                    ) {
-                                        Icon(painterResource(R.drawable.ic_close), contentDescription = "Close Now playing")
-                                    }
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        dismissedKey = activeNp.key
+                                    },
+                                    shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = colors.onSecondaryContainer.copy(alpha = 0.1f),
+                                        contentColor = colors.onSecondaryContainer,
+                                    ),
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Close Now playing", modifier = Modifier.size(18.dp))
                                 }
+                            }
+                            Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                NowPlayingStatus(currentTrack, renderTick) { onDownloadOne(currentTrack) }
                             }
                         }
                     }
@@ -337,6 +281,7 @@ private fun NowPlayingStatus(track: Track, renderTick: Long, onDownload: () -> U
             track.hasLyrics -> listOf(
                 track.ttmlId != null, track.ttmlName, track.ttmlFacts?.sync, track.ttmlFacts?.unknown, track.ttmlFacts?.converted,
                 track.lrcId != null, track.lrcName, track.lrcFacts?.sync, track.lrcFacts?.unknown, track.lrcFacts?.converted,
+                track.byApp,
             ).joinToString("|")
             track.instrumental || track.state == State.INSTRUMENTAL -> "instr"
             else -> "dl"
@@ -365,8 +310,8 @@ private fun NowPlayingStatus(track: Track, renderTick: Long, onDownload: () -> U
             }
             else -> {
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (track.ttmlId != null) {
                         val fmt = formatLabel(track.ttmlName, "TTML")
@@ -379,6 +324,14 @@ private fun NowPlayingStatus(track: Track, renderTick: Long, onDownload: () -> U
                         val (bg, fg) = syncColors(track.lrcFacts, colors.onSurfaceVariant, surfaces.inset)
                         val sync = syncLabel(track.lrcFacts, "LRC")
                         LyricPillBadge(fmt, sync, bg, fg)
+                    }
+                    if (track.byApp) {
+                        StatusPill(
+                            "by app",
+                            colors.primary.copy(alpha = 0.14f),
+                            colors.primary,
+                            modifier = Modifier.semantics { contentDescription = "Downloaded by TTML Downloader" },
+                        )
                     }
                 }
             }
@@ -426,7 +379,7 @@ internal fun StatusPill(text: String, container: Color, content: Color, modifier
             style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
             color = content,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         )
     }
 }
@@ -435,7 +388,7 @@ internal fun StatusPill(text: String, container: Color, content: Color, modifier
 internal fun LyricPillBadge(format: String, sync: String?, container: Color, content: Color) {
     val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
     Surface(shape = CircleShape, color = container) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content)
             if (sync != null) {
                 Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
