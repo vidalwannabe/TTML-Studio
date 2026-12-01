@@ -15,12 +15,22 @@ import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -93,6 +103,8 @@ import com.vidal.ttmldownloader.scan.ScanJob
 import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.NavDeadZone
 import com.vidal.ttmldownloader.ui.UpdateDialog
+import com.vidal.ttmldownloader.ui.main.ProgressPanel
+import com.vidal.ttmldownloader.ui.main.RoundReportContent
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
@@ -102,6 +114,7 @@ import com.vidal.ttmldownloader.ui.theme.groupItemShapes
 import com.vidal.ttmldownloader.ui.theme.prepareWindow
 import com.vidal.ttmldownloader.update.Updater
 import com.vidal.ttmldownloader.util.SafeWrite
+import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -164,9 +177,10 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var models by mutableStateOf<List<LineModel>>(emptyList())
     /** O que a letra aberta é (pills, mensagem de letra vazia). */
     private var loaded by mutableStateOf<Loaded?>(null)
-    /** A música tem um arquivo de letra (a lixeira aparece) e a letra aberta tem o bloco de ajuste de tempo. */
+    /** A música tem um arquivo de letra (a lixeira aparece), tem alguma letra visível e tem o bloco de ajuste de tempo. */
     private var hasFileNow by mutableStateOf(false)
-    private var hasTiming = false
+    private var hasLyricsNow by mutableStateOf(false)
+    private var hasTiming by mutableStateOf(false)
     /**
      * "Animate lyrics" (Settings › Tweaks, desligado por padrão), só com letra sincronizada: a linha
      * do momento cresce um pouco (e a anterior volta ao tamanho normal) e, por palavra, a cor corre
@@ -206,11 +220,15 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var cover by mutableStateOf<Bitmap?>(null)
     private var coverMissing by mutableStateOf(false)
 
-    // Download aqui ([downloadHere])
+    // Download aqui ([downloadHere] pelo topo ou [downloadFromDock] pelo card de baixo)
     private var downloading by mutableStateOf(false)
     private var dlProgress by mutableFloatStateOf(0.06f)
     private var dlWaving by mutableStateOf(true)
     private var dlTrack: Track? = null
+    private var dockDownloading by mutableStateOf(false)
+    private var dockReport by mutableStateOf(false)
+    private var dockReportCat by mutableStateOf<String?>(null)
+    private val reportCovers by lazy { CoverLoader(this, (44 * resources.displayMetrics.density).toInt()) }
 
     // Letra nova entrando ([applyNew]): a lista sai com fade, troca e volta
     private var swapping = false
@@ -222,12 +240,10 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var askReplace by mutableStateOf(false)
     private var showTitle by mutableStateOf(false)
 
-    // A tela só aparece pronta ([waitUntilReady]): título da tag lido, capa carregada (ou sem capa) e
-    // o lado da capa já medido pelos textos. Antes, ela aparecia e trocava o título, a capa entrava e
-    // encolhia. [shown]: já apareceu (só depois disso as trocas têm fade)
+    // A tela só aparece pronta ([waitUntilReady]): título da tag lido e capa carregada (ou sem capa).
+    // [shown]: já apareceu (só depois disso as trocas têm fade)
     private var titleReady = false
     private var coverReady = false
-    private var sideReady = false
     private var shown by mutableStateOf(false)
 
     /** Linha em que a tela fica: a do momento ou, com linhas que se cruzam, a de cima ainda cantada. */
@@ -260,6 +276,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         showLines(info.lines)
         loaded = info
         hasFileNow = info.hasFile
+        hasLyricsNow = info.text != null
         hasTiming = info.synced && !info.unreadable
         // Título do nome do arquivo até a tag chegar ([loadTagTitle])
         title = intent.getStringExtra("title") ?: ""
@@ -298,7 +315,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val start = SystemClock.uptimeMillis()
         content.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
-                val ready = (titleReady && coverReady && sideReady) || SystemClock.uptimeMillis() - start > 800
+                val ready = (titleReady && coverReady) || SystemClock.uptimeMillis() - start > 800
                 if (!ready) return false
                 content.viewTreeObserver.removeOnPreDrawListener(this)
                 shown = true
@@ -322,7 +339,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         // Mesmo arquivo (ex.: o player só completou duração/álbum): atualiza a referência sem reabrir
         if (t != null && t.docId == audioId) { followed = np; return }
         NowPlaying.removeListener(npListener)
-        if (t != null && t.hasLyrics) {
+        if (t != null) {
             startActivity(intent(this, t, follow = true).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
         }
         finish()
@@ -627,26 +644,50 @@ class LyricsPreviewActivity : ComponentActivity() {
         }.start()
     }
 
-    /**
-     * Baixa a letra desta música aqui mesmo ([Job.startReplace]): o botão de download vira uma barra
-     * de progresso que anda com cada etapa (procura no lrc.red, download, LRCLIB). Com a letra nova
-     * gravada, a tela troca para ela na hora (a música continua de onde estava); sem letra nova, a
-     * atual fica, um aviso diz o motivo e a barra volta a ser o botão.
-     */
-    private fun downloadHere() {
-        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
+    private fun findTrackForDownload(): Track? {
+        if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return null }
         // Uma busca de músicas terminando no meio troca a lista que o download está lendo
-        if (ScanJob.running) { toast("Wait for the song search to finish."); return }
+        if (ScanJob.running) { toast("Wait for the song search to finish."); return null }
         if (!prefs.getBoolean("lrcred", true) && !prefs.getBoolean("lrclib", true)) {
-            toast("lrc.red and LRCLIB are both off. Turn on at least one of them in Settings."); return
+            toast("lrc.red and LRCLIB are both off. Turn on at least one of them in Settings."); return null
         }
         val key = (intent.getStringExtra("tree") ?: "") + "|" + audioId
-        val t = Job.tracks.firstOrNull { it.key == key } ?: run { toast("Couldn't find this song. Go back, tap Rescan and try again."); return }
+        return Job.tracks.firstOrNull { it.key == key } ?: run {
+            toast("Couldn't find this song. Go back, tap Rescan and try again.")
+            null
+        }
+    }
+
+    /**
+     * Baixa a letra desta música pelo botão do topo ([Job.startReplace]): o botão vira barra de
+     * progresso ondulada; ao concluir, aplica a letra nova (se houver) e abre o relatório no cartão
+     * de baixo (no lugar do Lyrics timing).
+     */
+    private fun downloadHere() {
+        val t = findTrackForDownload() ?: return
         dlTrack = t
+        dockDownloading = false
+        dockReport = false
+        dockReportCat = null
         Job.startReplace(this, t)
         dlProgress = 0.06f
         dlWaving = true
         downloading = true
+        handler.post(dlPoll)
+    }
+
+    /**
+     * Baixa a letra desta música pelo cartão de baixo (quando não há letra): usa o mesmo painel de
+     * progresso do dock da home; ao concluir, aplica a letra nova e troca o cartão para o relatório.
+     */
+    private fun downloadFromDock() {
+        val t = findTrackForDownload() ?: return
+        dlTrack = t
+        downloading = false
+        dockReport = false
+        dockReportCat = null
+        Job.startReplace(this, t)
+        dockDownloading = true
         handler.post(dlPoll)
     }
 
@@ -663,70 +704,48 @@ class LyricsPreviewActivity : ComponentActivity() {
             val t = dlTrack ?: return
             if (isDestroyed) return
             if (Job.running) {
-                dlProgress = maxOf(stepOf(t.status), 0.06f)
+                if (downloading) dlProgress = maxOf(stepOf(t.status), 0.06f)
                 handler.postDelayed(this, 100)
                 return
             }
             dlTrack = null
-            if (t.state == State.TTML || t.state == State.LRC) {
+            if (downloading) {
                 dlProgress = 1f
                 dlWaving = false
-                // A barra chega ao fim e a letra nova entra na mesma tela
-                handler.postDelayed({ if (!isDestroyed) applyNew(t) }, 350)
-            } else {
-                toast(t.status.ifEmpty { "Couldn't download lyrics for this song." })
-                downloading = false
             }
+            // A barra chega ao fim, aplica a letra nova (se baixou) e abre o relatório embaixo
+            handler.postDelayed({
+                if (isDestroyed) return@postDelayed
+                if (t.state == State.TTML || t.state == State.LRC) applyNew(t)
+                downloading = false
+                dockDownloading = false
+                dockReportCat = null
+                dockReport = true
+            }, 350)
         }
     }
 
     /**
-     * Letra nova recém-baixada aqui: troca só o que mudou, sem refazer a tela. A letra antiga sai com
-     * fade e a nova entra já na posição da música; as pills trocam; a barra do download volta a ser
-     * o botão e a lixeira volta. Capa, título, player e ajuste de tempo ficam (o ajuste volta a
-     * zero). Quando a tela muda de forma (a lixeira ou o bloco de ajuste de tempo passam a existir
-     * ou deixam de existir), ela é aberta de novo ([reopenWith]).
+     * Letra nova recém-baixada aqui: troca tudo na própria tela (sem fechar a Activity), mantendo
+     * a música tocando e preservando o relatório aberto até o usuário fechar.
      */
     private fun applyNew(t: Track) {
         val next = intent(this, t, follow)
         val newLyricsId = next.getStringExtra("lyrics") ?: ""
-        if (newLyricsId.isEmpty() || !hasFileNow) { reopenWith(t); return }
-        // Lê a letra nova antes de mexer na tela (os campos só mudam se ela couber nesta tela)
-        val old = arrayOf(lyricsId, lyricsName, dirId, rawText, shiftName)
-        val oldAnimate = animate
+        if (newLyricsId.isEmpty()) return
         lyricsId = newLyricsId
         lyricsName = next.getStringExtra("lyricsName") ?: ""
         dirId = next.getStringExtra("dir")
         val info = loadLyrics(DocumentsContract.buildDocumentUriUsingTree(tree, audioId))
-        if ((info.synced && !info.unreadable) != hasTiming) {
-            lyricsId = old[0] as String; lyricsName = old[1] as String; dirId = old[2] as String?
-            rawText = old[3] as String?; shiftName = old[4] as String?; animate = oldAnimate
-            reopenWith(t); return
-        }
         swapping = true
         intent = next
         loaded = info
+        hasFileNow = info.hasFile
+        hasLyricsNow = info.text != null
+        hasTiming = info.synced && !info.unreadable
         offsetMs = 0
         pendingLines = info.lines
-        downloading = false
         swapRequest++
-    }
-
-    /**
-     * Abre a tela de novo com a letra nova (fade, sem passar pela tela inicial). No player do app,
-     * a música continua do mesmo ponto; no Now playing, o player é o do outro app.
-     */
-    private fun reopenWith(t: Track) {
-        if (isFinishing || isDestroyed) return
-        if (follow) NowPlaying.removeListener(npListener)
-        val next = intent(this, t, follow).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        if (!follow) playback?.let { pb ->
-            next.putExtra("startAt", pb.position()).putExtra("autoPlay", pb.isPlaying())
-            pb.pause()
-        }
-        startActivity(next)
-        finish()
-        @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
@@ -862,57 +881,65 @@ class LyricsPreviewActivity : ComponentActivity() {
                     Icon(painterResource(R.drawable.ic_back), contentDescription = "Back")
                 }
                 Spacer(Modifier.weight(1f))
-                // A caixa vai do tamanho do botão até o voltar; o botão fica encostado à direita, e a
-                // caixa cresce para a esquerda
-                Box(
-                    Modifier.height(48.dp).then(if (buttonPx > 0) Modifier.width(button + (maxOf(full, button) - button) * grow) else Modifier),
-                    contentAlignment = Alignment.CenterEnd,
+                AnimatedVisibility(
+                    visible = hasLyricsNow && !dockReport,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(120)),
                 ) {
-                    if (barAlpha.value > 0f) {
-                        Surface(
-                            shape = CircleShape, color = colors.primaryContainer,
-                            modifier = Modifier.fillMaxSize().alpha(barAlpha.value).semantics { contentDescription = "Downloading lyrics" },
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // A caixa vai do tamanho do botão até o voltar; o botão fica encostado à direita, e a
+                        // caixa cresce para a esquerda
+                        Box(
+                            Modifier.height(48.dp).then(if (buttonPx > 0) Modifier.width(button + (maxOf(full, button) - button) * grow) else Modifier),
+                            contentAlignment = Alignment.CenterEnd,
                         ) {
-                            Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-                                val progress by animateFloatAsState(dlProgress, motion.slowSpatialSpec(), label = "download progress")
-                                LinearWavyProgressIndicator(
-                                    progress = { progress.coerceIn(0f, 1f) },
-                                    color = colors.primary,
-                                    trackColor = colors.onPrimaryContainer.copy(alpha = 0.2f),
-                                    amplitude = { if (dlWaving) 1f else 0f },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                            if (barAlpha.value > 0f) {
+                                Surface(
+                                    shape = CircleShape, color = colors.primaryContainer,
+                                    modifier = Modifier.fillMaxSize().alpha(barAlpha.value).semantics { contentDescription = "Downloading lyrics" },
+                                ) {
+                                    Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                                        val progress by animateFloatAsState(dlProgress, motion.slowSpatialSpec(), label = "download progress")
+                                        LinearWavyProgressIndicator(
+                                            progress = { progress.coerceIn(0f, 1f) },
+                                            color = colors.primary,
+                                            trackColor = colors.onPrimaryContainer.copy(alpha = 0.2f),
+                                            amplitude = { if (dlWaving) 1f else 0f },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                            if (buttonAlpha.value > 0f) {
+                                Button(
+                                    // Baixando, o botão some com fade sem ficar cinza (não desativa): só ignora o toque
+                                    onClick = { if (downloading) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askReplace = true },
+                                    shapes = ButtonDefaults.shapes(shape = CircleShape),
+                                    contentPadding = PaddingValues(start = 14.dp, end = 16.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .onSizeChanged { if (it.width > 0) buttonPx = it.width }
+                                        .alpha(buttonAlpha.value)
+                                        .semantics { contentDescription = if (hasFileNow) "Download and replace lyrics" else "Download lyrics" },
+                                ) {
+                                    Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(10.dp))
+                                    Text("Download", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+                                }
                             }
                         }
-                    }
-                    if (buttonAlpha.value > 0f) {
-                        Button(
-                            // Baixando, o botão some com fade sem ficar cinza (não desativa): só ignora o toque
-                            onClick = { if (downloading) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askReplace = true },
-                            shapes = ButtonDefaults.shapes(shape = CircleShape),
-                            contentPadding = PaddingValues(start = 14.dp, end = 16.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .onSizeChanged { if (it.width > 0) buttonPx = it.width }
-                                .alpha(buttonAlpha.value)
-                                .semantics { contentDescription = if (hasFileNow) "Download and replace lyrics" else "Download lyrics" },
-                        ) {
-                            Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text("Download", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+                        // Folga + apagar, num espaço que encolhe enquanto a caixa cresce (o apagar fica encostado
+                        // à direita e some com fade antes de o espaço acabar)
+                        if (hasFileNow) {
+                            Box(Modifier.width((48.dp + 8.dp) * (1f - grow)).height(48.dp).clipToBounds(), contentAlignment = Alignment.CenterEnd) {
+                                FilledTonalIconButton(
+                                    onClick = { if (downloading) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askDelete = true },
+                                    shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = colors.errorContainer, contentColor = colors.error),
+                                    modifier = Modifier.requiredSize(48.dp).alpha((1f - grow * 2f).coerceIn(0f, 1f)),
+                                ) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete lyrics") }
+                            }
                         }
-                    }
-                }
-                // Folga + apagar, num espaço que encolhe enquanto a caixa cresce (o apagar fica encostado
-                // à direita e some com fade antes de o espaço acabar)
-                if (hasFileNow) {
-                    Box(Modifier.width((48.dp + 8.dp) * (1f - grow)).height(48.dp).clipToBounds(), contentAlignment = Alignment.CenterEnd) {
-                        FilledTonalIconButton(
-                            onClick = { if (downloading) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askDelete = true },
-                            shapes = IconButtonDefaults.shapes(shape = CircleShape),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = colors.errorContainer, contentColor = colors.error),
-                            modifier = Modifier.requiredSize(48.dp).alpha((1f - grow * 2f).coerceIn(0f, 1f)),
-                        ) { Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete lyrics") }
                     }
                 }
             }
@@ -928,31 +955,14 @@ class LyricsPreviewActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun TitleBlock() {
-        val density = LocalDensity.current
         val colors = MaterialTheme.colorScheme
         val surfaces = LocalAppSurfaces.current
         val view = LocalView.current
         val width = LocalConfiguration.current.screenWidthDp.dp - 32.dp
-        var side by remember { mutableStateOf(COVER_DP.dp) }
-        var topPx by remember { mutableIntStateOf(0) }
-        var titleLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
-        var pillPx by remember { mutableIntStateOf(0) }
-        val pillGapPx = with(density) { 6.dp.toPx() }
-        // Lado da capa pelos textos já medidos (a medida seguinte usa o lado novo; com o lado
-        // estável, a tela pode aparecer)
-        LaunchedEffect(topPx, pillPx, titleLayout?.lineCount, side) {
-            if (topPx <= 0 || pillPx <= 0) return@LaunchedEffect
-            val tl = titleLayout ?: return@LaunchedEffect
-            val extra = if (tl.lineCount == 1) tl.getLineBottom(0) - tl.getLineTop(0) else 0f
-            val px = topPx + pillGapPx + pillPx + extra
-            val next = with(density) { px.toDp() }.coerceIn(72.dp, maxOf(72.dp, width * 0.45f))
-            if (abs((next - side).value) > 1f) side = next else sideReady = true
-        }
+        val side = COVER_DP.dp.coerceAtMost(maxOf(72.dp, width * 0.45f))
         val info = loaded
-        // Sem pills (sem letra), o lado da capa é o padrão: nada a medir
-        LaunchedEffect(info?.text == null) { if (info?.text == null) sideReady = true }
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 10.dp), verticalAlignment = Alignment.Top) {
-            // Capa sempre num quadrado de cantos arredondados
+            // Capa sempre num quadrado fixo de 120 dp com cantos arredondados
             Box(Modifier.size(side).clip(RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
                 Crossfade(cover, animationSpec = if (shown) tween(180) else snap(), label = "cover") { bmp ->
                     if (bmp != null) {
@@ -969,7 +979,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 Modifier.weight(1f).heightIn(min = side),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(Modifier.onSizeChanged { if (it.height > 0) topPx = it.height }) {
+                Column {
                     Crossfade(title, animationSpec = if (shown) tween(180) else snap(), label = "title") { t ->
                         BasicText(
                             t,
@@ -979,7 +989,6 @@ class LyricsPreviewActivity : ComponentActivity() {
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 26.sp, stepSize = 1.sp),
-                            onTextLayout = { titleLayout = it },
                             modifier = Modifier.combinedClickable(
                                 interactionSource = null, indication = null,
                                 onLongClick = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); showTitle = true },
@@ -993,7 +1002,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                 }
                 if (info?.text != null) {
-                    Pills(info, Modifier.padding(top = 6.dp)) { h -> if (h > 0) pillPx = h }
+                    Pills(info, Modifier.padding(top = 6.dp))
                 }
             }
         }
@@ -1001,12 +1010,11 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     /**
      * Formato e sincronia e, ao lado, "by app" quando a letra foi baixada por este app (desce para a
-     * linha de baixo quando as duas não cabem). [onPillHeight] recebe a altura da pill de formato
-     * para dimensionar a capa sem depender da posição final.
+     * linha de baixo quando as duas não cabem).
      */
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
-    private fun Pills(info: Loaded, modifier: Modifier, onPillHeight: (Int) -> Unit) {
+    private fun Pills(info: Loaded, modifier: Modifier) {
         val text = info.text ?: return
         val tones = LocalAppTones.current
         val colors = MaterialTheme.colorScheme
@@ -1039,7 +1047,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     )
                 }
             }
-            Surface(shape = CircleShape, color = container, modifier = Modifier.height(pillHeight).onSizeChanged { onPillHeight(it.height) }.semantics { contentDescription = "${info.format}, $sync" }) {
+            Surface(shape = CircleShape, color = container, modifier = Modifier.height(pillHeight).semantics { contentDescription = "${info.format}, $sync" }) {
                 Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(info.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content, maxLines = 1)
                     Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
@@ -1236,42 +1244,217 @@ class LyricsPreviewActivity : ComponentActivity() {
         return x0 + (maxOf(x1, x0) - x0) * frac
     }
 
+    private enum class BottomSlot { NONE, TIMING, DOWNLOAD, REPORT }
+
     /**
-     * Controles por cima da letra (ela passa por trás deles e da barra de navegação): play e slider
-     * da música e, com letra sincronizada, o ajuste de tempo; um grupo do M3 Expressive (cantos de
-     * 24 dp nas pontas, 6 dp entre os dois), com sombra.
+     * Controles por cima da letra (ela passa por trás deles e da barra de navegação): player em cima
+     * e, embaixo, ajuste de tempo (com letra sincronizada), cartão de download (sem letra) ou
+     * relatório da rodada (logo após baixar); grupo do M3 Expressive com sombra.
      */
     @Composable
     private fun Controls(modifier: Modifier) {
         val surfaces = LocalAppSurfaces.current
-        val count = if (hasTiming) 2 else 1
+        val colors = MaterialTheme.colorScheme
+        val bottomSlot = when {
+            dockReport -> BottomSlot.REPORT
+            !hasLyricsNow || dockDownloading -> BottomSlot.DOWNLOAD
+            hasTiming -> BottomSlot.TIMING
+            else -> BottomSlot.NONE
+        }
+        val count = if (bottomSlot != BottomSlot.NONE) 2 else 1
         Column(modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Surface(shape = groupItemShapes(0, count).shape, color = surfaces.card, shadowElevation = 6.dp) { Player() }
-            if (hasTiming) Surface(shape = groupItemShapes(1, count).shape, color = surfaces.card, shadowElevation = 6.dp) { Timing() }
+            if (bottomSlot != BottomSlot.NONE) {
+                val cardBg by animateColorAsState(
+                    targetValue = when (bottomSlot) {
+                        BottomSlot.DOWNLOAD -> colors.primaryContainer
+                        BottomSlot.REPORT -> surfaces.dock
+                        BottomSlot.TIMING, BottomSlot.NONE -> surfaces.card
+                    },
+                    animationSpec = tween(180),
+                    label = "bottom card bg",
+                )
+                Surface(shape = groupItemShapes(1, count).shape, color = cardBg, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth()) {
+                    AnimatedContent(
+                        targetState = bottomSlot,
+                        transitionSpec = {
+                            (fadeIn(tween(160, delayMillis = 40)) togetherWith fadeOut(tween(90)))
+                                .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
+                        },
+                        contentAlignment = Alignment.TopCenter,
+                        label = "bottom card switch",
+                    ) { slot ->
+                        when (slot) {
+                            BottomSlot.TIMING -> Timing()
+                            BottomSlot.DOWNLOAD -> BottomDownloadContent()
+                            BottomSlot.REPORT -> BottomReportContent()
+                            BottomSlot.NONE -> Spacer(Modifier.fillMaxWidth().height(0.dp))
+                        }
+                    }
+                }
+            }
         }
     }
 
-    /** Tocar/pausar (o círculo vira um quadrado arredondado tocando), slider da música e tempo. */
+    /** Cartão de download igual ao da home (sem lixeira e sem controles de seleção). */
+    @Composable
+    private fun BottomDownloadContent() {
+        val colors = MaterialTheme.colorScheme
+        val surfaces = LocalAppSurfaces.current
+        val motion = MaterialTheme.motionScheme
+        val view = LocalView.current
+        val jobState by Job.state.collectAsState()
+        val nf = remember { NumberFormat.getIntegerInstance() }
+        val running = dockDownloading
+        val stop = jobState.stop
+
+        val mainBg by animateColorAsState(
+            when {
+                running && stop -> surfaces.inset
+                running -> colors.errorContainer
+                else -> colors.primary
+            },
+            motion.defaultEffectsSpec(),
+            label = "preview dl bg",
+        )
+        val mainFg by animateColorAsState(
+            when {
+                running && stop -> colors.onSurfaceVariant
+                running -> colors.error
+                else -> colors.onPrimary
+            },
+            motion.defaultEffectsSpec(),
+            label = "preview dl fg",
+        )
+        val mainIcon = when {
+            running && stop -> R.drawable.ic_hourglass
+            running -> R.drawable.ic_stop
+            else -> R.drawable.ic_download
+        }
+        val mainLabel = when {
+            running && stop -> "Stopping after this song…"
+            running -> "Stop"
+            else -> "Download lyrics"
+        }
+
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            AnimatedVisibility(
+                visible = running,
+                enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeIn(tween(140)),
+                exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeOut(tween(90)),
+            ) {
+                ProgressPanel(jobState, nf)
+            }
+            Button(
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    if (running) Job.stopNow() else downloadFromDock()
+                },
+                shapes = ButtonDefaults.shapes(shape = CircleShape),
+                colors = ButtonDefaults.buttonColors(containerColor = mainBg, contentColor = mainFg),
+                contentPadding = PaddingValues(horizontal = 18.dp),
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) {
+                AnimatedContent(
+                    targetState = mainIcon to mainLabel,
+                    transitionSpec = { (fadeIn(tween(110)) togetherWith fadeOut(tween(70))).using(null) },
+                    contentAlignment = Alignment.Center,
+                    label = "preview dl label",
+                ) { (icon, label) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Relatório da rodada no mesmo formato da home; fechar devolve o botão de download no topo. */
+    @Composable
+    private fun BottomReportContent() {
+        val jobState by Job.state.collectAsState()
+        val nf = remember { NumberFormat.getIntegerInstance() }
+        Box(Modifier.fillMaxWidth().padding(12.dp)) {
+            RoundReportContent(
+                jobState = jobState,
+                reportCat = dockReportCat,
+                byTags = prefs.getBoolean("byTags", false),
+                covers = reportCovers,
+                nf = nf,
+                onSelectCat = { dockReportCat = it },
+                onCloseReport = {
+                    dockReport = false
+                    dockReportCat = null
+                },
+                onOpenPreview = {
+                    dockReport = false
+                    dockReportCat = null
+                },
+                clickablePills = false,
+            )
+        }
+    }
+
+    /** Controles de player (anterior, tocar/pausar, próximo) à esquerda e slider arrastável + tempo à direita. */
     @Composable
     private fun Player() {
         val colors = MaterialTheme.colorScheme
         val view = LocalView.current
+        val controller = if (follow) followed?.controller else null
+        val tonalColors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = colors.secondaryContainer,
+            contentColor = colors.onSecondaryContainer,
+        )
+        val sideShapes = IconButtonDefaults.shapes(shape = RoundedCornerShape(14.dp), pressedShape = RoundedCornerShape(10.dp))
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilledTonalIconButton(
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    if (controller != null) controller.transportControls.skipToPrevious()
+                    else {
+                        playback?.seekTo(0L)
+                        update()
+                        settleRequest++
+                    }
+                },
+                shapes = sideShapes,
+                colors = tonalColors,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_prev), contentDescription = if (controller != null) "Previous song" else "Restart song")
+            }
+            Spacer(Modifier.width(6.dp))
             FilledIconToggleButton(
                 checked = playing,
                 onCheckedChange = { togglePlay() },
-                shapes = IconButtonDefaults.toggleableShapes(shape = CircleShape, checkedShape = RoundedCornerShape(16.dp)),
+                shapes = IconButtonDefaults.toggleableShapes(shape = CircleShape, checkedShape = RoundedCornerShape(14.dp)),
                 colors = IconButtonDefaults.filledIconToggleButtonColors(
                     containerColor = colors.primary, contentColor = colors.onPrimary,
                     checkedContainerColor = colors.primary, checkedContentColor = colors.onPrimary,
                 ),
-                modifier = Modifier.size(56.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Crossfade(playing, animationSpec = tween(140), label = "play icon") { on ->
                     Icon(painterResource(if (on) R.drawable.ic_pause else R.drawable.ic_play), contentDescription = if (on) "Pause" else "Play")
                 }
             }
-            Spacer(Modifier.width(8.dp))
+            if (controller != null) {
+                Spacer(Modifier.width(6.dp))
+                FilledTonalIconButton(
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        controller.transportControls.skipToNext()
+                    },
+                    shapes = sideShapes,
+                    colors = tonalColors,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(painterResource(R.drawable.ic_skip), contentDescription = "Next song")
+                }
+            }
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Slider(
                     value = (if (dragging) dragPos else sliderPos).toFloat(),
@@ -1290,26 +1473,12 @@ class LyricsPreviewActivity : ComponentActivity() {
                     valueRange = 0f..maxOf(1L, duration).toFloat(),
                     modifier = Modifier.semantics { contentDescription = "Song position" },
                 )
-                Text(timeText, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"), color = colors.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 8.dp))
-            }
-            val controller = if (follow) followed?.controller else null
-            if (controller != null) {
-                Spacer(Modifier.width(6.dp))
-                FilledTonalIconButton(
-                    onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        controller.transportControls.skipToNext()
-                    },
-                    shapes = IconButtonDefaults.shapes(shape = CircleShape, pressedShape = RoundedCornerShape(12.dp)),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = colors.secondaryContainer,
-                        contentColor = colors.onSecondaryContainer,
-                    ),
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(painterResource(R.drawable.ic_skip), contentDescription = "Next song")
-                }
+                Text(
+                    timeText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, fontFeatureSettings = "tnum"),
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.End).padding(end = 6.dp),
+                )
             }
         }
     }
@@ -1338,12 +1507,20 @@ class LyricsPreviewActivity : ComponentActivity() {
                     modifier = Modifier.weight(1f).semantics { contentDescription = "Lyrics timing, $offsetMs milliseconds" },
                 )
                 // Formatos que o app não sabe regravar (SRT, WebVTT, YRC, letra embutida): o ajuste vale só na tela
-                if (shiftName != null) IconButton(
-                    onClick = { saveTiming() }, enabled = can, shapes = IconButtonDefaults.shapes(),
-                    colors = IconButtonDefaults.iconButtonColors(contentColor = colors.primary, disabledContentColor = colors.primary),
-                    modifier = Modifier.size(44.dp).alpha(saveAlpha),
-                ) { Icon(painterResource(R.drawable.ic_save), contentDescription = "Save timing") }
-                else Spacer(Modifier.height(44.dp))
+                if (shiftName != null) FilledTonalButton(
+                    onClick = { saveTiming() },
+                    enabled = can,
+                    shapes = ButtonDefaults.shapes(shape = CircleShape),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = colors.primaryContainer,
+                        contentColor = colors.onPrimaryContainer,
+                        disabledContainerColor = colors.primaryContainer,
+                        disabledContentColor = colors.onPrimaryContainer,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier.padding(end = 8.dp).height(34.dp).alpha(saveAlpha).semantics { contentDescription = "Save timing" },
+                ) { Text("Save", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp)) }
+                else Spacer(Modifier.height(34.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val tonal = IconButtonDefaults.filledTonalIconButtonColors(containerColor = surfaces.inset, contentColor = colors.onSurfaceVariant)
@@ -1411,8 +1588,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     companion object {
-        /** Capa do topo: tamanho inicial (depois, o da altura dos textos). */
-        const val COVER_DP = 132
+        /** Capa do topo: tamanho fixo (120 dp, limitado a 45% da largura em telas muito estreitas). */
+        const val COVER_DP = 120
         /** Passo do slider e dos botões (ms). */
         private const val STEP = 50L
         /** Tamanho da linha do momento com "Animate lyrics" (zoom sutil). */

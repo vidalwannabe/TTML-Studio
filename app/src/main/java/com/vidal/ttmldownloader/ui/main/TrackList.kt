@@ -146,7 +146,6 @@ internal fun TrackList(
     onToggleSong: (Track) -> Unit,
     onToggleGroup: (List<Track>) -> Unit,
     onOpenLyrics: (Track, Boolean) -> Unit,
-    onDownloadOne: (Track) -> Unit,
     onPickFolders: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -231,7 +230,6 @@ internal fun TrackList(
                             covers = covers,
                             onDismiss = { npState.dismiss(it) },
                             onOpenLyrics = { t -> onOpenLyrics(t, true) },
-                            onDownloadOne = onDownloadOne,
                         )
                     }
                 }

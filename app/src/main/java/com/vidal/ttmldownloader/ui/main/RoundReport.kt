@@ -85,6 +85,7 @@ internal fun RoundReportContent(
     onSelectCat: (String?) -> Unit,
     onCloseReport: () -> Unit,
     onOpenPreview: (Track) -> Unit,
+    clickablePills: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     val tones = LocalAppTones.current
@@ -168,22 +169,11 @@ internal fun RoundReportContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (pill in pills) {
-                    val open = reportCat == pill.label
+                    val open = clickablePills && reportCat == pill.label
                     val bg by animateColorAsState(if (open) pill.fg else pill.bg, motion.fastEffectsSpec(), label = "pill bg")
                     val fg by animateColorAsState(if (open) pill.bg else pill.fg, motion.fastEffectsSpec(), label = "pill fg")
                     val desc = "${pill.label}, ${nf.format(pill.count)}" + if (open) ", list open" else ""
-                    Surface(
-                        onClick = {
-                            if (pill.count > 0) {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                onSelectCat(if (open) null else pill.label)
-                            }
-                        },
-                        enabled = pill.count > 0,
-                        shape = CircleShape,
-                        color = bg,
-                        modifier = Modifier.semantics { contentDescription = desc },
-                    ) {
+                    val content: @Composable () -> Unit = {
                         val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
                         Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (pill.format != null) {
@@ -209,6 +199,28 @@ internal fun RoundReportContent(
                             }
                         }
                     }
+                    if (clickablePills) {
+                        Surface(
+                            onClick = {
+                                if (pill.count > 0) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onSelectCat(if (open) null else pill.label)
+                                }
+                            },
+                            enabled = pill.count > 0,
+                            shape = CircleShape,
+                            color = bg,
+                            modifier = Modifier.semantics { contentDescription = desc },
+                            content = content,
+                        )
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = bg,
+                            modifier = Modifier.semantics { contentDescription = desc },
+                            content = content,
+                        )
+                    }
                 }
             }
         }
@@ -219,7 +231,7 @@ internal fun RoundReportContent(
         }
         val maxH = (LocalConfiguration.current.screenHeightDp.dp / 2)
         AnimatedVisibility(
-            visible = reportCat != null,
+            visible = clickablePills && reportCat != null,
             enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Top) + fadeIn(tween(150, delayMillis = 50)),
             exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
         ) {

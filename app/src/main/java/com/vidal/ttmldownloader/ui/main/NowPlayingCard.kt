@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,8 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -138,7 +135,6 @@ internal fun NowPlayingCard(
     covers: CoverLoader,
     onDismiss: (String) -> Unit,
     onOpenLyrics: (Track) -> Unit,
-    onDownloadOne: (Track) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val motion = MaterialTheme.motionScheme
@@ -147,12 +143,12 @@ internal fun NowPlayingCard(
 
     val desc = "Now playing: ${np.title}" + (np.artist?.let { ", $it" } ?: "") + when {
         track.hasLyrics -> ". Tap to see the lyrics"
-        else -> ". No lyrics yet"
+        else -> ". No lyrics yet. Tap to open"
     }
     val slidePx = with(LocalDensity.current) { 12.dp.roundToPx() }
     Box(modifier.fillMaxWidth().padding(bottom = 12.dp)) {
         Card(
-            onClick = { if (track.hasLyrics) onOpenLyrics(track) },
+            onClick = { onOpenLyrics(track) },
             shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
             modifier = Modifier
@@ -222,7 +218,7 @@ internal fun NowPlayingCard(
                             }
                         }
                         Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                            NowPlayingStatus(activeNp, currentTrack, renderTick) { onDownloadOne(currentTrack) }
+                            NowPlayingStatus(activeNp, currentTrack, renderTick)
                         }
                     }
                 }
@@ -269,7 +265,7 @@ private fun NowPlayingCover(np: NowPlayingTrack, track: Track, byTags: Boolean, 
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long, onDownload: () -> Unit) {
+private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long) {
     val colors = MaterialTheme.colorScheme
     val tones = LocalAppTones.current
     val surfaces = LocalAppSurfaces.current
@@ -281,7 +277,7 @@ private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long
                 track.byApp,
             ).joinToString("|")
             track.instrumental || track.state == State.INSTRUMENTAL -> "instr"
-            else -> "dl"
+            else -> "none"
         }
     }
     AnimatedContent(
@@ -299,19 +295,10 @@ private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long
                     StatusPill("Instrumental", tones.pinkContainer, tones.pink)
                 }
             }
-            key == "dl" -> {
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            key == "none" -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (playerIcon != null) PlayerIconPill(playerIcon, iconDesc, pillH)
-                    Button(
-                        onClick = onDownload,
-                        shapes = ButtonDefaults.shapes(shape = CircleShape),
-                        contentPadding = PaddingValues(start = 14.dp, end = 16.dp),
-                        modifier = Modifier.height(40.dp).semantics { contentDescription = "Download lyrics for this song" },
-                    ) {
-                        Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Download", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
-                    }
+                    StatusPill("No lyrics", surfaces.inset, colors.onSurfaceVariant)
                 }
             }
             else -> {

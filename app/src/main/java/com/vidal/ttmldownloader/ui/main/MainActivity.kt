@@ -493,16 +493,6 @@ class MainActivity : ComponentActivity() {
         beginDownload()
     }
 
-    private fun downloadOne(t: Track) {
-        if (Job.running) {
-            toast("Wait until the download finishes, or tap Stop.")
-            return
-        }
-        library.selectSingle(t)
-        selectedKeys = library.selected.toSet()
-        startDownload()
-    }
-
     private fun beginDownload() {
         val scanningNow = ScanJob.running || deleting || settling
         if (scanningNow) {
@@ -782,7 +772,6 @@ class MainActivity : ComponentActivity() {
                 onToggleSong = { toggleSongSelection(it) },
                 onToggleGroup = { toggleGroupSelection(it) },
                 onOpenLyrics = { t, follow -> openPreview(t, follow) },
-                onDownloadOne = { downloadOne(it) },
                 onPickFolders = { pickFolders() },
             )
 

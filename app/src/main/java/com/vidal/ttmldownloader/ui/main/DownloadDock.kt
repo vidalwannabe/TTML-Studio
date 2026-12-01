@@ -343,7 +343,7 @@ private fun SelectionDockRow(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ProgressPanel(jobState: JobState, nf: NumberFormat) {
+internal fun ProgressPanel(jobState: JobState, nf: NumberFormat) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val done = jobState.done
