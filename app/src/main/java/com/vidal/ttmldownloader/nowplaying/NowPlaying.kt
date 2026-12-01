@@ -5,6 +5,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -51,6 +53,8 @@ class NowPlayingTrack(
      * exibição). Usado só como segunda tentativa em [NowPlaying.match].
      */
     val altTitle: String? = null,
+    /** Ícone do app que está tocando (em cache, tamanho pequeno). */
+    val appIcon: Bitmap? = null,
 ) {
     /** Mesma música (para não refazer a tela a cada mudança de posição ou de capa). */
     val key get() = listOf(packageName, title, artist, album, durationMs).joinToString("|")
@@ -115,6 +119,8 @@ object NowPlaying {
     private val main = Handler(Looper.getMainLooper())
     private var watched: List<Pair<MediaController, MediaController.Callback>> = emptyList()
     private var lastKey: List<Any?>? = null
+    private val labelCache = HashMap<String, String?>()
+    private val iconCache = HashMap<String, Bitmap?>()
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { watch(it.orEmpty()) }
 
@@ -123,7 +129,10 @@ object NowPlaying {
 
     /** Começa a acompanhar (uma tela a mais usando). Devolve false sem o acesso ou com a opção desligada. */
     fun start(ctx: Context): Boolean {
-        if (!ctx.getSharedPreferences("app", Context.MODE_PRIVATE).getBoolean(PREF, false)) return false
+        if (!ctx.getSharedPreferences("app", Context.MODE_PRIVATE).getBoolean(PREF, false)) {
+            if (users == 0) publish(null)
+            return false
+        }
         users++
         if (manager != null) return true
         val c = ctx.applicationContext
@@ -150,11 +159,11 @@ object NowPlaying {
     }
 
     /**
-     * Conferência a cada segundo, com uma tela aberta: o cartão não depende só dos avisos do
-     * Android (que às vezes não chegam, por exemplo depois de a tela apagar e acender). Pede de novo
-     * a lista de players; mudou, passa a acompanhar a nova; senão, relê o estado de cada um.
+     * Conferência periódica, com uma tela aberta: o cartão não depende só dos avisos do Android
+     * (que às vezes não chegam, por exemplo depois de a tela apagar e acender). Pede de novo a
+     * lista de players; mudou, passa a acompanhar a nova; senão, relê o estado de cada um.
      */
-    private const val POLL_MS = 1000L
+    private const val POLL_MS = 3000L
     private val poll: Runnable = object : Runnable {
         override fun run() {
             val m = manager ?: return
@@ -170,8 +179,15 @@ object NowPlaying {
     private fun watch(controllers: List<MediaController>) {
         unwatch()
         watched = controllers.map { c ->
+            var wasPlaying = playing(c.playbackState?.state)
             val cb = object : MediaController.Callback() {
-                override fun onPlaybackStateChanged(state: PlaybackState?) = refresh()
+                override fun onPlaybackStateChanged(state: PlaybackState?) {
+                    val now = playing(state?.state)
+                    if (now != wasPlaying) {
+                        wasPlaying = now
+                        refresh()
+                    }
+                }
                 override fun onMetadataChanged(metadata: MediaMetadata?) = refresh()
                 override fun onSessionDestroyed() = refresh()
             }
@@ -192,11 +208,30 @@ object NowPlaying {
      */
     private fun refresh() {
         // Streaming não conta: o Now playing é só para arquivos do aparelho
-        val list = watched.map { it.first }.filter { !streaming(it) }
         val token = current?.controller?.sessionToken
-        val c = list.firstOrNull { playing(it.playbackState?.state) && titleOf(it.metadata) != null }
-            ?: list.firstOrNull { it.sessionToken == token && titleOf(it.metadata) != null }
-        publish(c?.let { toTrack(it) })
+        var chosen: Pair<MediaController, MediaMetadata>? = null
+        var fallback: Pair<MediaController, MediaMetadata>? = null
+        for ((c, _) in watched) {
+            if (c.packageName in STREAM_ONLY) continue
+            val m = c.metadata ?: continue
+            if (streaming(m)) continue
+            if (titleOf(m) == null) continue
+            if (playing(c.playbackState?.state)) {
+                chosen = c to m
+                break
+            }
+            if (fallback == null && c.sessionToken == token) fallback = c to m
+        }
+        val hit = chosen ?: fallback
+        if (hit == null) {
+            publish(null)
+            return
+        }
+        val (c, m) = hit
+        val key = lightKeyOf(c, m) ?: run { publish(null); return }
+        // Evita copiar Bitmap de capa e chamar PackageManager quando a faixa e o estado da capa não mudaram
+        if (key == lastKey) return
+        publish(toTrack(c, m), key)
     }
 
     /**
@@ -232,13 +267,10 @@ object NowPlaying {
         return false
     }
 
-    /** O player está tocando streaming (app só de streaming ou endereço da internet). */
-    private fun streaming(c: MediaController): Boolean {
-        if (c.packageName in STREAM_ONLY) return true
-        val m = c.metadata ?: return false
-        return streamAddress(m.getString(MediaMetadata.METADATA_KEY_MEDIA_URI)) ||
+    /** O player está tocando streaming (endereço da internet nos metadados). */
+    private fun streaming(m: MediaMetadata): Boolean =
+        streamAddress(m.getString(MediaMetadata.METADATA_KEY_MEDIA_URI)) ||
             streamAddress(m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID))
-    }
 
     private fun playing(state: Int?) = state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
 
@@ -256,8 +288,21 @@ object NowPlaying {
      */
     private fun titleOf(m: MediaMetadata?) = m?.let { first(clean(it.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)), clean(it.getString(MediaMetadata.METADATA_KEY_TITLE))) }
 
-    private fun toTrack(c: MediaController): NowPlayingTrack? {
-        val m = c.metadata ?: return null
+    private fun hasArtwork(m: MediaMetadata): Boolean =
+        m.containsKey(MediaMetadata.METADATA_KEY_ALBUM_ART) ||
+            m.containsKey(MediaMetadata.METADATA_KEY_ART) ||
+            m.containsKey(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+
+    private fun lightKeyOf(c: MediaController, m: MediaMetadata): List<Any?>? {
+        val title = titleOf(m) ?: return null
+        val artist = first(m.getString(MediaMetadata.METADATA_KEY_ARTIST), m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST), m.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE))
+        val album = first(m.getString(MediaMetadata.METADATA_KEY_ALBUM))
+        val dur = m.getLong(MediaMetadata.METADATA_KEY_DURATION).takeIf { it > 0 }
+        val trackKey = listOf(c.packageName, title, artist, album, dur).joinToString("|")
+        return listOf(trackKey, hasArtwork(m), c.sessionToken)
+    }
+
+    private fun toTrack(c: MediaController, m: MediaMetadata): NowPlayingTrack? {
         val title = titleOf(m) ?: return null
         return NowPlayingTrack(
             title,
@@ -271,17 +316,39 @@ object NowPlaying {
             first(m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)),
             c,
             altTitle = clean(m.getString(MediaMetadata.METADATA_KEY_TITLE))?.takeIf { it != title },
+            appIcon = appIcon(c.packageName),
         )
     }
 
-    private fun label(pkg: String): String? = try {
-        val pm = appCtx!!.packageManager
-        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-    } catch (_: Exception) { null }
+    private fun label(pkg: String): String? = labelCache.getOrPut(pkg) {
+        try {
+            val pm = appCtx!!.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        } catch (_: Exception) { null }
+    }
 
-    private fun publish(t: NowPlayingTrack?) {
+    private fun appIcon(pkg: String): Bitmap? = iconCache.getOrPut(pkg) {
+        try {
+            val d = appCtx!!.packageManager.getApplicationIcon(pkg)
+            val size = 96
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            if (Build.VERSION.SDK_INT >= 26 && d is AdaptiveIconDrawable) {
+                // Desenha fundo e frente sem a máscara do launcher (squircle/quadrado) para o corte circular sair limpo
+                val inset = size / 4
+                d.background?.apply { setBounds(-inset, -inset, size + inset, size + inset); draw(canvas) }
+                d.foreground?.apply { setBounds(-inset, -inset, size + inset, size + inset); draw(canvas) }
+            } else {
+                d.setBounds(0, 0, size, size)
+                d.draw(canvas)
+            }
+            bmp
+        } catch (_: Exception) { null }
+    }
+
+    private fun publish(t: NowPlayingTrack?, precomputedKey: List<Any?>? = null) {
         // A capa costuma chegar numa segunda atualização; uma sessão nova do mesmo player também conta
-        val key = t?.let { listOf(it.key, it.artwork != null, it.controller?.sessionToken) }
+        val key = precomputedKey ?: t?.let { listOf(it.key, it.artwork != null, it.controller?.sessionToken) }
         if (key == lastKey) return
         lastKey = key
         current = t

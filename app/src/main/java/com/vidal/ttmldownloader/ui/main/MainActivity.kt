@@ -96,6 +96,7 @@ import com.vidal.ttmldownloader.update.Updater
 import com.vidal.ttmldownloader.util.CrashLog
 import java.text.NumberFormat
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 
 /**
  * Tela inicial em Compose com os componentes do Material 3 Expressive: cabeçalho que encolhe ao
@@ -256,7 +257,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        leftAtTop = listStateRef?.let { it.firstVisibleItemIndex <= 1 && it.firstVisibleItemScrollOffset == 0 } == true
+        leftAtTop = listStateRef?.let { it.firstVisibleItemIndex == 0 && it.firstVisibleItemScrollOffset == 0 } == true
         super.onStop()
         if (npStarted) {
             npStarted = false
@@ -548,7 +549,6 @@ class MainActivity : ComponentActivity() {
         Job.roundTracks = todo
         Job.uncensoredTracks.clear()
         reportCat = null
-        clearSelection()
         InfoJob.cancel()
         startForegroundService(Intent(this, DownloadService::class.java))
         Job.running = true
@@ -558,7 +558,9 @@ class MainActivity : ComponentActivity() {
         Job.done = 0
         Job.total = todo.size
         Job.counts = Counts()
+        // Publica running=true antes de limpar a seleção para o dock nunca passar 1 frame invisível
         Job.notifyProgress()
+        clearSelection()
     }
 
     private fun stopDownload() {
@@ -677,7 +679,7 @@ class MainActivity : ComponentActivity() {
     private fun Screen() {
         val surfaces = LocalAppSurfaces.current
         val colors = MaterialTheme.colorScheme
-        val jobState by Job.state.collectAsStateWithLifecycle()
+        val jobState by Job.state.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
         val scanState by ScanJob.state.collectAsStateWithLifecycle()
         val infoState by InfoJob.state.collectAsStateWithLifecycle()
         val nowPlaying by NowPlaying.state.collectAsStateWithLifecycle()
@@ -715,6 +717,7 @@ class MainActivity : ComponentActivity() {
         }
 
         var headerHeightPx by remember { mutableIntStateOf(0) }
+        var collapseLimitPx by remember { mutableIntStateOf(0) }
         var npHeightPx by remember { mutableIntStateOf(0) }
         var firstRowHeightPx by remember { mutableIntStateOf(0) }
         var dockHeightPx by remember { mutableIntStateOf(0) }
@@ -723,13 +726,14 @@ class MainActivity : ComponentActivity() {
             if (SystemClock.uptimeMillis() < pinTopUntil) listState.scrollToItem(0)
         }
 
-        val anchorPx = with(LocalDensity.current) { 1.dp.roundToPx() }
-        val scrolledPxState = remember(anchorPx) {
+        val anchorMinPx = with(LocalDensity.current) { 1.dp.roundToPx() }
+        val topAnchorPx = if (folders.isNotEmpty() && collapseLimitPx > 0) collapseLimitPx else anchorMinPx
+        val scrolledPxState = remember(topAnchorPx) {
             derivedStateOf {
                 when (listState.firstVisibleItemIndex) {
                     0 -> listState.firstVisibleItemScrollOffset.toFloat()
-                    1 -> (anchorPx + listState.firstVisibleItemScrollOffset).toFloat()
-                    2 -> (anchorPx + (if (npHeightPx > 0) npHeightPx else firstRowHeightPx) + listState.firstVisibleItemScrollOffset).toFloat()
+                    1 -> (topAnchorPx + listState.firstVisibleItemScrollOffset).toFloat()
+                    2 -> (topAnchorPx + npHeightPx + listState.firstVisibleItemScrollOffset).toFloat()
                     else -> Float.MAX_VALUE
                 }
             }
@@ -743,12 +747,19 @@ class MainActivity : ComponentActivity() {
             if (multiFilters.isEmpty()) setOf(activeFilter.key) else multiFilters.map { it.key }.toSet()
         }
 
-        val topListPadding = headerHeightPx.coerceAtLeast(0)
+        // O contentPadding termina na borda do cabeçalho recolhido e o top_anchor ocupa a faixa que recolhe,
+        // assim nenhum grupo visível perto do topo fica antes do firstVisibleItemIndex (o que faria expandir para cima)
+        val topListPadding = if (folders.isNotEmpty() && collapseLimitPx > 0) {
+            (headerHeightPx - collapseLimitPx).coerceAtLeast(0)
+        } else {
+            headerHeightPx.coerceAtLeast(0)
+        }
 
         Box(Modifier.fillMaxSize().background(surfaces.screen)) {
             TrackList(
                 listState = listState,
                 topPaddingPx = topListPadding,
+                topAnchorPx = topAnchorPx,
                 bottomPaddingPx = dockHeightPx,
                 hasFolders = folders.isNotEmpty(),
                 scanning = scanning,
@@ -817,7 +828,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onToggleFilter = { toggleFilter(it) },
                 onMeasuredHeight = { headerHeightPx = it },
-                onCollapseLimit = {},
+                onCollapseLimit = { collapseLimitPx = it },
                 modifier = Modifier.zIndex(2f),
             )
 

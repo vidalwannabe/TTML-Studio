@@ -46,7 +46,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -56,8 +55,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -110,6 +107,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /**
  * Tela de letra em estilo karaokê, em Compose com os componentes do Material 3 Expressive
@@ -193,11 +191,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var sliderPos by mutableLongStateOf(0L)
     private var duration by mutableLongStateOf(0L)
     private var timeText by mutableStateOf("0:00")
-    /** Ponto escolhido no slider até o player chegar nele (ou até [seekUntil]). */
-    private var seekTarget: Long? = null
-    private var seekUntil = 0L
     private var lastSec = -1L
-    /** Pedido de rolagem: a letra assenta na linha do momento (depois de soltar o slider). */
+    /** Pedido de rolagem: a letra assenta na linha do momento (ao soltar o slider ou tocar numa linha). */
     private var settleRequest by mutableIntStateOf(0)
 
     // Ajuste de tempo: positivo = a letra fica mais tarde
@@ -317,13 +312,19 @@ class LyricsPreviewActivity : ComponentActivity() {
      * letra); senão volta para a home, onde o cartão do Now playing mostra o que fazer.
      */
     private fun onPlayerChanged(np: NowPlayingTrack?) {
+        if (isFinishing || isDestroyed) return
         val old = followed ?: return
         if (np == null || np.key == old.key) return
         // Com o app em segundo plano, nada abre: abrir a tela da música nova trazia o app para a
         // frente, por cima do player. A troca fica para quando a tela voltar ([onResume])
         if (!resumedNow) { playerChangedWhileAway = true; return }
         val t = NowPlaying.match(np, Job.tracks.toList())
-        if (t != null && t.hasLyrics) startActivity(intent(this, t, follow = true))
+        // Mesmo arquivo (ex.: o player só completou duração/álbum): atualiza a referência sem reabrir
+        if (t != null && t.docId == audioId) { followed = np; return }
+        NowPlaying.removeListener(npListener)
+        if (t != null && t.hasLyrics) {
+            startActivity(intent(this, t, follow = true).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        }
         finish()
         @Suppress("DEPRECATION") overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     }
@@ -401,8 +402,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         animate = synced && !unreadable && prefs.getBoolean("animateLyrics", false)
         val kind = when {
             unreadable -> "Unknown format"
-            words -> "Word synced"
-            synced -> "Line synced"
+            words -> "Word sync"
+            synced -> "Line sync"
             else -> "Plain lyrics"
         }
         val format = if (!hasFile) "Embedded" else when (ext) { "ttml", "xml" -> "TTML"; "lrc" -> "LRC"; else -> ext.uppercase() }
@@ -437,12 +438,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         if (swapping) return
         val pb = playback ?: return
         // Arrastando o slider, a letra segue a posição dele, e não a da música
-        val real = if (dragging) dragPos else {
-            val now = pb.position()
-            val target = seekTarget
-            if (target != null && abs(now - target) > 1500 && SystemClock.uptimeMillis() < seekUntil) target
-            else { seekTarget = null; now }
-        }
+        val real = if (dragging) dragPos else pb.position()
         // O player de outro app pode tocar e pausar sozinho: o botão acompanha
         if (follow) { val now = pb.isPlaying(); if (now != playing) playing = now }
         if (!dragging) {
@@ -542,6 +538,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val start = l.startMs ?: return
         playback?.seekTo(maxOf(0L, start + offsetMs))
         update()
+        settleRequest++
     }
 
     // ---------------------------------------------------------------- ajuste de tempo
@@ -720,7 +717,9 @@ class LyricsPreviewActivity : ComponentActivity() {
      * a música continua do mesmo ponto; no Now playing, o player é o do outro app.
      */
     private fun reopenWith(t: Track) {
-        val next = intent(this, t, follow)
+        if (isFinishing || isDestroyed) return
+        if (follow) NowPlaying.removeListener(npListener)
+        val next = intent(this, t, follow).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
         if (!follow) playback?.let { pb ->
             next.putExtra("startAt", pb.position()).putExtra("autoPlay", pb.isPlaying())
             pb.pause()
@@ -854,7 +853,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
         /** Largura do botão Download no tamanho dele (px), medida uma vez. */
         var buttonPx by remember { mutableIntStateOf(0) }
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 12.dp, top = 14.dp, end = 12.dp, bottom = 6.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 6.dp)) {
             // Até o voltar: a linha toda menos o voltar e a folga de 8 dp
             val full = maxWidth - 48.dp - 8.dp
             val button = with(density) { buttonPx.toDp() }
@@ -933,25 +932,26 @@ class LyricsPreviewActivity : ComponentActivity() {
         val colors = MaterialTheme.colorScheme
         val surfaces = LocalAppSurfaces.current
         val view = LocalView.current
-        val width = LocalConfiguration.current.screenWidthDp.dp - 40.dp
+        val width = LocalConfiguration.current.screenWidthDp.dp - 32.dp
         var side by remember { mutableStateOf(COVER_DP.dp) }
-        var column by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        var topPx by remember { mutableIntStateOf(0) }
         var titleLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
-        var pillBottom by remember { mutableStateOf<Float?>(null) }
+        var pillPx by remember { mutableIntStateOf(0) }
+        val pillGapPx = with(density) { 6.dp.toPx() }
         // Lado da capa pelos textos já medidos (a medida seguinte usa o lado novo; com o lado
         // estável, a tela pode aparecer)
-        LaunchedEffect(pillBottom, titleLayout?.lineCount, side) {
-            val pb = pillBottom ?: return@LaunchedEffect
+        LaunchedEffect(topPx, pillPx, titleLayout?.lineCount, side) {
+            if (topPx <= 0 || pillPx <= 0) return@LaunchedEffect
             val tl = titleLayout ?: return@LaunchedEffect
             val extra = if (tl.lineCount == 1) tl.getLineBottom(0) - tl.getLineTop(0) else 0f
-            val px = pb + extra
+            val px = topPx + pillGapPx + pillPx + extra
             val next = with(density) { px.toDp() }.coerceIn(72.dp, maxOf(72.dp, width * 0.45f))
             if (abs((next - side).value) > 1f) side = next else sideReady = true
         }
         val info = loaded
         // Sem pills (sem letra), o lado da capa é o padrão: nada a medir
         LaunchedEffect(info?.text == null) { if (info?.text == null) sideReady = true }
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, top = 6.dp, end = 20.dp, bottom = 10.dp), verticalAlignment = Alignment.Top) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 10.dp), verticalAlignment = Alignment.Top) {
             // Capa sempre num quadrado de cantos arredondados
             Box(Modifier.size(side).clip(RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
                 Crossfade(cover, animationSpec = if (shown) tween(180) else snap(), label = "cover") { bmp ->
@@ -965,35 +965,35 @@ class LyricsPreviewActivity : ComponentActivity() {
                 }
             }
             Spacer(Modifier.width(13.dp))
-            Column(Modifier.weight(1f).onGloballyPositioned { column = it }) {
-                Crossfade(title, animationSpec = if (shown) tween(180) else snap(), label = "title") { t ->
-                    BasicText(
-                        t,
-                        style = MaterialTheme.typography.headlineMediumEmphasized.copy(
-                            color = colors.onSurface, fontFamily = LocalAppFonts.current.display, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.01).em, lineHeight = 1.05.em,
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 26.sp, stepSize = 1.sp),
-                        onTextLayout = { titleLayout = it },
-                        modifier = Modifier.combinedClickable(
-                            interactionSource = null, indication = null,
-                            onLongClick = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); showTitle = true },
-                            onClick = {},
-                        ),
-                    )
-                }
-                val album = intent.getStringExtra("album") ?: ""
-                // Artista e álbum colados ao título
-                if (album.isNotEmpty()) Text(album, style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 14.sp), color = colors.onSurfaceVariant,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-                if (follow) Text("Playing on " + (followed?.appLabel ?: "another app"), style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                    color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-                if (info?.text != null) {
-                    Pills(info, Modifier.padding(top = 6.dp)) { coords ->
-                        val col = column
-                        if (col != null && col.isAttached && coords.isAttached) pillBottom = col.localPositionOf(coords, Offset.Zero).y + coords.size.height
+            Column(
+                Modifier.weight(1f).heightIn(min = side),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.onSizeChanged { if (it.height > 0) topPx = it.height }) {
+                    Crossfade(title, animationSpec = if (shown) tween(180) else snap(), label = "title") { t ->
+                        BasicText(
+                            t,
+                            style = MaterialTheme.typography.headlineMediumEmphasized.copy(
+                                color = colors.onSurface, fontFamily = LocalAppFonts.current.display, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.01).em, lineHeight = 1.05.em,
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            autoSize = TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 26.sp, stepSize = 1.sp),
+                            onTextLayout = { titleLayout = it },
+                            modifier = Modifier.combinedClickable(
+                                interactionSource = null, indication = null,
+                                onLongClick = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); showTitle = true },
+                                onClick = {},
+                            ),
+                        )
                     }
+                    val album = intent.getStringExtra("album") ?: ""
+                    // Artista e álbum colados ao título
+                    if (album.isNotEmpty()) Text(album, style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 14.sp), color = colors.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                }
+                if (info?.text != null) {
+                    Pills(info, Modifier.padding(top = 6.dp)) { h -> if (h > 0) pillPx = h }
                 }
             }
         }
@@ -1001,12 +1001,12 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     /**
      * Formato e sincronia e, ao lado, "by app" quando a letra foi baixada por este app (desce para a
-     * linha de baixo quando as duas não cabem). [onPill] recebe a posição da pill de formato (a base
-     * da capa fica na altura da base dela).
+     * linha de baixo quando as duas não cabem). [onPillHeight] recebe a altura da pill de formato
+     * para dimensionar a capa sem depender da posição final.
      */
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
-    private fun Pills(info: Loaded, modifier: Modifier, onPill: (LayoutCoordinates) -> Unit) {
+    private fun Pills(info: Loaded, modifier: Modifier, onPillHeight: (Int) -> Unit) {
         val text = info.text ?: return
         val tones = LocalAppTones.current
         val colors = MaterialTheme.colorScheme
@@ -1021,16 +1021,35 @@ class LyricsPreviewActivity : ComponentActivity() {
         val byApp = info.hasFile && if (info.isTtml) AppMark.inTtml(text) else AppMark.inLrc(text)
         val sync = info.kind + if (converted) "  ·  Converted to ${info.format}" else ""
         val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
-        FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Surface(shape = CircleShape, color = container, modifier = Modifier.onGloballyPositioned(onPill).semantics { contentDescription = "${info.format}, $sync" }) {
-                Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(info.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content)
-                    Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
-                    Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f))
+        val pillHeight = with(LocalDensity.current) { pillText.lineHeight.toDp() } + 8.dp
+        val playerIcon = if (follow) followed?.appIcon else null
+        FlowRow(
+            modifier,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (playerIcon != null) {
+                Surface(shape = CircleShape, color = LocalAppSurfaces.current.inset, modifier = Modifier.size(pillHeight)) {
+                    Image(
+                        playerIcon.asImageBitmap(),
+                        contentDescription = followed?.appLabel?.let { "Playing on $it" },
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
-            if (byApp) Surface(shape = CircleShape, color = colors.primary.copy(alpha = 0.12f), modifier = Modifier.semantics { contentDescription = "Downloaded by TTML Downloader" }) {
-                Text("by app", style = pillText.copy(fontWeight = FontWeight.Medium), color = colors.primary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+            Surface(shape = CircleShape, color = container, modifier = Modifier.height(pillHeight).onSizeChanged { onPillHeight(it.height) }.semantics { contentDescription = "${info.format}, $sync" }) {
+                Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(info.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content, maxLines = 1)
+                    Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
+                    Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (byApp) Surface(shape = CircleShape, color = colors.primary.copy(alpha = 0.12f), modifier = Modifier.height(pillHeight).semantics { contentDescription = "Downloaded by TTML Downloader" }) {
+                Box(Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                    Text("by app", style = pillText.copy(fontWeight = FontWeight.Medium), color = colors.primary, maxLines = 1)
+                }
             }
         }
     }
@@ -1055,10 +1074,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             if (idx < 0 || swapping) return@LaunchedEffect
             val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
             if (item != null) list.animateScrollBy(item.offset - gap, spatial)
-            else {
-                list.animateScrollToItem(idx)
-                list.animateScrollBy(-gap, spatial)
-            }
+            else list.animateScrollToItem(idx, -gap.roundToInt())
         }
         // Letra nova ([applyNew]): sai com fade, é trocada e volta já na linha do momento (sem rolar)
         LaunchedEffect(swapRequest) {
@@ -1267,8 +1283,6 @@ class LyricsPreviewActivity : ComponentActivity() {
                     },
                     onValueChangeFinished = {
                         dragging = false
-                        // O player leva um instante para chegar ao ponto novo: até lá, a letra fica nele
-                        seekTarget = dragPos; seekUntil = SystemClock.uptimeMillis() + 1000
                         playback?.seekTo(dragPos); update()
                         // A letra já está perto: só assenta na linha do momento
                         settleRequest++

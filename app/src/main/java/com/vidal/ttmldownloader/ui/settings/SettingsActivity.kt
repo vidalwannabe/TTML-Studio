@@ -375,7 +375,7 @@ class SettingsActivity : ComponentActivity() {
                 Group {
                     val syncValues = listOf("word", "line", "plain")
                     item {
-                        ChoiceRow("Sync preference", null, listOf("Word synced", "Line synced", "Plain lyrics"), syncValues.indexOf(syncPref).coerceAtLeast(0), it) { i ->
+                        ChoiceRow("Sync preference", null, listOf("Word sync", "Line sync", "Plain lyrics"), syncValues.indexOf(syncPref).coerceAtLeast(0), it) { i ->
                             syncPref = syncValues[i]; commit()
                         }
                     }

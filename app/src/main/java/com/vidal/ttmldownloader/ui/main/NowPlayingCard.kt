@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,6 +63,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
@@ -89,7 +91,7 @@ internal fun rememberNowPlayingCardState(
     renderTick: Long,
 ): NowPlayingCardState {
     var dismissedKey by remember { mutableStateOf<String?>(null) }
-    val matched = remember(nowPlaying?.key, tracks.size, renderTick) {
+    val matched = remember(nowPlaying?.key, tracks) {
         nowPlaying?.let { NowPlaying.match(it, tracks) }
     }
     LaunchedEffect(nowPlaying?.key) {
@@ -167,16 +169,19 @@ internal fun NowPlayingCard(
                 contentKey = { it.key },
                 label = "now playing track",
             ) { activeNp ->
-                val currentTrack = remember(activeNp.key, tracks.size, renderTick) {
-                    NowPlaying.match(activeNp, tracks) ?: track
+                val currentTrack = remember(activeNp.key, np.key, track, tracks) {
+                    if (activeNp.key == np.key) track else NowPlaying.match(activeNp, tracks) ?: track
                 }
                 Row(
                     Modifier.fillMaxWidth().padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                 ) {
                     NowPlayingCover(activeNp, currentTrack, byTags, covers)
                     Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
+                    Column(
+                        Modifier.weight(1f).heightIn(min = 96.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.Top,
@@ -199,14 +204,6 @@ internal fun NowPlayingCard(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Text(
-                                    "Playing on " + (activeNp.appLabel ?: "another app"),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                                    color = colors.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
                             }
                             Spacer(Modifier.width(8.dp))
                             FilledTonalIconButton(
@@ -225,7 +222,7 @@ internal fun NowPlayingCard(
                             }
                         }
                         Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                            NowPlayingStatus(currentTrack, renderTick) { onDownloadOne(currentTrack) }
+                            NowPlayingStatus(activeNp, currentTrack, renderTick) { onDownloadOne(currentTrack) }
                         }
                     }
                 }
@@ -272,7 +269,7 @@ private fun NowPlayingCover(np: NowPlayingTrack, track: Track, byTags: Boolean, 
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun NowPlayingStatus(track: Track, renderTick: Long, onDownload: () -> Unit) {
+private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long, onDownload: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val tones = LocalAppTones.current
     val surfaces = LocalAppSurfaces.current
@@ -292,27 +289,38 @@ private fun NowPlayingStatus(track: Track, renderTick: Long, onDownload: () -> U
         transitionSpec = { (fadeIn(tween(150)) togetherWith fadeOut(tween(120))).using(SizeTransform(clip = false)) },
         label = "np status",
     ) { key ->
+        val playerIcon = np.appIcon
+        val iconDesc = np.appLabel?.let { "Playing on $it" }
+        val pillH = pillHeight()
         when {
             key == "instr" -> {
-                StatusPill("Instrumental", tones.pinkContainer, tones.pink)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (playerIcon != null) PlayerIconPill(playerIcon, iconDesc, pillH)
+                    StatusPill("Instrumental", tones.pinkContainer, tones.pink)
+                }
             }
             key == "dl" -> {
-                Button(
-                    onClick = onDownload,
-                    shapes = ButtonDefaults.shapes(shape = CircleShape),
-                    contentPadding = PaddingValues(start = 14.dp, end = 16.dp),
-                    modifier = Modifier.height(40.dp).semantics { contentDescription = "Download lyrics for this song" },
-                ) {
-                    Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Download", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (playerIcon != null) PlayerIconPill(playerIcon, iconDesc, pillH)
+                    Button(
+                        onClick = onDownload,
+                        shapes = ButtonDefaults.shapes(shape = CircleShape),
+                        contentPadding = PaddingValues(start = 14.dp, end = 16.dp),
+                        modifier = Modifier.height(40.dp).semantics { contentDescription = "Download lyrics for this song" },
+                    ) {
+                        Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Download", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+                    }
                 }
             }
             else -> {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (playerIcon != null) PlayerIconPill(playerIcon, iconDesc, pillH)
                     if (track.ttmlId != null) {
                         val fmt = formatLabel(track.ttmlName, "TTML")
                         val (bg, fg) = syncColors(track.ttmlFacts, colors.onSurfaceVariant, surfaces.inset)
@@ -363,8 +371,8 @@ internal fun syncLabel(facts: Track.Facts?, kind: String): String? = when {
     facts.unknown -> "Unknown format"
     else -> {
         val base = when (facts.sync) {
-            Sync.WORD -> "Word synced"
-            Sync.LINE -> "Line synced"
+            Sync.WORD -> "Word sync"
+            Sync.LINE -> "Line sync"
             Sync.NONE -> "Plain lyrics"
         }
         if (facts.converted) "$base  ·  Converted to $kind" else base
@@ -372,27 +380,45 @@ internal fun syncLabel(facts: Track.Facts?, kind: String): String? = when {
 }
 
 @Composable
-internal fun StatusPill(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
-    Surface(shape = CircleShape, color = container, modifier = modifier) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-            color = content,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+private fun pillHeight(): Dp = with(LocalDensity.current) {
+    MaterialTheme.typography.labelMedium.lineHeight.toDp()
+} + 8.dp
+
+@Composable
+private fun PlayerIconPill(icon: Bitmap, contentDescription: String?, size: Dp) {
+    Surface(shape = CircleShape, color = LocalAppSurfaces.current.inset, modifier = Modifier.size(size)) {
+        Image(
+            icon.asImageBitmap(),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
         )
+    }
+}
+
+@Composable
+internal fun StatusPill(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
+    Surface(shape = CircleShape, color = container, modifier = modifier.height(pillHeight())) {
+        Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                color = content,
+                maxLines = 1,
+            )
+        }
     }
 }
 
 @Composable
 internal fun LyricPillBadge(format: String, sync: String?, container: Color, content: Color) {
     val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
-    Surface(shape = CircleShape, color = container) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content)
+    Surface(shape = CircleShape, color = container, modifier = Modifier.height(pillHeight())) {
+        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content, maxLines = 1)
             if (sync != null) {
                 Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
-                Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f))
+                Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

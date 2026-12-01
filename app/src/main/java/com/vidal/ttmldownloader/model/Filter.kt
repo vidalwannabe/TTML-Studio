@@ -23,8 +23,8 @@ class Filter(val key: String, val label: String, val slow: Boolean = false, val 
         val TTML = Filter("ttml", "TTML", hideEmpty = true, group = "format") { it.ttmlId != null }
         val LRC = Filter("lrc", "LRC", hideEmpty = true, group = "format") { it.lrcId != null }
         val BOTH = Filter("both", "Both", hideEmpty = true, group = "format") { it.ttmlId != null && it.lrcId != null }
-        val WORD = Filter("word", "Word-synced", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.WORD }
-        val LINE = Filter("line", "Line-synced", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.LINE }
+        val WORD = Filter("word", "Word sync", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.WORD }
+        val LINE = Filter("line", "Line sync", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.LINE }
         val PLAIN = Filter("plain", "Plain lyrics", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.NONE }
         val UNKNOWN = Filter("unknown", "Unknown format", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && it.unknownFormat }
         val CENSORED = Filter("censored", "Censored", slow = true, hideEmpty = true) { it.lyricsRead && it.censored }

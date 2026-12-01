@@ -126,6 +126,7 @@ private sealed class FlatItem {
 internal fun TrackList(
     listState: LazyListState,
     topPaddingPx: Int,
+    topAnchorPx: Int,
     bottomPaddingPx: Int,
     hasFolders: Boolean,
     scanning: Boolean,
@@ -151,6 +152,7 @@ internal fun TrackList(
     val density = LocalDensity.current
     val motion = MaterialTheme.motionScheme
     val topDp = with(density) { topPaddingPx.toDp() }
+    val topAnchorDp = with(density) { topAnchorPx.toDp() }
     val bottomDp = with(density) { bottomPaddingPx.toDp() }
     val selecting = selectedKeys.isNotEmpty()
     // Mola média (~250 ms), perto dos 220 a 350 ms da 4.0; a média-baixa levava o dobro
@@ -194,32 +196,44 @@ internal fun TrackList(
         ),
     ) {
         item(key = "top_anchor") {
-            Spacer(Modifier.fillMaxWidth().height(1.dp))
+            Spacer(Modifier.fillMaxWidth().height(topAnchorDp))
         }
 
-        if (npState.visible && npState.np != null && npState.track != null) {
-            item(key = "now_playing") {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .animateItem(
-                            fadeInSpec = tween(220),
-                            placementSpec = placeSpec,
-                            fadeOutSpec = tween(160),
+        item(key = "now_playing") {
+            val showNp = npState.visible && npState.np != null && npState.track != null
+            AnimatedVisibility(
+                visible = showNp,
+                enter = expandVertically(
+                    animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+                    expandFrom = Alignment.Top,
+                    clip = true,
+                ) + fadeIn(tween(200)),
+                exit = shrinkVertically(
+                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top,
+                    clip = true,
+                ) + fadeOut(tween(150)),
+            ) {
+                val np = npState.np
+                val track = npState.track
+                if (np != null && track != null) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { onNowPlayingHeightChanged(it.height) },
+                    ) {
+                        NowPlayingCard(
+                            np = np,
+                            track = track,
+                            tracks = allTracks,
+                            byTags = byTags,
+                            renderTick = renderTick,
+                            covers = covers,
+                            onDismiss = { npState.dismiss(it) },
+                            onOpenLyrics = { t -> onOpenLyrics(t, true) },
+                            onDownloadOne = onDownloadOne,
                         )
-                        .onSizeChanged { onNowPlayingHeightChanged(it.height) },
-                ) {
-                    NowPlayingCard(
-                        np = npState.np,
-                        track = npState.track,
-                        tracks = allTracks,
-                        byTags = byTags,
-                        renderTick = renderTick,
-                        covers = covers,
-                        onDismiss = { npState.dismiss(it) },
-                        onOpenLyrics = { t -> onOpenLyrics(t, true) },
-                        onDownloadOne = onDownloadOne,
-                    )
+                    }
                 }
             }
         }
@@ -472,14 +486,14 @@ private fun GroupRow(
             } else null,
             shapes = animatedGroupShapes(segIdx, segCount, big = 24.dp, small = 6.dp),
             colors = groupItemColors(cardBg),
-            contentPadding = PaddingValues(start = 10.dp, top = 10.dp, end = 12.dp, bottom = 10.dp),
+            contentPadding = PaddingValues(start = 10.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             leadingContent = { TrackCover(first, byTags, covers, size = 52.dp, corner = 12.dp) },
             supportingContent = {
                 Column {
                     Text(
                         sub,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 16.sp),
                         color = subColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -493,7 +507,7 @@ private fun GroupRow(
                         val word = if (shown.all { it.hasLyrics }) (if (n == 1) "lyric" else "lyrics") else (if (n == 1) "song" else "songs")
                         Text(
                             "$n $word ${if (n == 1) "matches" else "match"} filter",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
                             color = matchColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -505,7 +519,17 @@ private fun GroupRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AnimatedContent(
                         targetState = pillState,
-                        transitionSpec = { (scaleIn(motion.defaultSpatialSpec(), 0.85f) + fadeIn(motion.fastEffectsSpec())) togetherWith fadeOut(motion.fastEffectsSpec()) },
+                        transitionSpec = {
+                            (fadeIn(tween(90)) togetherWith fadeOut(tween(70))).using(null)
+                        },
+                        contentAlignment = Alignment.CenterEnd,
+                        contentKey = {
+                            when {
+                                it.startsWith("sel") -> "sel"
+                                it.startsWith("err") -> "err"
+                                else -> it
+                            }
+                        },
                         label = "group pill",
                     ) { sig ->
                         when {
@@ -535,11 +559,11 @@ private fun GroupRow(
                     }
                 }
             },
-            modifier = Modifier.semantics { contentDescription = desc },
+            modifier = Modifier.height(72.dp).semantics { contentDescription = desc },
         ) {
             Text(
                 title,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium),
                 color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
