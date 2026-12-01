@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -62,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.lyrics.Sync
@@ -70,6 +73,7 @@ import com.vidal.ttmldownloader.model.Track
 import com.vidal.ttmldownloader.nowplaying.NowPlaying
 import com.vidal.ttmldownloader.nowplaying.NowPlayingTrack
 import com.vidal.ttmldownloader.cover.CoverLoader
+import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import kotlinx.coroutines.delay
@@ -173,9 +177,9 @@ internal fun NowPlayingCard(
                     verticalAlignment = Alignment.Top,
                 ) {
                     NowPlayingCover(activeNp, currentTrack, byTags, covers)
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(13.dp))
                     Column(
-                        Modifier.weight(1f).heightIn(min = 96.dp),
+                        Modifier.weight(1f).heightIn(min = 116.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
@@ -183,21 +187,28 @@ internal fun NowPlayingCard(
                             verticalAlignment = Alignment.Top,
                         ) {
                             Column(Modifier.weight(1f)) {
-                                Text(
+                                BasicText(
                                     activeNp.title,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
-                                    color = colors.onSecondaryContainer,
+                                    style = MaterialTheme.typography.headlineMediumEmphasized.copy(
+                                        color = colors.onSecondaryContainer,
+                                        fontFamily = LocalAppFonts.current.display,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = (-0.01).em,
+                                        lineHeight = 1.05.em,
+                                    ),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
+                                    autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 24.sp, stepSize = 1.sp),
                                 )
                                 val sub = listOfNotNull(activeNp.artist, activeNp.album).joinToString("  ·  ")
                                 if (sub.isNotEmpty()) {
                                     Text(
                                         sub,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 14.sp),
                                         color = colors.onSecondaryContainer.copy(alpha = 0.8f),
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
                             }
@@ -212,12 +223,12 @@ internal fun NowPlayingCard(
                                     containerColor = colors.onSecondaryContainer.copy(alpha = 0.1f),
                                     contentColor = colors.onSecondaryContainer,
                                 ),
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(34.dp),
                             ) {
                                 Icon(painterResource(R.drawable.ic_close), contentDescription = "Close Now playing", modifier = Modifier.size(18.dp))
                             }
                         }
-                        Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Box(Modifier.fillMaxWidth().padding(top = 6.dp)) {
                             NowPlayingStatus(activeNp, currentTrack, renderTick)
                         }
                     }
@@ -246,7 +257,7 @@ private fun NowPlayingCover(np: NowPlayingTrack, track: Track, byTags: Boolean, 
     }
     // Capa sempre em quadrado com cantos arredondados
     Box(
-        Modifier.size(96.dp).clip(RoundedCornerShape(14.dp)).background(surfaces.inset),
+        Modifier.size(116.dp).clip(RoundedCornerShape(16.dp)).background(surfaces.inset),
         contentAlignment = Alignment.Center,
     ) {
         val bmp = bitmap
@@ -404,7 +415,7 @@ internal fun LyricPillBadge(format: String, sync: String?, container: Color, con
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content, maxLines = 1)
             if (sync != null) {
-                Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
+                Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 4.dp))
                 Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

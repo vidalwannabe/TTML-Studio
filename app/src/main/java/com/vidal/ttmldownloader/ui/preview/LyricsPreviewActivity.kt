@@ -1033,8 +1033,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         val playerIcon = if (follow) followed?.appIcon else null
         FlowRow(
             modifier,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             if (playerIcon != null) {
@@ -1048,14 +1048,14 @@ class LyricsPreviewActivity : ComponentActivity() {
                 }
             }
             Surface(shape = CircleShape, color = container, modifier = Modifier.height(pillHeight).semantics { contentDescription = "${info.format}, $sync" }) {
-                Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(info.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content, maxLines = 1)
-                    Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
+                    Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 4.dp))
                     Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (byApp) Surface(shape = CircleShape, color = colors.primary.copy(alpha = 0.12f), modifier = Modifier.height(pillHeight).semantics { contentDescription = "Downloaded by TTML Downloader" }) {
-                Box(Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                     Text("by app", style = pillText.copy(fontWeight = FontWeight.Medium), color = colors.primary, maxLines = 1)
                 }
             }
@@ -1588,8 +1588,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     companion object {
-        /** Capa do topo: tamanho fixo (120 dp, limitado a 45% da largura em telas muito estreitas). */
-        const val COVER_DP = 120
+        /** Capa do topo: tamanho fixo (116 dp, limitado a 45% da largura em telas muito estreitas). */
+        const val COVER_DP = 116
         /** Passo do slider e dos botões (ms). */
         private const val STEP = 50L
         /** Tamanho da linha do momento com "Animate lyrics" (zoom sutil). */
