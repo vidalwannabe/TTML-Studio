@@ -1,287 +1,364 @@
 package com.vidal.ttmldownloader.ui.main
 
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.widget.LinearLayout
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
-import com.vidal.ttmldownloader.download.Job
+import com.vidal.ttmldownloader.download.JobState
 import com.vidal.ttmldownloader.model.Filter
-import com.vidal.ttmldownloader.ui.Tone
-import com.vidal.ttmldownloader.ui.Ui
+import com.vidal.ttmldownloader.model.Track
+import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
+import com.vidal.ttmldownloader.ui.theme.LocalAppTones
+import java.text.NumberFormat
 
 internal enum class Panel { NONE, PROGRESS, REPORT, FIX }
 
-/** Cartão flutuante preso embaixo da tela: progresso do download, botões Download, lixeira e pausa, e as animações dele. Usa o estado da [MainActivity]. */
-internal class DownloadDock(private val a: MainActivity) {
+/**
+ * Cartão flutuante preso embaixo da tela: mostra o progresso do download, o relatório da rodada
+ * (ou o botão "Fix censored words") e a fileira de botões (Download/Stop, Pause/Resume e lixeira).
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun DownloadDock(
+    hasFolders: Boolean,
+    scanning: Boolean,
+    activeKeys: Set<String>,
+    selectedCount: Int,
+    jobState: JobState,
+    reportCat: String?,
+    byTags: Boolean,
+    covers: CoverLoader,
+    nf: NumberFormat,
+    onStartDownload: () -> Unit,
+    onStopDownload: () -> Unit,
+    onTogglePause: () -> Unit,
+    onDeleteLyrics: () -> Unit,
+    onConfirmFix: () -> Unit,
+    onSelectReportCat: (String?) -> Unit,
+    onCloseReport: () -> Unit,
+    onOpenPreview: (Track) -> Unit,
+    onHeightChanged: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val motion = MaterialTheme.motionScheme
 
-    /** O que o [panel] mostra agora. */
-    var panelMode = Panel.NONE
-
-    /**
-     * Lixeira fora do download; pausar/continuar durante ele, nas cores das pills (laranja e verde).
-     *
-     * A troca anima só dentro da fileira dos botões; o resto do cartão (conteúdo de cima, altura)
-     * anima por conta própria ([Ui.swapIn], [Ui.expand]). Antes, uma transição na tela inteira
-     * brigava com a da fileira e deixava botões cortados e conteúdo flutuando.
-     */
-    fun updateDockButtons(): Unit = with(a) {
-        if (hold || deferWhileCollapsing()) return
-        // Fora do download: Download, seleção e lixeira. Durante ele: Stop e
-        // Pause/Resume, com texto. As trocas entram na animação do cartão quando ele anima
-        val swap = (deleteButton.visibility == View.VISIBLE) == running
-        // Troca dos botões (Download ⇄ Stop + Pause, a lixeira saindo ou voltando), só dentro da
-        // fileira: os que ficam deslizam e mudam de largura, os que entram ou saem fazem fade (300 ms,
-        // mola). Quando o botão de download cresce (volta a "Download lyrics"), ele já fica do
-        // tamanho final e é revelado por um recorte que cresce: o texto nunca aparece cortado ("Do…").
-        // Com o relatório na tela (fileira escondida), troca sem animar
-        // A transição roda em [buttonsInner], que não muda de lugar quando o cartão cresce: com a
-        // fileira como raiz, o ChangeBounds animava a própria fileira e travava o layout do cartão
-        // inteiro (suppressLayout) por 300 ms, e o progresso entrava de uma vez no fim
-        if (swap && buttonsRow.isLaidOut && buttonsRow.visibility == View.VISIBLE && buttonsRow.getTag(R.id.fade_target) != false) {
-            android.transition.TransitionManager.endTransitions(buttonsInner)
-            android.transition.TransitionManager.beginDelayedTransition(buttonsInner, android.transition.TransitionSet().apply {
-                ordering = android.transition.TransitionSet.ORDERING_TOGETHER
-                addTransition(android.transition.Fade(android.transition.Fade.OUT).setDuration(120))
-                addTransition(android.transition.ChangeBounds().apply { resizeClip = !running }.setDuration(300).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(300)))
-                addTransition(android.transition.Fade(android.transition.Fade.IN).setStartDelay(100).setDuration(200))
-            })
-        }
-        val idle = if (running) View.GONE else View.VISIBLE
-        deleteButton.visibility = idle
-        // Parando: só o botão de "Stopping…"
-        pauseButton.visibility = if (running && !stop) View.VISIBLE else View.GONE
-        // O botão de download tem os cantos de dentro pequenos quando há um parceiro ao lado
-        val partner = pauseButton.visibility == View.VISIBLE
-        val r = if (partner) ui.segmentRadiiH(0, 2) else ui.segmentRadiiH(0, 1)
-        if (!(download.getTag(R.id.shape_radii) as? FloatArray).contentEquals(r)) {
-            ui.shape(download, r)
-            // Com a cor trocando (Download → Stop), só os cantos do fundo que está animando mudam:
-            // trocar o fundo inteiro aqui pulava direto para a cor final
-            val ripple = download.background as? android.graphics.drawable.RippleDrawable
-            val animating = (download.getTag(R.id.tone_anim) as? android.animation.Animator)?.isRunning == true
-            val inner = ripple?.takeIf { it.numberOfLayers > 0 }?.getDrawable(0) as? android.graphics.drawable.GradientDrawable
-            if (animating && inner != null) inner.cornerRadii = r
-            else (download.getTag(R.id.tone_now) as? Tone)?.let { t -> download.background = ui.touchableShape(t.container, r, t.content) }
-        }
-        val paused = Job.paused
-        val tone = if (paused) Tone(p.successContainer, p.success) else Tone(p.warningContainer, p.warning)
-        val wasPaused = pauseButton.contentDescription == "Resume"
-        ui.setTone(pauseButton, tone, if (paused) "Resume" else "Pause", if (paused) R.drawable.ic_play else R.drawable.ic_pause)
-        pauseButton.contentDescription = if (paused) "Resume" else "Pause"
-        if (paused != wasPaused && !swap) ui.pulse(pauseButton)
-        progressBar.waving = !paused
+    val running = jobState.running
+    val panelMode = when {
+        running -> Panel.PROGRESS
+        jobState.finished -> Panel.REPORT
+        activeKeys == setOf(Filter.CENSORED.key) && !scanning && hasFolders -> Panel.FIX
+        else -> Panel.NONE
     }
+    val visible = hasFolders && (running || selectedCount > 0 || panelMode != Panel.NONE)
 
-    /**
-     * Começo do download: o toque faz trabalho pesado (limpa a seleção e redesenha a lista, inicia o
-     * serviço). Enquanto [hold], o cartão não muda; ele anima todo junto no quadro seguinte. Antes,
-     * as animações começavam durante a trava e apareciam quase no fim (botão já vermelho, Pause
-     * entrando de uma vez).
-     */
-    var hold = false
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideInVertically(motion.defaultSpatialSpec()) { it / 2 + 120 } + fadeIn(motion.defaultEffectsSpec()),
+        exit = slideOutVertically(motion.fastEffectsSpec()) { it / 2 + 120 } + fadeOut(motion.fastEffectsSpec()),
+        modifier = modifier.fillMaxWidth().onSizeChanged { onHeightChanged(if (visible) it.height else 0) },
+    ) {
+        val dockBg by animateColorAsState(
+            targetValue = if (panelMode == Panel.REPORT || panelMode == Panel.FIX) surfaces.dock else colors.primaryContainer,
+            animationSpec = motion.defaultEffectsSpec(),
+            label = "dock bg",
+        )
+        Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp)) {
+            Surface(
+                shape = RoundedCornerShape(32.dp),
+                color = dockBg,
+                shadowElevation = 12.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp)
+                        .animateContentSize(motion.defaultSpatialSpec()),
+                ) {
+                    AnimatedContent(
+                        targetState = panelMode,
+                        transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+                        label = "dock panel",
+                    ) { mode ->
+                        when (mode) {
+                            Panel.PROGRESS -> ProgressPanel(jobState, nf)
+                            Panel.REPORT -> RoundReportContent(
+                                jobState = jobState,
+                                reportCat = reportCat,
+                                byTags = byTags,
+                                covers = covers,
+                                nf = nf,
+                                onSelectCat = onSelectReportCat,
+                                onCloseReport = onCloseReport,
+                                onOpenPreview = onOpenPreview,
+                            )
+                            Panel.FIX -> FixCensoredCard(onClick = onConfirmFix)
+                            Panel.NONE -> Spacer(Modifier.fillMaxWidth())
+                        }
+                    }
 
-    private val deferred = Runnable { setDownloadButton(); updateDockButtons() }
-
-    /**
-     * Fim do download: a fileira dos botões recolhe para o relatório. Enquanto ela recolhe, continua
-     * com Stop e Pause; a troca para Download e lixeira fica para quando ela sumir (antes, os botões
-     * novos apareciam de uma vez dentro do cartão que sumia).
-     */
-    private fun deferWhileCollapsing(): Boolean = with(a) {
-        // Recolhendo, ou o relatório chegando (antes de [renderDock] recolher a fileira)
-        val collapsing = (buttonsRow.getTag(R.id.fade_target) == false || (panelReady && dockMode() == Panel.REPORT)) && buttonsRow.visibility == View.VISIBLE
-        buttonsRow.removeCallbacks(deferred)
-        if (collapsing) buttonsRow.postDelayed(deferred, 360)
-        return collapsing
-    }
-
-    fun setDownloadButton(): Unit = with(a) {
-        if (hold || deferWhileCollapsing()) return
-        when {
-            running && stop -> ui.setTone(download, Tone(p.surfaceVariant, p.onSurfaceVariant), "Stopping after this song…", R.drawable.ic_hourglass)
-            running -> ui.setTone(download, Tone(p.errorContainer, p.error), "Stop", R.drawable.ic_stop)
-            adapter.selecting -> ui.setTone(download, Tone(p.primary, p.onPrimary), "Download " + plural(adapter.selected.size, "lyric", "lyrics"), R.drawable.ic_download)
-            else -> ui.setTone(download, Tone(p.primary, p.onPrimary), "Download lyrics", R.drawable.ic_download)
-        }
-    }
-
-    /**
-     * Cartão flutuante preso embaixo da tela: em cima, um espaço que muda conforme a situação
-     * ([renderDock]); embaixo, os botões Download e apagar. O conteúdo troca dentro do cartão
-     * ([Ui.swapIn]) e a fileira dos botões recolhe ou volta ([Ui.expand]).
-     */
-    fun buildDock(): Unit = with(a) {
-        // Progresso: porcentagem grande (números "emphasized"), o que está fazendo e a barra ondulada
-        progressTitle = ui.text("", 15.5f, p.onPrimaryContainer, ui.medium).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
-        progressPercent = ui.text("", 36f, p.onPrimaryContainer, ui.numbers).apply { fontFeatureSettings = "tnum"; includeFontPadding = false }
-        progressBar = com.vidal.ttmldownloader.ui.WavyProgress(this).apply { setColors(p.primary, ui.alpha(p.onPrimaryContainer, 0.2f)) }
-        progressDetail = ui.text("", 13f, ui.alpha(p.onPrimaryContainer, 0.8f)).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
-        progressView = ui.vertical().apply {
-            addView(ui.horizontal().apply {
-                addView(progressPercent)
-                addView(ui.hgap(14))
-                addView(ui.vertical().apply {
-                    addView(progressTitle)
-                    addView(progressDetail)
-                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            })
-            addView(progressBar, ui.lp(h = ui.dp(12)).apply { topMargin = ui.dp(12) })
-        }
-        panel = ui.vertical().apply {
-            setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(12))
-            visibility = View.GONE
-        }
-        // Toolbar flutuante no primary container (no relatório e no Fix, no tom dos cartões)
-        dockBg = ui.rounded(p.primaryContainer, 32)
-        dock = ui.vertical().apply {
-            background = dockBg
-            // Sombra um pouco maior, para o cartão se destacar da página nos dois temas
-            elevation = ui.dp(12).toFloat()
-            setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
-            // A lista de uma categoria do relatório vai até a borda de baixo, cortada pelos cantos
-            clipToOutline = true
-            addView(panel)
-            buttonsRow = ui.horizontal()
-            // Download (ou Stop) e, durante o download, o Pause unido a ele (2 dp entre os dois)
-            val split = ui.horizontal().apply {
-                addView(download, ui.lp(0, ui.dp(56), 1f))
-                addView(pauseButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(56)).apply { leftMargin = ui.dp(2) })
-            }
-            ui.shape(pauseButton, ui.segmentRadiiH(1, 2))
-            for (v in listOf(download, pauseButton, deleteButton)) ui.squish(v)
-            buttonsInner = ui.horizontal().apply {
-                addView(split, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                // Sem o botão de seleção: seleciona-se com o toque longo e o "Select all" da barra de cima
-                addView(ui.hgap(6))
-                addView(deleteButton)
-            }
-            addView(buttonsRow.apply { addView(buttonsInner, ui.lp()) })
-        }
-        fabBox = ui.vertical().apply {
-            setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
-            clipToPadding = false
-            addView(dock)
-            // A lista ganha espaço embaixo do tamanho do cartão, para ele não cobrir a última música
-            addOnLayoutChangeListener { v, _, top, _, bottom, _, oldTop, _, oldBottom ->
-                if (bottom - top != oldBottom - oldTop) {
-                    val h = v.height + ui.dp(4)
-                    list.post { list.setPadding(list.paddingLeft, list.paddingTop, list.paddingRight, h) }
+                    AnimatedVisibility(
+                        visible = panelMode != Panel.REPORT,
+                        enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
+                        exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+                    ) {
+                        DockButtonsRow(
+                            running = running,
+                            stop = jobState.stop,
+                            paused = jobState.paused,
+                            selectedCount = selectedCount,
+                            nf = nf,
+                            onDownloadClick = { if (running) onStopDownload() else onStartDownload() },
+                            onPauseClick = onTogglePause,
+                            onDeleteClick = onDeleteLyrics,
+                        )
+                    }
                 }
             }
         }
     }
+}
 
-    /**
-     * O cartão só aparece com músicas selecionadas, durante o download, com o relatório ou com o
-     * botão "Fix censored words" (sem seleção não dá para baixar). Entra subindo de baixo com fade
-     * e sai descendo; a lista ganha (ou perde) o espaço dele embaixo.
-     */
-    private var dockWanted: Boolean? = null
-
-    fun updateVisibility(): Unit = with(a) {
-        if (hold) return
-        val want = folders.isNotEmpty() && (running || adapter.selecting || dockMode() != Panel.NONE)
-        if (want == dockWanted) return
-        val first = dockWanted == null
-        dockWanted = want
-        fabBox.animate().cancel()
-        fun listRoom() = list.post {
-            val h = if (dockWanted == true) fabBox.height + ui.dp(4) else fabBox.paddingBottom + ui.dp(4)
-            list.setPadding(list.paddingLeft, list.paddingTop, list.paddingRight, h)
-        }
-        if (first || !fabBox.isAttachedToWindow || !(fabBox.parent as View).isLaidOut) {
-            fabBox.visibility = if (want) View.VISIBLE else View.GONE
-            fabBox.translationY = 0f; fabBox.alpha = 1f
-            fabBox.post { listRoom() }
-            return
-        }
-        if (want) {
-            fabBox.visibility = View.VISIBLE
-            fabBox.alpha = 0f
-            fabBox.translationY = ui.dp(96).toFloat()
-            fabBox.animate().translationY(0f).alpha(1f).setStartDelay(0).setDuration(400)
-                .setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(400)).withEndAction(null).start()
-            fabBox.post { listRoom() }
-        } else {
-            fabBox.animate().translationY(ui.dp(96).toFloat()).alpha(0f).setStartDelay(0).setDuration(220)
-                .setInterpolator(com.vidal.ttmldownloader.ui.Motion.effects(220))
-                .withEndAction { if (dockWanted == false) { fabBox.visibility = View.GONE; fabBox.translationY = 0f; listRoom() } }.start()
-        }
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ProgressPanel(jobState: JobState, nf: NumberFormat) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val done = jobState.done
+    val total = jobState.total
+    val progressTarget = if (total == 0) 0f else done / total.toFloat()
+    val progress by animateFloatAsState(progressTarget, motion.defaultSpatialSpec(), label = "dock progress")
+    val pct = if (total == 0) "" else "${done * 100 / total}%"
+    val title = when {
+        jobState.stop -> "Stopping after this song…"
+        jobState.paused -> "Paused"
+        jobState.fixing -> "Fixing censored words…"
+        else -> "Downloading lyrics…"
     }
+    val detail = "${nf.format(done)} of ${nf.format(total)}" + (jobState.current?.let { "  ·  ${it.shownTitle}" } ?: "")
 
-    /** Cena de teste do laboratório de movimento ([MotionLab]): o painel a mostrar. */
-    var labPanel: Panel? = null
-
-    fun dockMode(): Panel = with(a) {
-        labPanel?.let { return it }
-        val idle = !scanning && folders.isNotEmpty()
-        return when {
-            running -> Panel.PROGRESS
-            Job.finished -> Panel.REPORT
-            adapter.activeKeys == setOf(Filter.CENSORED.key) && idle -> Panel.FIX
-            else -> Panel.NONE
-        }
-    }
-
-    /** Atualiza o cartão flutuante: progresso, relatório da rodada ou o botão "Fix censored words". */
-    fun renderDock(force: Boolean = false): Unit = with(a) {
-        if (!panelReady || hold) return
-        val mode = dockMode()
-        if (mode != Panel.REPORT) report.reportCat = null
-        // Com o relatório na tela, os botões (Download e lixeira) recolhem até ele ser fechado: a
-        // fileira encolhe e some com fade, e o cartão acompanha
-        ui.expand(buttonsRow, mode != Panel.REPORT)
-        if (mode != panelMode || force) {
-            panelMode = mode
-            val content = when (mode) {
-                Panel.PROGRESS -> progressView
-                Panel.REPORT -> report.reportView()
-                Panel.FIX -> report.fixView()
-                Panel.NONE -> null
+    Column(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp, end = 6.dp, bottom = 12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                pct,
+                style = MaterialTheme.typography.displaySmallEmphasized.copy(
+                    fontSize = 36.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = colors.onPrimaryContainer,
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                AnimatedContent(
+                    targetState = title,
+                    transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+                    label = "progress title",
+                ) { t ->
+                    Text(
+                        t,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Medium),
+                        color = colors.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                    color = colors.onPrimaryContainer.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            // O conteúdo troca dentro do cartão, com a altura animada ([Ui.swapIn])
-            ui.swapIn(panel, content) { report.applyReportOpen() }
-        } else report.applyReportOpen()
-        if (mode == Panel.PROGRESS) updateProgress()
-        paintDock(if (mode == Panel.REPORT || mode == Panel.FIX) p.surfaceLow else p.primaryContainer)
-        updateVisibility()
-    }
-
-    /** Botões dentro da fileira ([buttonsRow]): a raiz da transição da troca deles. */
-    private lateinit var buttonsInner: LinearLayout
-
-    /** Fundo do cartão flutuante; a troca de cor anima com a curva de efeito. */
-    lateinit var dockBg: android.graphics.drawable.GradientDrawable
-    private var dockColor = 0
-    private var dockColorAnim: android.animation.ValueAnimator? = null
-
-    private fun paintDock(color: Int): Unit = with(a) {
-        if (color == dockColor) return
-        val from = if (dockColor == 0) color else dockColor
-        dockColor = color
-        dockColorAnim?.cancel()
-        if (!dock.isLaidOut || from == color) { dockBg.setColor(color); return }
-        dockColorAnim = android.animation.ValueAnimator.ofArgb(from, color).apply {
-            duration = 300; interpolator = com.vidal.ttmldownloader.ui.Motion.effects(300)
-            addUpdateListener { dockBg.setColor(it.animatedValue as Int) }
-            start()
         }
+        Spacer(Modifier.height(12.dp))
+        LinearWavyProgressIndicator(
+            progress = { progress.coerceIn(0f, 1f) },
+            color = colors.primary,
+            trackColor = colors.onPrimaryContainer.copy(alpha = 0.2f),
+            amplitude = { if (!jobState.paused) 1f else 0f },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun DockButtonsRow(
+    running: Boolean,
+    stop: Boolean,
+    paused: Boolean,
+    selectedCount: Int,
+    nf: NumberFormat,
+    onDownloadClick: () -> Unit,
+    onPauseClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val tones = LocalAppTones.current
+    val motion = MaterialTheme.motionScheme
+    val view = LocalView.current
+
+    val partner = running && !stop
+    val leadingConnected = ButtonGroupDefaults.connectedLeadingButtonShapes()
+    val trailingConnected = ButtonGroupDefaults.connectedTrailingButtonShapes()
+    val mainShape = if (partner) ButtonDefaults.shapes(shape = leadingConnected.shape, pressedShape = leadingConnected.pressedShape)
+    else ButtonDefaults.shapes(shape = CircleShape)
+
+    val mainBg by animateColorAsState(
+        when {
+            running && stop -> surfaces.inset
+            running -> colors.errorContainer
+            else -> colors.primary
+        },
+        motion.defaultEffectsSpec(),
+        label = "dl btn bg",
+    )
+    val mainFg by animateColorAsState(
+        when {
+            running && stop -> colors.onSurfaceVariant
+            running -> colors.error
+            else -> colors.onPrimary
+        },
+        motion.defaultEffectsSpec(),
+        label = "dl btn fg",
+    )
+    val mainIcon = when {
+        running && stop -> R.drawable.ic_hourglass
+        running -> R.drawable.ic_stop
+        else -> R.drawable.ic_download
+    }
+    val mainLabel = when {
+        running && stop -> "Stopping after this song…"
+        running -> "Stop"
+        selectedCount > 0 -> "Download ${nf.format(selectedCount)} " + if (selectedCount == 1) "lyric" else "lyrics"
+        else -> "Download lyrics"
     }
 
-    /** Progresso do download (ou do Fix) em andamento ([Job]). */
-    fun updateProgress(): Unit = with(a) {
-        val done = Job.done; val total = Job.total; val current = Job.current
-        progressBar.setProgress(if (total == 0) 0f else done / total.toFloat(), animate = true)
-        progressBar.waving = !Job.paused
-        progressPercent.text = if (total == 0) "" else "${done * 100 / total}%"
-        // Downloading → Paused → Stopping: o título troca com fade
-        ui.setTextFade(progressTitle, when {
-            stop -> "Stopping after this song…"
-            Job.paused -> "Paused"
-            Job.fixing -> "Fixing censored words…"
-            else -> "Downloading lyrics…"
-        })
-        progressDetail.text = "${nf.format(done)} of ${nf.format(total)}" + (current?.let { "  ·  ${it.shownTitle}" } ?: "")
+    // Um único valor limitado entre 0 e 1 evita que a mola espacial passe do alvo e corte os botões
+    val trashSpace = animateFloatAsState(if (running) 0f else 1f, motion.defaultSpatialSpec(), label = "trash space").value.coerceIn(0f, 1f)
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Button(
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onDownloadClick()
+            },
+            shapes = mainShape,
+            colors = ButtonDefaults.buttonColors(containerColor = mainBg, contentColor = mainFg),
+            contentPadding = PaddingValues(horizontal = 18.dp),
+            modifier = Modifier.weight(1f).height(56.dp),
+        ) {
+            Icon(painterResource(mainIcon), contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(mainLabel, style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+
+        AnimatedVisibility(
+            visible = partner,
+            enter = expandHorizontally(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
+            exit = shrinkHorizontally(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+        ) {
+            val pauseBg by animateColorAsState(if (paused) tones.successContainer else tones.warningContainer, motion.fastEffectsSpec(), label = "pause bg")
+            val pauseFg by animateColorAsState(if (paused) tones.success else tones.warning, motion.fastEffectsSpec(), label = "pause fg")
+            Row {
+                Spacer(Modifier.width(2.dp))
+                Button(
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onPauseClick()
+                    },
+                    shapes = ButtonDefaults.shapes(shape = trailingConnected.shape, pressedShape = trailingConnected.pressedShape),
+                    colors = ButtonDefaults.buttonColors(containerColor = pauseBg, contentColor = pauseFg),
+                    contentPadding = PaddingValues(start = 16.dp, end = 18.dp),
+                    modifier = Modifier.height(56.dp).semantics { contentDescription = if (paused) "Resume" else "Pause" },
+                ) {
+                    Icon(painterResource(if (paused) R.drawable.ic_play else R.drawable.ic_pause), contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (paused) "Resume" else "Pause", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp), maxLines = 1)
+                }
+            }
+        }
+
+        if (trashSpace > 0f) {
+            Box(
+                Modifier.width((48.dp + 6.dp) * trashSpace).height(48.dp).clipToBounds(),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                FilledTonalIconButton(
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        onDeleteClick()
+                    },
+                    shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = colors.errorContainer, contentColor = colors.error),
+                    modifier = Modifier
+                        .requiredSize(48.dp)
+                        .alpha((trashSpace * 2f - 1f).coerceIn(0f, 1f)),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_delete),
+                        contentDescription = if (selectedCount > 0) "Delete the selected lyrics" else "Delete all lyrics",
+                    )
+                }
+            }
+        }
     }
 }

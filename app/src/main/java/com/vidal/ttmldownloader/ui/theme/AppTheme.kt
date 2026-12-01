@@ -68,23 +68,60 @@ fun AppTheme(appearance: Appearance, content: @Composable () -> Unit) {
         activity?.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
     }
     val surfaces = when {
-        !dark -> AppSurfaces(scheme.surfaceContainer, scheme.surfaceContainerLowest, scheme.surfaceContainerHigh)
-        appearance.black -> AppSurfaces(Color.Black, scheme.surfaceContainer, scheme.surfaceContainerHighest)
-        else -> AppSurfaces(scheme.surface, scheme.surfaceContainerHigh, scheme.surfaceContainerHighest)
+        !dark -> AppSurfaces(scheme.surfaceContainer, scheme.surfaceContainerLowest, scheme.surfaceContainerHigh, scheme.surfaceContainerLow)
+        appearance.black -> AppSurfaces(Color.Black, scheme.surfaceContainer, scheme.surfaceContainerHighest, scheme.surfaceContainerLow)
+        else -> AppSurfaces(scheme.surface, scheme.surfaceContainerHigh, scheme.surfaceContainerHighest, scheme.surfaceContainer)
     }
+    val tones = if (dark) DarkTones else LightTones
     MaterialExpressiveTheme(colorScheme = scheme) {
-        CompositionLocalProvider(LocalAppSurfaces provides surfaces, content = content)
+        CompositionLocalProvider(LocalAppSurfaces provides surfaces, LocalAppTones provides tones, content = content)
     }
 }
 
 /**
  * Fundos das telas do app, os mesmos papéis que o [Palette] usa nas telas em Views: [screen] (por
- * trás dos cartões), [card] (cartões e linhas dos grupos, destacados do fundo) e [inset]
- * (preenchimentos dentro dos cartões, como as linhas das pastas).
+ * trás dos cartões), [card] (cartões e linhas dos grupos, destacados do fundo), [inset]
+ * (preenchimentos dentro dos cartões, como as linhas das pastas) e [dock] (cartão flutuante).
  */
-data class AppSurfaces(val screen: Color, val card: Color, val inset: Color)
+data class AppSurfaces(val screen: Color, val card: Color, val inset: Color, val dock: Color = card)
 
 val LocalAppSurfaces = staticCompositionLocalOf { AppSurfaces(Color.Unspecified, Color.Unspecified, Color.Unspecified) }
+
+/** Tons fixos de status (sincronia, aviso, instrumental): os mesmos do [Palette]. */
+data class AppTones(
+    val success: Color,
+    val successContainer: Color,
+    val info: Color,
+    val infoContainer: Color,
+    val warning: Color,
+    val warningContainer: Color,
+    val pink: Color,
+    val pinkContainer: Color,
+)
+
+private val LightTones = AppTones(
+    success = Color(0xFF1B7F4E),
+    successContainer = Color(0xFFD9F3E4),
+    info = Color(0xFF0A6F8C),
+    infoContainer = Color(0xFFD5EFF7),
+    warning = Color(0xFF9A5B00),
+    warningContainer = Color(0xFFFBEBD3),
+    pink = Color(0xFFA3376E),
+    pinkContainer = Color(0xFFFFD9E8),
+)
+
+private val DarkTones = AppTones(
+    success = Color(0xFF7BD9A6),
+    successContainer = Color(0xFF133B2A),
+    info = Color(0xFF84D4EA),
+    infoContainer = Color(0xFF0F3542),
+    warning = Color(0xFFF4C077),
+    warningContainer = Color(0xFF3F2C0C),
+    pink = Color(0xFFFFB0D3),
+    pinkContainer = Color(0xFF5A1D3D),
+)
+
+val LocalAppTones = staticCompositionLocalOf { LightTones }
 
 /** Pure black: o fundo e as superfícies mais baixas viram preto; os cartões continuam destacados. */
 private fun ColorScheme.pureBlack() = copy(

@@ -1,0 +1,292 @@
+package com.vidal.ttmldownloader.model
+
+/**
+ * Filtro, ordenação, agrupamento (por pastas ou pelas tags de artista/álbum), busca com ranking,
+ * seleção e contagens dos chips da biblioteca, sem dependência de interface.
+ */
+class Library {
+
+    sealed class Row {
+        abstract val stableKey: String
+
+        /** Artista ou álbum. [parent]: chave do grupo de cima (null no primeiro nível). */
+        class Group(
+            val key: String,
+            val tracks: List<Track>,
+            val depth: Int,
+            val artist: Boolean,
+            val parent: String?,
+            val shown: List<Track>,
+            val open: Boolean,
+        ) : Row() {
+            override val stableKey get() = "g:$key"
+        }
+
+        /** [grand]: grupo acima do álbum (o artista, na lista por artista), ou null. */
+        class Song(
+            val track: Track,
+            val depth: Int,
+            val parent: String,
+            val grand: String? = null,
+        ) : Row() {
+            override val stableKey get() = "s:${track.key}"
+        }
+    }
+
+    var filter: Filter = Filter.ALL
+        private set
+    var multi: List<Filter> = emptyList()
+        private set
+    var query: String = ""
+        private set
+    private var normQuery: String = ""
+
+    var sort: Sort = Sort.ALBUM
+        private set
+    var ascending: Boolean = true
+        private set
+    var byTags: Boolean = false
+        private set
+
+    /**
+     * Ordem usada de fato: com a lista por artista, a opção Artist some do menu e, se era a
+     * escolhida, a lista fica por nome (a preferência guardada não muda).
+     */
+    val effectiveSort: Sort get() = if (byTags && sort == Sort.ARTIST) Sort.ALBUM else sort
+
+    val activeKeys: Set<String> get() = if (multi.isEmpty()) setOf(filter.key) else multi.map { it.key }.toSet()
+    val slowFilter: Boolean get() = filter.slow || multi.any { it.slow }
+    val narrowed: Boolean get() = filter.key != Filter.ALL.key || multi.isNotEmpty() || normQuery.isNotEmpty()
+
+    private val expanded = mutableSetOf<String>()
+    private val searchClosed = mutableSetOf<String>()
+    val selected = linkedSetOf<String>()
+    val selecting: Boolean get() = selected.isNotEmpty()
+
+    private var groupsKey: List<Any?>? = null
+    private var albumGroups: List<Map.Entry<String, List<Track>>> = emptyList()
+    private var artistGroups: List<Pair<Map.Entry<String, List<Track>>, List<Map.Entry<String, List<Track>>>>> = emptyList()
+    private var version = 0
+
+    fun invalidate() {
+        version++
+    }
+
+    fun isOpen(key: String): Boolean = if (query.isNotEmpty()) key !in searchClosed else key in expanded
+
+    /** Abre ou fecha o grupo [key]; devolve true se abriu. */
+    fun toggleOpen(key: String): Boolean {
+        val opening = !isOpen(key)
+        if (query.isNotEmpty()) {
+            if (opening) searchClosed.remove(key) else searchClosed += key
+        } else {
+            if (opening) expanded += key else expanded.remove(key)
+        }
+        return opening
+    }
+
+    fun updateQuery(v: String): Boolean {
+        val t = v.trim()
+        if (t == query) return false
+        query = t
+        normQuery = Track.norm(t)
+        // Pesquisa nova: todos os grupos abrem de novo
+        searchClosed.clear()
+        return true
+    }
+
+    fun setFilters(f: Filter, m: List<Filter>): Boolean {
+        if (f.key == filter.key && m.map { it.key } == multi.map { it.key }) return false
+        filter = f
+        multi = m
+        return true
+    }
+
+    fun setSort(s: Sort, asc: Boolean): Boolean {
+        if (s == sort && asc == ascending) return false
+        sort = s
+        ascending = asc
+        return true
+    }
+
+    fun updateByTags(v: Boolean): Boolean {
+        if (v == byTags) return false
+        byTags = v
+        Track.useTags = v
+        invalidate()
+        return true
+    }
+
+    fun syncByTags(v: Boolean) {
+        byTags = v
+        Track.useTags = v
+        invalidate()
+    }
+
+    fun keyOf(t: Track) = t.key
+    fun selectedTracks(all: List<Track>) = all.filter { it.key in selected }
+    fun visibleTracks(all: List<Track>) = all.filter { matches(it) }
+
+    fun clearSelection(): Boolean {
+        if (selected.isEmpty()) return false
+        selected.clear()
+        return true
+    }
+
+    fun selectSingle(t: Track) {
+        selected.clear()
+        selected += t.key
+    }
+
+    fun selectAllVisible(all: List<Track>) {
+        all.filter { matches(it) }.forEach { selected += it.key }
+    }
+
+    fun toggleSong(t: Track) {
+        if (!selected.remove(t.key)) selected += t.key
+    }
+
+    fun toggleGroup(tracks: List<Track>) {
+        val shown = tracks.filter { matches(it) }
+        if (shown.isEmpty()) return
+        if (shown.all { it.key in selected }) shown.forEach { selected.remove(it.key) }
+        else shown.forEach { selected += it.key }
+    }
+
+    fun matchesQuery(t: Track) = normQuery.isEmpty() || t.searchText.contains(normQuery)
+    fun matches(t: Track) = matchesQuery(t) && matchesFilter(t)
+
+    private fun matchesFilter(t: Track): Boolean {
+        val m = multi
+        if (m.isEmpty()) return filter.test(t)
+        return m.groupBy { it.group }.values.all { g -> g.any { it.test(t) } }
+    }
+
+    /** O número de cada filtro de [filters], numa passada só pela lista (a busca é conferida uma vez por música). */
+    fun counts(all: List<Track>, filters: List<Filter>): IntArray {
+        val out = IntArray(filters.size)
+        for (t in all) {
+            if (!matchesQuery(t)) continue
+            for (i in filters.indices) if (filters[i].test(t)) out[i]++
+        }
+        return out
+    }
+
+    fun artistOf(t: Track) = t.artistName.ifEmpty { "Unknown artist" }
+
+    private fun sorted(groups: Map<String, List<Track>>, name: (List<Track>) -> String): List<Map.Entry<String, List<Track>>> {
+        class Keyed(val e: Map.Entry<String, List<Track>>, val name: String, val primary: Comparable<*>)
+        val keyed = groups.entries.map { e ->
+            val g = e.value
+            Keyed(
+                e,
+                name(g),
+                when (effectiveSort) {
+                    Sort.ALBUM -> name(g)
+                    Sort.ARTIST -> g.first().artistSort
+                    Sort.MODIFIED -> g.maxOf { it.mtime }
+                    Sort.MISSING -> g.count { !it.hasLyrics }
+                    Sort.SONGS -> g.size
+                },
+            )
+        }
+        @Suppress("UNCHECKED_CAST")
+        val byPrimary = Comparator<Keyed> { a, b -> (a.primary as Comparable<Any>).compareTo(b.primary) }
+        val byName = compareBy<Keyed> { it.name }
+        return keyed.sortedWith((if (ascending) byPrimary else byPrimary.reversed()).then(byName)).map { it.e }
+    }
+
+    private fun albumsOf(tracks: List<Track>): List<Map.Entry<String, List<Track>>> {
+        val groups = tracks.groupBy { it.albumKey }
+        val ordered = if (!byTags) groups else groups.mapValues { (_, g) ->
+            g.sortedWith(compareBy<Track>({ it.media?.disc ?: Int.MAX_VALUE }, { it.media?.number ?: Int.MAX_VALUE }, { it.name.lowercase() }))
+        }
+        return sorted(ordered) { it.first().albumSort }
+    }
+
+    private fun regroup(all: List<Track>) {
+        val key = listOf(version, all.size, all.firstOrNull()?.let { System.identityHashCode(it) }, all.lastOrNull()?.let { System.identityHashCode(it) }, effectiveSort, ascending, byTags)
+        if (key == groupsKey && effectiveSort != Sort.MISSING) return
+        groupsKey = key
+        if (byTags) {
+            artistGroups = sorted(all.groupBy { "artist:" + it.artistSort }) { it.first().artistSort }.map { it to albumsOf(it.value) }
+            albumGroups = emptyList()
+        } else {
+            albumGroups = albumsOf(all)
+            artistGroups = emptyList()
+        }
+    }
+
+    /**
+     * Primeira música de cada um dos [n] primeiros grupos, na ordem que a lista vai mostrar: as
+     * capas das linhas que aparecem primeiro (no artista, a do primeiro álbum).
+     */
+    fun leadTracks(all: List<Track>, n: Int): List<Track> {
+        regroup(all)
+        val groups = if (byTags) artistGroups.map { it.first.value } else albumGroups.map { it.value }
+        return groups.asSequence().filter { g -> g.any { matches(it) } }.take(n).map { it.first() }.toList()
+    }
+
+    /**
+     * Pesquisa com "Group using tags": primeiro os artistas cujo nome tem o termo, depois os que têm
+     * um álbum com ele e por último os que só têm músicas com ele. Dentro de cada parte, a ordem
+     * escolhida continua (a ordenação é estável).
+     */
+    private fun searchRanked() = if (normQuery.isEmpty()) artistGroups else artistGroups.sortedBy { (artist, albumsInside) ->
+        when {
+            artist.value.first().artistSort.contains(normQuery) -> 0
+            albumsInside.any { it.value.first().albumSort.contains(normQuery) } -> 1
+            else -> 2
+        }
+    }
+
+    /** Álbuns de um artista na pesquisa: os que têm o termo no nome primeiro. */
+    private fun albumRanked(albums: List<Map.Entry<String, List<Track>>>) =
+        if (normQuery.isEmpty()) albums else albums.sortedBy { if (it.value.first().albumSort.contains(normQuery)) 0 else 1 }
+
+    fun buildRows(all: List<Track>): List<Row> {
+        regroup(all)
+        val out = mutableListOf<Row>()
+        fun albums(groups: List<Map.Entry<String, List<Track>>>, depth: Int, parent: String?) {
+            for ((key, group) in groups) {
+                val shown = group.filter { matches(it) }
+                if (shown.isEmpty()) continue
+                val open = isOpen(key)
+                out += Row.Group(key, group, depth, false, parent, shown, open)
+                if (open) shown.forEach { out += Row.Song(it, depth + 1, key, parent) }
+            }
+        }
+        if (byTags) {
+            for ((artist, albumsInside) in searchRanked()) {
+                val (key, group) = artist
+                val shown = group.filter { matches(it) }
+                if (shown.isEmpty()) continue
+                val open = isOpen(key)
+                out += Row.Group(key, group, 0, true, null, shown, open)
+                if (open) albums(albumRanked(albumsInside), 1, key)
+            }
+        } else albums(albumGroups, 0, null)
+        return out
+    }
+
+    /**
+     * Posição da linha no seu grupo para os cantos do M3 Expressive: (index, count), onde
+     * sozinha = (0, 1), primeira = (0, 3), meio = (1, 3), última = (2, 3).
+     */
+    fun segmentOf(rows: List<Row>, position: Int): Pair<Int, Int> {
+        val r = rows[position]
+        fun same(o: Row?) = when {
+            o is Row.Song && r is Row.Song -> o.parent == r.parent
+            o is Row.Group && r is Row.Group -> o.depth == r.depth && o.parent == r.parent
+            else -> false
+        }
+        val prev = same(rows.getOrNull(position - 1))
+        val next = same(rows.getOrNull(position + 1))
+        return when {
+            !prev && !next -> 0 to 1
+            !prev -> 0 to 3
+            next -> 1 to 3
+            else -> 2 to 3
+        }
+    }
+}

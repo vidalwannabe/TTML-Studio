@@ -1,266 +1,369 @@
 package com.vidal.ttmldownloader.ui.main
 
-import android.view.View
-import android.view.ViewGroup
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.graphics.Bitmap
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.lyrics.Sync
+import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.model.Track
 import com.vidal.ttmldownloader.nowplaying.NowPlaying
 import com.vidal.ttmldownloader.nowplaying.NowPlayingTrack
-import com.vidal.ttmldownloader.ui.Tone
-import com.vidal.ttmldownloader.ui.preview.LyricsPreviewActivity
+import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
+import com.vidal.ttmldownloader.ui.theme.LocalAppTones
+import kotlinx.coroutines.delay
 
 /**
- * Cartão do Now playing no topo da home (Settings › Tweaks › Now playing): a capa (quadrado de
- * cantos arredondados), o título, o artista, o player e o estado da letra. Tocar abre a letra
- * seguindo o player; sem letra, um botão baixa só aquela música; fora da biblioteca, não aparece.
+ * Cartão do Now playing no topo da lista (Settings › Tweaks › Now playing): capa em quadrado de
+ * cantos arredondados, título, artista/álbum, player e estado da letra (ou botão Download). Tocar
+ * abre a tela de letra seguindo o player; fora da biblioteca, o cartão fica oculto.
  */
-internal class NowPlayingCard(private val a: MainActivity) {
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun NowPlayingCard(
+    nowPlaying: NowPlayingTrack?,
+    tracks: List<Track>,
+    byTags: Boolean,
+    renderTick: Long,
+    covers: CoverLoader,
+    onOpenLyrics: (Track) -> Unit,
+    onDownloadOne: (Track) -> Unit,
+) {
+    val motion = MaterialTheme.motionScheme
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val view = LocalView.current
 
-    private companion object { const val COVER_DP = 96 }
+    var dismissedKey by remember { mutableStateOf<String?>(null) }
+    val matched = remember(nowPlaying?.key, tracks.size, renderTick) {
+        nowPlaying?.let { NowPlaying.match(it, tracks) }
+    }
+    if (nowPlaying != null && nowPlaying.key != dismissedKey) dismissedKey = null
 
-    lateinit var view: LinearLayout
-    /** Moldura do cartão com o espaço de baixo por dentro: é ela que cresce e encolhe. */
-    lateinit var frame: android.widget.FrameLayout
-    private lateinit var cover: ImageView
-    private lateinit var titleView: TextView
-    private lateinit var artist: TextView
-    private lateinit var player: TextView
-    private lateinit var status: LinearLayout
-    private var started = false
-    private var shownKey: String? = null
-    private var matched: Track? = null
-    private var matchKey: String? = null
-    private var shownSong: String? = null
-    private var statusKey: String? = null
-    private lateinit var texts: LinearLayout
-    private val listener: (NowPlayingTrack?) -> Unit = { render() }
-
-    fun build(): View = with(a) {
-        cover = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            // Capa sempre num quadrado de cantos arredondados
-            outlineProvider = object : android.view.ViewOutlineProvider() {
-                override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, ui.dp(14).toFloat())
-            }
-            clipToOutline = true
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    val wantShow = nowPlaying != null && nowPlaying.key != dismissedKey && matched != null
+    var visible by remember { mutableStateOf(wantShow) }
+    // Espera 1,5 s antes de esconder quando o player passa um instante sem faixa
+    LaunchedEffect(wantShow, nowPlaying?.key) {
+        if (wantShow) {
+            visible = true
+        } else if (nowPlaying == null) {
+            delay(1500)
+            visible = false
+        } else {
+            visible = false
         }
-        titleView = ui.text("", 16f, p.onSecondaryContainer, ui.bold).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
-        artist = ui.text("", 13f, ui.alpha(p.onSecondaryContainer, 0.8f)).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
-        player = ui.text("", 11.5f, p.primary, ui.medium).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
-        status = ui.horizontal().apply { gravity = android.view.Gravity.CENTER_VERTICAL }
-        // Fechar: some com o cartão até tocar outra faixa
-        val close = ui.iconButton(R.drawable.ic_close, p.onSecondaryContainer, "Close Now playing", ui.alpha(p.onSecondaryContainer, 0.1f), 40).apply {
-            setOnClickListener {
-                it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                dismissedKey = shownSong
-                view.removeCallbacks(hideLater)
-                a.ui.expand(frame, false)
-            }
-        }
-        view = ui.vertical().apply {
-            isClickable = true
-            background = ui.touchable(p.secondaryContainer, 24, p.onSecondaryContainer)
-            setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
-            // Capa à esquerda, do tamanho do bloco de textos; à direita, de cima para baixo: o nome
-            // da música, artista e álbum, o player e as etiquetas da letra (ou o botão de baixar) com o X
-            addView(ui.horizontal().apply {
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                addView(cover, LinearLayout.LayoutParams(ui.dp(COVER_DP), ui.dp(COVER_DP)))
-                addView(ui.hgap(14))
-                texts = ui.vertical().apply {
-                    addView(titleView)
-                    addView(artist)
-                    addView(player, ui.lp().apply { topMargin = ui.dp(2) })
-                }
-                addView(ui.vertical().apply {
-                    addView(texts, ui.lp())
-                    addView(ui.horizontal().apply {
-                        gravity = android.view.Gravity.CENTER_VERTICAL
-                        addView(status, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                        addView(close)
-                    }, ui.lp().apply { topMargin = ui.dp(6) })
-                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            })
-            setOnClickListener { open() }
-        }
-        frame = android.widget.FrameLayout(this).apply {
-            setPadding(0, 0, 0, ui.dp(14))
-            visibility = View.GONE
-            addView(view, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        frame
     }
 
-    /** Começa a acompanhar o player (tela aberta). Sem a opção ou sem o acesso, o cartão some. */
-    fun start() {
-        if (!started) {
-            started = NowPlaying.start(a)
-            if (started) NowPlaying.addListener(listener)
-        }
-        render()
+    // Mantém os últimos dados válidos visíveis durante o encolhimento de saída
+    var lastNp by remember { mutableStateOf<NowPlayingTrack?>(null) }
+    var lastMatch by remember { mutableStateOf<Track?>(null) }
+    if (nowPlaying != null && matched != null) {
+        lastNp = nowPlaying
+        lastMatch = matched
     }
+    val shownNp = nowPlaying ?: lastNp
+    val shownMatch = matched ?: lastMatch
 
-    fun stop() {
-        if (!started) return
-        NowPlaying.removeListener(listener)
-        NowPlaying.stop()
-        started = false
-    }
-
-    /** Mostra o que está tocando (ou esconde o cartão). Chamado também quando a lista muda. */
-    fun render(): Unit = with(a) {
-        if (!::view.isInitialized) return
-        val np = demo ?: if (started) NowPlaying.current else null
-        if (np == null) { showCard(false); shownKey = null; statusKey = null; return }
-        // Fechado no X: fica escondido até tocar outra faixa
-        if (np.key == dismissedKey) { view.removeCallbacks(hideLater); ui.expand(frame, false); return }
-        dismissedKey = null
-        // A música da biblioteca: procurada de novo quando a música ou a lista muda
-        val key = np.key + "|" + tracks.size
-        if (key != matchKey) { matchKey = key; matched = if (demo != null) demoMatch else NowPlaying.match(np, tracks.toList()) }
-        val t = matched
-        // Fora da biblioteca: o cartão não aparece (o exemplo do laboratório de movimento continua)
-        if (t == null && demo == null) { view.removeCallbacks(hideLater); ui.expand(frame, false); shownSong = null; return }
-        // Outra música no mesmo cartão: a antiga sai (capa, textos e etiqueta somem deslizando 12 dp
-        // para a esquerda em 100 ms) e a nova entra da direita (240 ms, mola), sem trocar de uma vez
-        val songChanged = shownSong != null && shownSong != np.key && frame.visibility == View.VISIBLE
-        shownSong = np.key
-        showCard(true)
-        val parts = listOf(cover, texts, status)
-        if (songChanged) {
-            val token = Any(); swapToken = token
-            parts.forEach { it.animate().cancel(); it.animate().alpha(0f).translationX(-ui.dp(12).toFloat()).setDuration(100).start() }
-            view.postDelayed({
-                if (swapToken !== token) return@postDelayed
-                fill(np, t, animateStatus = false)
-                parts.forEach { v -> v.translationX = ui.dp(12).toFloat()
-                    v.animate().alpha(1f).translationX(0f).setDuration(240).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(240)).start() }
-            }, 100)
-        } else if (swapToken == null || parts.all { it.alpha == 1f }) fill(np, t, animateStatus = true)
-    }
-
-    private var swapToken: Any? = null
-    /** Faixa fechada no X (o cartão volta quando tocar outra). */
-    private var dismissedKey: String? = null
-
-    /** Põe no cartão o que está tocando; [animateStatus]: a etiqueta nova troca com fade. */
-    private fun fill(np: NowPlayingTrack, t: Track?, animateStatus: Boolean): Unit = with(a) {
-        player.text = "Playing on " + (np.appLabel ?: "another app")
-        titleView.text = np.title
-        artist.text = listOfNotNull(np.artist, np.album).joinToString("  ·  ")
-        artist.visibility = if (artist.text.isEmpty()) View.GONE else View.VISIBLE
-        val artKey = np.key + (np.artwork != null) + (t?.key ?: "")
-        if (artKey != shownKey) {
-            shownKey = artKey
-            val art = np.artwork
-            val placeholder = {
-                cover.setImageDrawable(getDrawable(R.drawable.ic_music)!!.mutate().apply { setTint(p.onSurfaceVariant) })
-                cover.scaleType = ImageView.ScaleType.CENTER
-                cover.background = ui.rounded(p.surfaceVariant, 18)
-            }
-            when {
-                art != null -> { cover.background = null; cover.scaleType = ImageView.ScaleType.CENTER_CROP; cover.setImageBitmap(art) }
-                t != null -> covers.load(t.albumKey, t.tree, t.coverId, t.docId, cover, mediaId = t.media?.id?.takeIf { Track.useTags }, placeholder = placeholder) { bmp ->
-                    cover.background = null; cover.scaleType = ImageView.ScaleType.CENTER_CROP; cover.setImageBitmap(bmp)
-                }
-                else -> placeholder()
-            }
-        }
-        view.contentDescription = "Now playing: ${np.title}" + (np.artist?.let { ", $it" } ?: "") + when {
-            t == null -> ". Not in your library"
-            t.hasLyrics -> ". Tap to see the lyrics"
+    AnimatedVisibility(
+        visible = visible && shownNp != null && shownMatch != null,
+        enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
+        exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+    ) {
+        val np = shownNp ?: return@AnimatedVisibility
+        val track = shownMatch ?: return@AnimatedVisibility
+        val desc = "Now playing: ${np.title}" + (np.artist?.let { ", $it" } ?: "") + when {
+            track.hasLyrics -> ". Tap to see the lyrics"
             else -> ". No lyrics yet"
         }
-        // O estado só é refeito quando muda (o cartão é atualizado a cada mudança da lista)
-        val sKey = when {
-            t == null -> "out"
-            t.hasLyrics -> listOf(t.ttmlId != null, t.ttmlName, t.ttmlFacts?.sync, t.ttmlFacts?.unknown, t.ttmlFacts?.converted, t.lrcId != null, t.lrcName, t.lrcFacts?.sync, t.lrcFacts?.unknown, t.lrcFacts?.converted).joinToString("|")
-            t.instrumental || t.state == com.vidal.ttmldownloader.model.State.INSTRUMENTAL -> "instr"
-            else -> "dl"
-        }
-        if (sKey == statusKey) return
-        val first = statusKey == null
-        statusKey = sKey
-        val build = {
-            status.removeAllViews()
-            when {
-                t == null -> status.addView(ui.pill("Not in your library", Tone(p.surfaceVariant, p.onSurfaceVariant)))
-                t.hasLyrics -> {
-                    // As mesmas etiquetas das linhas da lista: o formato do arquivo e a sincronia,
-                    // na cor da sincronia; uma para cada arquivo (TTML e LRC)
-                    val pills = com.vidal.ttmldownloader.ui.FlowRow(this, ui.dp(6), ui.dp(6))
-                    if (t.ttmlId != null) pills.addView(lyricPill(formatOf(t.ttmlName, "TTML"), t.ttmlFacts, "TTML"))
-                    if (t.lrcId != null) pills.addView(lyricPill(formatOf(t.lrcName, "LRC"), t.lrcFacts, "LRC"))
-                    status.addView(pills, ui.lp())
+        val slidePx = with(LocalDensity.current) { 12.dp.roundToPx() }
+        Box(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
+            Card(
+                onClick = { if (track.hasLyrics) onOpenLyrics(track) },
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = desc },
+            ) {
+                AnimatedContent(
+                    targetState = np,
+                    transitionSpec = {
+                        (slideInHorizontally(motion.defaultSpatialSpec()) { slidePx } + fadeIn(motion.defaultEffectsSpec())) togetherWith
+                            (slideOutHorizontally(motion.fastEffectsSpec()) { -slidePx } + fadeOut(motion.fastEffectsSpec()))
+                    },
+                    contentKey = { it.key },
+                    label = "now playing track",
+                ) { activeNp ->
+                    val currentTrack = remember(activeNp.key, tracks.size, renderTick) {
+                        NowPlaying.match(activeNp, tracks) ?: track
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NowPlayingCover(activeNp, currentTrack, byTags, covers)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                activeNp.title,
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                                color = colors.onSecondaryContainer,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val sub = listOfNotNull(activeNp.artist, activeNp.album).joinToString("  ·  ")
+                            if (sub.isNotEmpty()) {
+                                Text(
+                                    sub,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                    color = colors.onSecondaryContainer.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                "Playing on " + (activeNp.appLabel ?: "another app"),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                color = colors.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.weight(1f)) {
+                                    NowPlayingStatus(currentTrack, renderTick) { onDownloadOne(currentTrack) }
+                                }
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        dismissedKey = activeNp.key
+                                    },
+                                    shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = colors.onSecondaryContainer.copy(alpha = 0.1f),
+                                        contentColor = colors.onSecondaryContainer,
+                                    ),
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Close Now playing")
+                                }
+                            }
+                        }
+                    }
                 }
-                // Instrumental no LRCLIB: a pill rosa da lista, no lugar do botão de baixar
-                t.instrumental || t.state == com.vidal.ttmldownloader.model.State.INSTRUMENTAL ->
-                    status.addView(ui.pill("Instrumental", Tone(p.pinkContainer, p.pink)))
-                else -> status.addView(ui.button("Download", R.drawable.ic_download, Tone(p.primary, p.onPrimary), 40, 14f).apply {
-                    setPadding(ui.dp(14), 0, ui.dp(16), 0)
-                    contentDescription = "Download lyrics for this song"
-                    // A música do momento do toque (o botão continua o mesmo se a música trocar)
-                    setOnClickListener { matched?.let { m -> if (!m.hasLyrics) downloadOne(m) } }
-                })
             }
         }
-        if (first || !animateStatus || !status.isLaidOut) { build(); return }
-        // Etiqueta nova na mesma música: a antiga encolhe e some (100 ms), a nova entra com um "pulo"
-        status.animate().cancel()
-        status.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(100).withEndAction {
-            build()
-            status.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(com.vidal.ttmldownloader.ui.Motion.bouncy(220)).withEndAction(null).start()
-        }.start()
     }
+}
 
-    /**
-     * Mostra ou esconde o cartão empurrando a lista ([com.vidal.ttmldownloader.ui.Ui.expand]). Ao
-     * sumir, espera 1,5 s: na troca de faixa, alguns players passam um instante sem música, e o
-     * cartão não deve sumir e voltar.
-     */
-    private val hideLater = Runnable { if (demo == null && (!started || NowPlaying.current == null)) a.ui.expand(frame, false) }
-
-    /** Cena de teste do laboratório de movimento ([MotionLab]): música de exemplo, sem player. */
-    var demo: NowPlayingTrack? = null
-    var demoMatch: Track? = null
-
-    private fun showCard(show: Boolean) {
-        view.removeCallbacks(hideLater)
-        if (show) a.ui.expand(frame, true) else view.postDelayed(hideLater, 1500)
-    }
-
-    /** Nome do formato: o padrão (TTML, LRC) ou o do arquivo no lugar dele (SRT, VTT, YRC…), como na lista. */
-    private fun formatOf(fileName: String?, default: String): String {
-        val ext = fileName?.substringAfterLast('.', "")?.uppercase()
-        return when (ext) { null, "", "XML", "TTML" -> default; else -> ext }
-    }
-
-    /** Etiqueta de uma letra igual à das linhas da lista: "TTML · Word synced", na cor da sincronia. */
-    private fun lyricPill(format: String, facts: Track.Facts?, kind: String): View = with(a) {
-        val tone = when {
-            facts == null || facts.unknown -> Tone(p.surfaceVariant, p.onSurfaceVariant)
-            facts.sync == Sync.WORD -> Tone(p.successContainer, p.success)
-            facts.sync == Sync.LINE -> Tone(p.infoContainer, p.info)
-            else -> Tone(p.warningContainer, p.warning)
+@Composable
+private fun NowPlayingCover(np: NowPlayingTrack, track: Track, byTags: Boolean, covers: CoverLoader) {
+    val surfaces = LocalAppSurfaces.current
+    val colors = MaterialTheme.colorScheme
+    val bitmap by produceState<Bitmap?>(initialValue = np.artwork ?: covers.cached(track.albumKey, track.coverId), np.key, np.artwork != null, track.key, byTags) {
+        if (np.artwork != null) {
+            value = np.artwork
+            return@produceState
         }
-        val sync = when {
-            facts == null -> null
-            facts.unknown -> "Unknown format"
-            facts.sync == Sync.WORD -> "Word synced"
-            facts.sync == Sync.LINE -> "Line synced"
-            else -> "Plain lyrics"
-        }?.let { if (facts?.converted == true && !facts.unknown) "$it  ·  Converted to $kind" else it }
-        ui.lyricPill(format, sync, tone)
+        covers.cached(track.albumKey, track.coverId)?.let {
+            value = it
+            return@produceState
+        }
+        covers.loadBitmap(track.albumKey, track.tree, track.coverId, track.docId, mediaId = track.media?.id?.takeIf { byTags }) {
+            value = it
+        }
     }
+    // Capa sempre em quadrado com cantos arredondados
+    Box(
+        Modifier.size(96.dp).clip(RoundedCornerShape(14.dp)).background(surfaces.inset),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bmp.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(painterResource(R.drawable.ic_music), contentDescription = null, tint = colors.onSurfaceVariant)
+        }
+    }
+}
 
-    private fun open() = with(a) {
-        val t = matched ?: return
-        if (!t.hasLyrics) return
-        startActivity(LyricsPreviewActivity.intent(this, t, follow = true))
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun NowPlayingStatus(track: Track, renderTick: Long, onDownload: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val tones = LocalAppTones.current
+    val surfaces = LocalAppSurfaces.current
+    val sKey = remember(track.key, renderTick) {
+        when {
+            track.hasLyrics -> listOf(
+                track.ttmlId != null, track.ttmlName, track.ttmlFacts?.sync, track.ttmlFacts?.unknown, track.ttmlFacts?.converted,
+                track.lrcId != null, track.lrcName, track.lrcFacts?.sync, track.lrcFacts?.unknown, track.lrcFacts?.converted,
+            ).joinToString("|")
+            track.instrumental || track.state == State.INSTRUMENTAL -> "instr"
+            else -> "dl"
+        }
+    }
+    AnimatedContent(targetState = sKey, label = "np status") { key ->
+        when {
+            key == "instr" -> {
+                StatusPill("Instrumental", tones.pinkContainer, tones.pink)
+            }
+            key == "dl" -> {
+                Button(
+                    onClick = onDownload,
+                    shapes = ButtonDefaults.shapes(shape = CircleShape),
+                    contentPadding = PaddingValues(start = 14.dp, end = 16.dp),
+                    modifier = Modifier.height(40.dp).semantics { contentDescription = "Download lyrics for this song" },
+                ) {
+                    Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Download", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp))
+                }
+            }
+            else -> {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (track.ttmlId != null) {
+                        val fmt = formatLabel(track.ttmlName, "TTML")
+                        val (bg, fg) = syncColors(track.ttmlFacts, colors.onSurfaceVariant, surfaces.inset)
+                        val sync = syncLabel(track.ttmlFacts, "TTML")
+                        LyricPillBadge(fmt, sync, bg, fg)
+                    }
+                    if (track.lrcId != null) {
+                        val fmt = formatLabel(track.lrcName, "LRC")
+                        val (bg, fg) = syncColors(track.lrcFacts, colors.onSurfaceVariant, surfaces.inset)
+                        val sync = syncLabel(track.lrcFacts, "LRC")
+                        LyricPillBadge(fmt, sync, bg, fg)
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun formatLabel(fileName: String?, default: String): String {
+    val ext = fileName?.substringAfterLast('.', "")?.uppercase()
+    return when (ext) {
+        null, "", "XML", "TTML" -> default
+        else -> ext
+    }
+}
+
+@Composable
+internal fun syncColors(facts: Track.Facts?, neutralFg: Color, neutralBg: Color): Pair<Color, Color> {
+    val tones = LocalAppTones.current
+    if (facts == null || facts.unknown) return neutralBg to neutralFg
+    return when (facts.sync) {
+        Sync.WORD -> tones.successContainer to tones.success
+        Sync.LINE -> tones.infoContainer to tones.info
+        Sync.NONE -> tones.warningContainer to tones.warning
+    }
+}
+
+internal fun syncLabel(facts: Track.Facts?, kind: String): String? = when {
+    facts == null -> null
+    facts.unknown -> "Unknown format"
+    else -> {
+        val base = when (facts.sync) {
+            Sync.WORD -> "Word synced"
+            Sync.LINE -> "Line synced"
+            Sync.NONE -> "Plain lyrics"
+        }
+        if (facts.converted) "$base  ·  Converted to $kind" else base
+    }
+}
+
+@Composable
+internal fun StatusPill(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
+    Surface(shape = CircleShape, color = container, modifier = modifier) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+            color = content,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+internal fun LyricPillBadge(format: String, sync: String?, container: Color, content: Color) {
+    val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
+    Surface(shape = CircleShape, color = container) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(format, style = pillText.copy(fontWeight = FontWeight.Medium), color = content)
+            if (sync != null) {
+                Text("·", style = pillText.copy(fontWeight = FontWeight.Medium), color = content.copy(alpha = 0.6f), modifier = Modifier.padding(horizontal = 5.dp))
+                Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.85f))
+            }
+        }
     }
 }

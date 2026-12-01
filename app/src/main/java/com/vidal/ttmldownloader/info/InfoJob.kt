@@ -3,6 +3,13 @@ package com.vidal.ttmldownloader.info
 import android.content.Context
 import com.vidal.ttmldownloader.download.Job
 import com.vidal.ttmldownloader.scan.ScanJob
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Estado publicado da leitura de sincronia para a interface observar em Compose. */
+data class InfoState(val reading: Boolean = false, val percent: Int? = null, val tick: Long = 0L)
 
 /**
  * Leitura da sincronia das letras ([TrackInfoReader]) fora da tela, como o scan ([ScanJob]).
@@ -29,6 +36,14 @@ object InfoJob {
     private val gen = java.util.concurrent.atomic.AtomicInteger(0)
     /** Há um aviso de progresso esperando a thread principal. */
     private val posted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val seq = AtomicLong(0L)
+    private val _state = MutableStateFlow(InfoState())
+    val state: StateFlow<InfoState> = _state.asStateFlow()
+
+    private fun publish() {
+        _state.value = InfoState(reading = reader != null, percent = percent(), tick = seq.incrementAndGet())
+        listener?.onInfoProgress()
+    }
 
     /** Com mais letras que isto para ler, a leitura roda no serviço com notificação. */
     private const val BIG = 300
@@ -52,14 +67,14 @@ object InfoJob {
         if (Job.running || ScanJob.running) return
         val list = Job.tracks.toList()
         val pending = list.count { !it.lyricsRead }
-        if (pending == 0 && !ignoreCache) { listener?.onInfoProgress(); return }
+        if (pending == 0 && !ignoreCache) { publish(); return }
         val my = gen.incrementAndGet()
         val app = ctx.applicationContext
         val r = TrackInfoReader(app, ignoreCache)
         reader = r
         val big = pending >= BIG || ignoreCache
         if (big) InfoService.start(app)
-        listener?.onInfoProgress()
+        publish()
         Thread {
             try {
                 r.run(list, cancelled = { my != gen.get() }) {
@@ -67,7 +82,7 @@ object InfoJob {
                     // os avisos se acumulavam e a tela ficava travada tratando todos)
                     if (posted.compareAndSet(false, true)) Job.main.post {
                         posted.set(false)
-                        if (my == gen.get()) { listener?.onInfoProgress(); InfoService.update(app) }
+                        if (my == gen.get()) { publish(); InfoService.update(app) }
                     }
                 }
             } catch (e: Throwable) {
@@ -75,7 +90,7 @@ object InfoJob {
             } finally {
                 Job.main.post {
                     if (reader === r) reader = null
-                    if (my == gen.get()) listener?.onInfoProgress()
+                    if (my == gen.get()) publish()
                     if (reader == null) InfoService.stop(app)
                 }
             }

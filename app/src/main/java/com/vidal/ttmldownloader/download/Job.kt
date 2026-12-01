@@ -5,6 +5,25 @@ import android.os.Looper
 import com.vidal.ttmldownloader.model.Counts
 import com.vidal.ttmldownloader.model.Track
 import com.vidal.ttmldownloader.net.Net
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Estado publicado do download para a interface observar em Compose. */
+data class JobState(
+    val running: Boolean = false,
+    val stop: Boolean = false,
+    val paused: Boolean = false,
+    val finished: Boolean = false,
+    val fixing: Boolean = false,
+    val done: Int = 0,
+    val total: Int = 0,
+    val current: Track? = null,
+    val counts: Counts = Counts(),
+    val trackTick: Long = 0L,
+    val progressTick: Long = 0L,
+)
 
 /**
  * Estado do download, guardado fora da tela. O download roda no [DownloadService] e continua
@@ -34,9 +53,10 @@ object Job {
         Net.blocked = true
         Net.abortAll()
         if (!writing) worker?.interrupt()
+        notifyProgress()
     }
 
-    fun resume() { paused = false; Net.blocked = false }
+    fun resume() { paused = false; Net.blocked = false; notifyProgress() }
 
     /**
      * Stop: além de marcar o fim, fecha as conexões e acorda a thread de qualquer espera (limite do
@@ -45,10 +65,11 @@ object Job {
      */
     fun stopNow() {
         stop = true
-        if (!running) return
+        if (!running) { notifyProgress(); return }
         Net.blocked = true
         Net.abortAll()
         if (!writing) worker?.interrupt()
+        notifyProgress()
     }
     /** Só estas músicas (chave = pasta mãe + id); null = todas. */
     @Volatile var only: Set<String>? = null
@@ -78,6 +99,7 @@ object Job {
         running = true
         paused = false; Net.blocked = false
         finished = false; done = 0; total = 1; counts = Counts()
+        notifyProgress()
     }
     /** A rodada é o "Fix censored words" (troca os asteriscos), não um download. */
     @Volatile var fixing = false
@@ -101,6 +123,35 @@ object Job {
     @Volatile var total = 0
     @Volatile var current: Track? = null
     var counts = Counts()
+
+    private val trackSeq = AtomicLong(0L)
+    private val progressSeq = AtomicLong(0L)
+    private val _state = MutableStateFlow(JobState())
+    val state: StateFlow<JobState> = _state.asStateFlow()
+
+    fun notifyTrackChanged() {
+        _state.value = snapshot(trackTick = trackSeq.incrementAndGet(), progressTick = progressSeq.get())
+        listener?.onTrackChanged()
+    }
+
+    fun notifyProgress() {
+        _state.value = snapshot(trackTick = trackSeq.get(), progressTick = progressSeq.incrementAndGet())
+        listener?.onProgress()
+    }
+
+    private fun snapshot(trackTick: Long, progressTick: Long) = JobState(
+        running = running,
+        stop = stop,
+        paused = paused,
+        finished = finished,
+        fixing = fixing,
+        done = done,
+        total = total,
+        current = current,
+        counts = counts,
+        trackTick = trackTick,
+        progressTick = progressTick,
+    )
 
     /** O que a tela faz quando algo muda. Fica null quando a tela está fechada. */
     interface Listener {

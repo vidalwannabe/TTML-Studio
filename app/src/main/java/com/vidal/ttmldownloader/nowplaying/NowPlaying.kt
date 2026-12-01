@@ -17,6 +17,9 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import com.vidal.ttmldownloader.model.Track
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 
 /**
@@ -101,6 +104,9 @@ object NowPlaying {
     /** O que está tocando agora (nulo: nada tocando, sem acesso ou desligado). */
     var current: NowPlayingTrack? = null
         private set
+
+    private val _state = MutableStateFlow<NowPlayingTrack?>(null)
+    val state: StateFlow<NowPlayingTrack?> = _state.asStateFlow()
 
     private val listeners = mutableListOf<(NowPlayingTrack?) -> Unit>()
     private var users = 0
@@ -279,6 +285,7 @@ object NowPlaying {
         if (key == lastKey) return
         lastKey = key
         current = t
+        _state.value = t
         for (l in listeners.toList()) l(t)
     }
 

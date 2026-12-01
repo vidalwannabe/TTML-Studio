@@ -47,7 +47,7 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             Job.stopNow()
-            Job.main.post { Job.listener?.onProgress() }
+            Job.main.post { Job.notifyProgress() }
             notifyProgress()
             return START_NOT_STICKY
         }
@@ -61,6 +61,7 @@ class DownloadService : Service() {
         Job.done = 0; Job.total = list.size; Job.counts = Counts(); Job.current = null
         for (t in list) { t.status = ""; t.state = State.PENDING }
         Job.onNotify = { notifyProgress() }
+        Job.notifyProgress()
 
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, progressNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -96,8 +97,8 @@ class DownloadService : Service() {
         val quiet = Job.quiet
         Job.finished = !quiet
         Job.onNotify = null
-        Job.listener?.onProgress()
-        Job.listener?.onTrackChanged()
+        Job.notifyProgress()
+        Job.notifyTrackChanged()
         // Lê a sincronia das letras novas (para os filtros), mesmo com a tela fechada
         InfoJob.request(this)
         try { wake?.release() } catch (_: Exception) { }

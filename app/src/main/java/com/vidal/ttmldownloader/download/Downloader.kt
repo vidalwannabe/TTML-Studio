@@ -673,11 +673,11 @@ class Downloader(private val ctx: Context) {
 
     private fun post(t: Track, state: State, s: String) = Job.main.post {
         t.state = state; t.status = s
-        Job.listener?.onTrackChanged()
+        Job.notifyTrackChanged()
     }
 
     private fun progress() = Job.main.post {
-        Job.listener?.onProgress()
+        Job.notifyProgress()
         Job.onNotify?.invoke()
     }
 }

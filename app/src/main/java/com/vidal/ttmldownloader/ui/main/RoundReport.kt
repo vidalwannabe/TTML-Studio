@@ -1,287 +1,295 @@
 package com.vidal.ttmldownloader.ui.main
 
-import android.view.View
-import android.view.ViewGroup
-import android.widget.HorizontalScrollView
-import android.widget.ImageView
-import android.widget.LinearLayout
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
-import com.vidal.ttmldownloader.download.DownloadService
 import com.vidal.ttmldownloader.download.Job
-import com.vidal.ttmldownloader.model.Filter
+import com.vidal.ttmldownloader.download.JobState
+import com.vidal.ttmldownloader.lyrics.Sync
 import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.model.Track
-import com.vidal.ttmldownloader.ui.Tone
+import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
+import com.vidal.ttmldownloader.ui.theme.LocalAppTones
+import java.text.NumberFormat
 
-/** Relatório da rodada no cartão flutuante (pills, lista de cada categoria) e o botão "Fix censored words". Usa o estado da [MainActivity]. */
-internal class RoundReport(private val a: MainActivity) {
+/**
+ * Relatório do fim da rodada dentro do cartão flutuante (pills por formato/sincronia e categoria,
+ * com a lista das músicas ao tocar) e o cartão "Fix censored words".
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun RoundReportContent(
+    jobState: JobState,
+    reportCat: String?,
+    byTags: Boolean,
+    covers: CoverLoader,
+    nf: NumberFormat,
+    onSelectCat: (String?) -> Unit,
+    onCloseReport: () -> Unit,
+    onOpenPreview: (Track) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val tones = LocalAppTones.current
+    val surfaces = LocalAppSurfaces.current
+    val motion = MaterialTheme.motionScheme
+    val view = LocalView.current
 
-    /** Categoria do relatório com a lista aberta (o texto da pill tocada); null = lista fechada. */
-    var reportCat: String? = null
-
-    /**
-     * Com a lista de uma categoria aberta, o cartão perde o espaço de baixo: a lista vai até a
-     * borda (o fim dela tem o mesmo espaço das laterais, por dentro da rolagem).
-     */
-    fun applyReportOpen(): Unit = with(a) {
-        val open = reportCat != null
-        // O cartão mantém o espaço de baixo (antes ele sumia ao abrir uma categoria e o cartão pulava 12 dp)
-        dock.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
-        // Sem os botões embaixo (relatório na tela), o painel não precisa do espaço até eles
-        val report = dockCard.panelMode == Panel.REPORT || dockCard.dockMode() == Panel.REPORT
-        panel.setPadding(ui.dp(6), ui.dp(4), ui.dp(6), if (open || report) 0 else ui.dp(12))
+    val c = jobState.counts
+    val (badgeIcon, badgeBg, badgeFg) = if (c.errors > 0) {
+        Triple(R.drawable.ic_error, colors.errorContainer, colors.error)
+    } else {
+        Triple(R.drawable.ic_check, tones.successContainer, tones.success)
     }
-
-    /** Abre a lista da categoria [cat] do relatório (ou fecha, com null), com animação. */
-    fun showReportCat(cat: String?): Unit = with(a) {
-        reportCat = cat
-        applyReportOpen()
-        fillReportPills()
-        // A lista entra, sai ou troca dentro do cartão, com a altura animada ([Ui.swapIn])
-        reportListBox?.let { box -> ui.swapIn(box, if (cat != null) categoryList(categoryTracks(cat)) else null) }
+    val title = when {
+        jobState.stop -> "Stopped"
+        jobState.fixing -> "Censored words fixed"
+        else -> "Download finished"
     }
+    val totalStr = nf.format(jobState.total) + " " + if (jobState.total == 1) "song" else "songs"
 
-    /** Pills e espaço da lista do relatório aberto (mudam sem refazer o cartão, em [showReportCat]). */
-    var reportPills: ViewGroup? = null
+    data class PillData(val count: Int, val label: String, val bg: Color, val fg: Color, val always: Boolean = false)
 
-    var reportListBox: android.widget.FrameLayout? = null
-
-    /** Relatório da rodada que terminou, com um X para fechar. */
-    fun reportView(): View = with(a) {
-        ui.vertical().apply {
-            val c = Job.counts
-            val (icon, tone) = when {
-                c.errors > 0 -> R.drawable.ic_error to Tone(p.errorContainer, p.error)
-                else -> R.drawable.ic_check to Tone(p.successContainer, p.success)
-            }
-            val title = when {
-                stop -> "Stopped"
-                Job.fixing -> "Censored words fixed"
-                else -> "Download finished"
-            }
-            addView(ui.horizontal().apply {
-                addView(ui.badge(icon, tone, 32, 18))
-                addView(ui.hgap(10))
-                addView(ui.vertical().apply {
-                    addView(ui.text(title, 16f, p.onSurface, ui.medium))
-                    addView(ui.text("${nf.format(Job.done)} of ${plural(Job.total, "song", "songs")} checked", 12.5f, p.onSurfaceVariant))
-                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                // X: fecha a lista aberta; sem lista, fecha o relatório
-                addView(ui.iconButton(R.drawable.ic_close, p.onSurfaceVariant, "Close the summary", 0x00000000, 40).apply {
-                    setOnClickListener {
-                        if (reportCat != null) showReportCat(null)
-                        else { Job.finished = false; dockCard.renderDock(force = true) }
-                    }
-                })
-            })
-            // Pills em várias linhas: as que não cabem descem para a linha de baixo
-            val pills = com.vidal.ttmldownloader.ui.FlowRow(context, ui.dp(6), ui.dp(6))
-            reportPills = pills
-            fillReportPills()
-            addView(pills, ui.lp().apply { topMargin = ui.dp(10) })
-            val box = android.widget.FrameLayout(context)
-            reportListBox = box
-            reportCat?.let { cat -> box.addView(categoryList(categoryTracks(cat))) }
-            box.visibility = if (reportCat != null) View.VISIBLE else View.GONE
-            addView(box, ui.lp().apply { topMargin = ui.dp(10) })
-        }
-    }
-
-    /** Pills do relatório (a da lista aberta fica com as cores invertidas). Cada pill abre ou fecha a lista. */
-    private var lastOpenPill: String? = null
-
-    /** Quais pills o relatório mostra agora (as que têm número, ou que sempre aparecem). */
-    private fun pillSig(): String = with(a) {
-        val c = Job.counts
-        val all = if (Job.fixing) listOf("fully fixed" to 1, "words fixed" to c.uncensored, "couldn't fix" to c.notFixed)
-        else combos().map { it.first to it.third.size } + listOf("missing" to c.none, "instrumental" to c.instrumental, "kept existing" to c.hasLrc + c.keptLrc,
-            "words fixed" to c.uncensored, "skipped, had lyrics" to Job.skippedHasLyrics)
-        return (all + ("errors" to c.errors)).filter { it.second > 0 }.joinToString("|") { it.first }
-    }
-
-    fun fillReportPills(): Unit = with(a) {
-        val pills = reportPills ?: return
-        // As mesmas pills de antes: só as cores trocam, no lugar e animadas (a da lista aberta inverte
-        // as cores em 200 ms), em vez de refazer tudo de uma vez
-        val existing = (0 until pills.childCount).mapNotNull { pills.getChildAt(it) as? android.widget.TextView }
-        if (existing.isNotEmpty() && existing.all { it.getTag(R.id.anim_row) is String }) {
-            val sigNow = existing.joinToString("|") { it.getTag(R.id.anim_row) as String }
-            if (sigNow == pillSig()) {
-                for (tv in existing) {
-                    val label = tv.getTag(R.id.anim_row) as String
-                    val base = tv.getTag(R.id.seg_radii) as? Tone ?: continue
-                    val on = reportCat == label
-                    ui.toneTo(tv, if (on) Tone(base.content, base.container) else base, 50) { fg -> tv.setTextColor(fg) }
-                    tv.contentDescription = tv.contentDescription.toString().substringBefore(", list open") + if (on) ", list open" else ""
-                }
-                lastOpenPill = reportCat
-                return
-            }
-        }
-        pills.removeAllViews()
-        val c = Job.counts
-        fun add(n: Int, label: String, t: Tone, always: Boolean = false) {
-            if (n == 0 && !always) return
-            val on = reportCat == label
-            pills.addView(ui.pill("$label  ${nf.format(n)}", if (on) Tone(t.content, t.container) else t).apply {
-                setTag(R.id.anim_row, label); setTag(R.id.seg_radii, t)
-                setTag(R.id.tone_now, if (on) Tone(t.content, t.container) else t)
-                // A pill que acabou de abrir a lista dá um "pulo" (as cores invertem junto)
-                if (on && label != lastOpenPill) post { ui.pulse(this) }
-                isClickable = n > 0
-                contentDescription = "$label, ${nf.format(n)}" + if (on) ", list open" else ""
-                setOnClickListener {
-                    it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                    showReportCat(if (reportCat == label) null else label)
-                }
-            })
-        }
-        val okTone = Tone(p.successContainer, p.success)
-        val neutral = Tone(p.surfaceVariant, p.onSurfaceVariant)
-        if (Job.fixing) {
-            add(c.fixed, "fully fixed", okTone, always = true)
-            add(c.uncensored, "words fixed", okTone)
-            add(c.notFixed, "couldn't fix", Tone(p.warningContainer, p.warning))
+    val combos = reportCombos()
+    val pills = buildList {
+        if (jobState.fixing) {
+            add(PillData(c.fixed, "fully fixed", tones.successContainer, tones.success, always = true))
+            add(PillData(c.uncensored, "words fixed", tones.successContainer, tones.success))
+            add(PillData(c.notFixed, "couldn't fix", tones.warningContainer, tones.warning))
         } else {
-            // Letras baixadas nesta rodada, uma pill por formato e sincronia ("TTML · Word synced 3"),
-            // na cor da sincronia, como as da lista
-            for ((label, sync, items) in combos()) add(items.size, label, when (sync) {
-                com.vidal.ttmldownloader.lyrics.Sync.WORD -> okTone
-                com.vidal.ttmldownloader.lyrics.Sync.LINE -> Tone(p.infoContainer, p.info)
-                com.vidal.ttmldownloader.lyrics.Sync.NONE -> Tone(p.warningContainer, p.warning)
-                null -> neutral
-            })
-            add(c.none, "missing", Tone(p.warningContainer, p.warning))
-            add(c.instrumental, "instrumental", Tone(p.pinkContainer, p.pink))
-            add(c.hasLrc + c.keptLrc, "kept existing", neutral)
-            add(c.uncensored, "words fixed", okTone)
-            add(Job.skippedHasLyrics, "skipped, had lyrics", neutral)
+            for ((label, sync, items) in combos) {
+                val (bg, fg) = when (sync) {
+                    Sync.WORD -> tones.successContainer to tones.success
+                    Sync.LINE -> tones.infoContainer to tones.info
+                    Sync.NONE -> tones.warningContainer to tones.warning
+                    null -> surfaces.inset to colors.onSurfaceVariant
+                }
+                add(PillData(items.size, label, bg, fg))
+            }
+            add(PillData(c.none, "missing", tones.warningContainer, tones.warning))
+            add(PillData(c.instrumental, "instrumental", tones.pinkContainer, tones.pink))
+            add(PillData(c.hasLrc + c.keptLrc, "kept existing", surfaces.inset, colors.onSurfaceVariant))
+            add(PillData(c.uncensored, "words fixed", tones.successContainer, tones.success))
+            add(PillData(Job.skippedHasLyrics, "skipped, had lyrics", surfaces.inset, colors.onSurfaceVariant))
         }
-        add(c.errors, "errors", Tone(p.errorContainer, p.error))
-        lastOpenPill = reportCat
-    }
+        add(PillData(c.errors, "errors", colors.errorContainer, colors.error))
+    }.filter { it.count > 0 || it.always }
 
-    /**
-     * Letras baixadas nesta rodada por formato e sincronia: ("TTML · Word synced", sincronia,
-     * músicas), na ordem TTML e LRC, de mais para menos sincronia. A sincronia é a do arquivo
-     * baixado; sem ela (ainda não lida ou formato desconhecido), a pill diz só o formato. Só as
-     * combinações que têm alguma música.
-     */
-    private fun combos(): List<Triple<String, com.vidal.ttmldownloader.lyrics.Sync?, List<Track>>> {
-        val syncs = listOf(
-            com.vidal.ttmldownloader.lyrics.Sync.WORD to "Word synced",
-            com.vidal.ttmldownloader.lyrics.Sync.LINE to "Line synced",
-            com.vidal.ttmldownloader.lyrics.Sync.NONE to "Plain lyrics",
-            null to null,
-        )
-        val out = ArrayList<Triple<String, com.vidal.ttmldownloader.lyrics.Sync?, List<Track>>>()
-        for ((state, format) in listOf(State.TTML to "TTML", State.LRC to "LRC")) {
-            fun syncOf(t: Track) = (if (state == State.TTML) t.ttmlFacts else t.lrcFacts)?.takeIf { !it.unknown }?.sync
-            val round = Job.roundTracks.filter { it.state == state }
-            for ((sync, name) in syncs) {
-                val items = round.filter { syncOf(it) == sync }
-                if (items.isNotEmpty()) out += Triple(if (name != null) "$format  ·  $name" else format, sync, items)
+    Column(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp, end = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(32.dp).background(badgeBg, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(painterResource(badgeIcon), contentDescription = null, tint = badgeFg, modifier = Modifier.size(18.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium), color = colors.onSurface)
+                Text("${nf.format(jobState.done)} of $totalStr checked", style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), color = colors.onSurfaceVariant)
+            }
+            IconButton(
+                onClick = {
+                    if (reportCat != null) onSelectCat(null) else onCloseReport()
+                },
+                shapes = IconButtonDefaults.shapes(),
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_close), contentDescription = "Close the summary", tint = colors.onSurfaceVariant)
             }
         }
-        return out
-    }
 
-    /** Músicas de uma categoria do relatório (pelo texto da pill). */
-    fun categoryTracks(cat: String): List<Track> = with(a) {
-        val round = Job.roundTracks
-        return when (cat) {
-            "fully fixed" -> round.filter { it.state == State.TTML }
-            "missing" -> round.filter { it.state == State.NONE }
-            "instrumental" -> round.filter { it.state == State.INSTRUMENTAL }
-            "kept existing" -> round.filter { it.state == State.HAS_LRC }
-            "words fixed" -> round.filter { it in Job.uncensoredTracks }
-            "couldn't fix" -> round.filter { it.state == State.NOT_FIXED }
-            "skipped, had lyrics" -> Job.skippedTracks
-            "errors" -> round.filter { it.state == State.ERROR }
-            else -> combos().firstOrNull { it.first == cat }?.third ?: emptyList()
-        }
-    }
-
-    /**
-     * Lista das músicas de uma categoria (capa pequena do álbum e nome), que rola quando é grande
-     * (até metade da tela). Tocar numa música com letra abre a prévia.
-     */
-    fun categoryList(items: List<Track>): View = with(a) {
-        val box = ui.vertical()
-        if (items.isEmpty()) box.addView(ui.text("No songs here.", 13.5f, p.onSurfaceVariant).apply { setPadding(ui.dp(4), ui.dp(6), 0, ui.dp(6)) })
-        for (t in items) {
-            box.addView(ui.horizontal().apply {
-                isClickable = true
-                background = ui.touchable(p.surfaceVariant, 16)
-                setPadding(ui.dp(8), ui.dp(6), ui.dp(12), ui.dp(6))
-                val cover = ImageView(context).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    outlineProvider = object : android.view.ViewOutlineProvider() {
-                        override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, ui.dp(8).toFloat())
-                    }
-                    clipToOutline = true
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        FlowRow(
+            modifier = Modifier.padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (pill in pills) {
+                val open = reportCat == pill.label
+                val bg by animateColorAsState(if (open) pill.fg else pill.bg, motion.fastEffectsSpec(), label = "pill bg")
+                val fg by animateColorAsState(if (open) pill.bg else pill.fg, motion.fastEffectsSpec(), label = "pill fg")
+                val desc = "${pill.label}, ${nf.format(pill.count)}" + if (open) ", list open" else ""
+                Surface(
+                    onClick = {
+                        if (pill.count > 0) {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onSelectCat(if (open) null else pill.label)
+                        }
+                    },
+                    enabled = pill.count > 0,
+                    shape = CircleShape,
+                    color = bg,
+                    modifier = Modifier.semantics { contentDescription = desc },
+                ) {
+                    Text(
+                        "${pill.label}  ${nf.format(pill.count)}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                        color = fg,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
                 }
-                covers.load(t.albumKey, t.tree, t.coverId, t.docId, cover, mediaId = if (Track.useTags) t.media?.id else null, placeholder = {
-                    cover.setImageDrawable(getDrawable(R.drawable.ic_music)!!.mutate().apply { setTint(p.onSurfaceVariant) })
-                    cover.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
-                }) { bmp -> cover.setPadding(0, 0, 0, 0); cover.setImageBitmap(bmp) }
-                addView(cover, LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)))
-                addView(ui.hgap(10))
-                addView(ui.vertical().apply {
-                    addView(ui.text(t.shownTitle, 14f, p.onSurface, ui.medium).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
-                    addView(ui.text(t.folder, 12f, p.onSurfaceVariant).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
-                }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                setOnClickListener { if (t.hasLyrics) openPreview(t) }
-            }, ui.lp().apply { bottomMargin = ui.dp(4) })
+            }
         }
-        val rowH = ui.dp(52)
-        // O fim da lista para com o mesmo espaço das laterais do cartão (12 + 6 dp); ao rolar, as
-        // músicas passam por esse espaço até a borda de baixo do cartão
-        val endGap = ui.dp(18)
-        val h = minOf(maxOf(1, items.size) * rowH, resources.displayMetrics.heightPixels / 2) + endGap
-        return android.widget.ScrollView(this).apply {
-            isVerticalScrollBarEnabled = true
-            clipToPadding = false
-            setPadding(0, 0, 0, endGap)
-            addView(box)
-        }.also { it.layoutParams = android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h) }
-    }
 
-    /** Botão "Fix censored words" (com o filtro Censored ligado). */
-    fun fixView(): View = with(a) {
-        ui.horizontal().apply {
-            isClickable = true
-            background = ui.touchable(p.primaryContainer, 20, p.onPrimaryContainer)
-            setPadding(ui.dp(14), ui.dp(10), ui.dp(12), ui.dp(10))
-            addView(ui.icon(R.drawable.ic_lyrics, p.onPrimaryContainer, 22))
-            addView(ui.hgap(12))
-            addView(ui.vertical().apply {
-                addView(ui.text("Fix censored words", 15f, p.onPrimaryContainer, ui.medium))
-                addView(ui.text("TTML lyrics only", 12.5f, ui.alpha(p.onPrimaryContainer, 0.75f)))
-            }, ui.lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(ui.icon(R.drawable.ic_chevron_right, p.onPrimaryContainer, 20))
-            contentDescription = "Fix censored words, TTML lyrics only"
-            setOnClickListener { it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmFix() }
+        val maxH = (LocalConfiguration.current.screenHeightDp.dp / 2)
+        AnimatedVisibility(
+            visible = reportCat != null,
+            enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
+            exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+        ) {
+            val cat = reportCat ?: return@AnimatedVisibility
+            val items = categoryTracks(cat, combos)
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(max = maxH),
+                contentPadding = PaddingValues(bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (items.isEmpty()) {
+                    item(key = "empty") {
+                        Text(
+                            "No songs here.",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
+                        )
+                    }
+                } else {
+                    items(items, key = { it.key }) { t ->
+                        Surface(
+                            onClick = { if (t.hasLyrics) onOpenPreview(t) },
+                            shape = RoundedCornerShape(16.dp),
+                            color = surfaces.inset,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TrackCover(t, byTags, covers, size = 36.dp, corner = 8.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        t.shownTitle,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        t.folder,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
+}
 
-    /**
-     * Troca os asteriscos das letras TTML do filtro Censored (ou só das selecionadas), sem baixar a
-     * letra de novo: busca no LRCLIB e usa o [Uncensor]. Roda no [DownloadService], como o download.
-     */
-    fun confirmFix(): Unit = with(a) {
-        if (running) return
-        if (scanning) { toast("Wait for the song search to finish."); return }
-        val sel = adapter.selecting
-        val base = if (sel) adapter.selectedTracks() else adapter.visibleTracks()
-        val todo = base.filter { it.ttmlId != null && Filter.CENSORED.test(it) }
-        if (todo.isEmpty()) { toast(if (sel) "None of the selected songs has censored TTML lyrics." else "No censored TTML lyrics here."); return }
-        ui.dialog()
-            .setTitle("Fix censored words?")
-            .setMessage("The app looks for ${plural(todo.size, "song", "songs")} on LRCLIB and replaces the censored words in the TTML lyrics. The timing doesn't change. Lyrics that LRCLIB can't fix stay as they are.")
-            .setPositiveButton("Fix") { _, _ -> startJob(todo, fix = true) }
-            .setNegativeButton("Cancel", null)
-            .show()
+private fun reportCombos(): List<Triple<String, Sync?, List<Track>>> {
+    val syncs = listOf(
+        Sync.WORD to "Word synced",
+        Sync.LINE to "Line synced",
+        Sync.NONE to "Plain lyrics",
+        null to null,
+    )
+    val out = ArrayList<Triple<String, Sync?, List<Track>>>()
+    val round = Job.roundTracks
+    for ((state, format) in listOf(State.TTML to "TTML", State.LRC to "LRC")) {
+        fun syncOf(t: Track) = (if (state == State.TTML) t.ttmlFacts else t.lrcFacts)?.takeIf { !it.unknown }?.sync
+        val matching = round.filter { it.state == state }
+        for ((sync, name) in syncs) {
+            val items = matching.filter { syncOf(it) == sync }
+            if (items.isNotEmpty()) out += Triple(if (name != null) "$format  ·  $name" else format, sync, items)
+        }
+    }
+    return out
+}
+
+private fun categoryTracks(cat: String, combos: List<Triple<String, Sync?, List<Track>>>): List<Track> {
+    val round = Job.roundTracks
+    return when (cat) {
+        "fully fixed" -> round.filter { it.state == State.TTML }
+        "missing" -> round.filter { it.state == State.NONE }
+        "instrumental" -> round.filter { it.state == State.INSTRUMENTAL }
+        "kept existing" -> round.filter { it.state == State.HAS_LRC }
+        "words fixed" -> round.filter { it in Job.uncensoredTracks }
+        "couldn't fix" -> round.filter { it.state == State.NOT_FIXED }
+        "skipped, had lyrics" -> Job.skippedTracks
+        "errors" -> round.filter { it.state == State.ERROR }
+        else -> combos.firstOrNull { it.first == cat }?.third ?: emptyList()
+    }
+}
+
+@Composable
+internal fun FixCensoredCard(onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val view = LocalView.current
+    Surface(
+        onClick = {
+            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            onClick()
+        },
+        shape = RoundedCornerShape(20.dp),
+        color = colors.primaryContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 6.dp, top = 4.dp, end = 6.dp, bottom = 12.dp)
+            .semantics { contentDescription = "Fix censored words, TTML lyrics only" },
+    ) {
+        Row(Modifier.padding(start = 14.dp, top = 10.dp, end = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_lyrics), contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Fix censored words", style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = colors.onPrimaryContainer)
+                Text("TTML lyrics only", style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), color = colors.onPrimaryContainer.copy(alpha = 0.75f))
+            }
+            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.size(20.dp))
+        }
     }
 }

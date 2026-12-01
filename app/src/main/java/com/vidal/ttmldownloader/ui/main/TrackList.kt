@@ -1,0 +1,645 @@
+package com.vidal.ttmldownloader.ui.main
+
+import android.graphics.Bitmap
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import com.vidal.ttmldownloader.R
+import com.vidal.ttmldownloader.lyrics.Sync
+import com.vidal.ttmldownloader.model.Library
+import com.vidal.ttmldownloader.model.State
+import com.vidal.ttmldownloader.model.Track
+import com.vidal.ttmldownloader.nowplaying.NowPlayingTrack
+import com.vidal.ttmldownloader.ui.CoverLoader
+import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
+import com.vidal.ttmldownloader.ui.theme.LocalAppTones
+import com.vidal.ttmldownloader.ui.theme.groupItemColors
+import com.vidal.ttmldownloader.ui.theme.groupItemShapes
+
+/**
+ * Lista agrupada da biblioteca (artista/álbum/música) em [LazyColumn] com chaves estáveis e
+ * [Modifier.animateItem], cartão Now playing no topo e mensagem de lista vazia no rodapé.
+ * Linha selecionada mantém o mesmo fundo e formato (o visto e as etiquetas já mostram o estado).
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun TrackList(
+    listState: LazyListState,
+    topPaddingPx: Int,
+    bottomPaddingPx: Int,
+    hasFolders: Boolean,
+    scanning: Boolean,
+    allTracks: List<Track>,
+    rows: List<Library.Row>,
+    library: Library,
+    selectedKeys: Set<String>,
+    filtered: Boolean,
+    byTags: Boolean,
+    canSelect: Boolean,
+    renderTick: Long,
+    nowPlaying: NowPlayingTrack?,
+    covers: CoverLoader,
+    onToggleOpen: (String) -> Unit,
+    onToggleSong: (Track) -> Unit,
+    onToggleGroup: (List<Track>) -> Unit,
+    onOpenLyrics: (Track, Boolean) -> Unit,
+    onDownloadOne: (Track) -> Unit,
+    onPickFolders: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val topDp = with(density) { topPaddingPx.toDp() }
+    val bottomDp = with(density) { bottomPaddingPx.toDp() }
+    val selecting = selectedKeys.isNotEmpty()
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            top = topDp + 4.dp,
+            end = 16.dp,
+            bottom = maxOf(bottomDp + 4.dp, 100.dp),
+        ),
+    ) {
+        item(key = "now_playing") {
+            NowPlayingCard(
+                nowPlaying = nowPlaying,
+                tracks = allTracks,
+                byTags = byTags,
+                renderTick = renderTick,
+                covers = covers,
+                onOpenLyrics = { t -> onOpenLyrics(t, true) },
+                onDownloadOne = onDownloadOne,
+            )
+        }
+
+        itemsIndexed(rows, key = { _, r -> r.stableKey }) { index, row ->
+            val (segIdx, segCount) = library.segmentOf(rows, index)
+            val topGap = when {
+                index == 0 -> 8.dp
+                segIdx == 0 && segCount == 1 -> 10.dp // sozinho
+                segIdx == 0 -> 10.dp // início de grupo
+                else -> 3.dp // dentro do grupo
+            }
+            when (row) {
+                is Library.Row.Group -> GroupRow(
+                    row = row,
+                    segIdx = segIdx,
+                    segCount = segCount,
+                    topGap = topGap,
+                    library = library,
+                    selectedKeys = selectedKeys,
+                    selecting = selecting,
+                    filtered = filtered,
+                    byTags = byTags,
+                    canSelect = canSelect,
+                    renderTick = renderTick,
+                    covers = covers,
+                    onToggleOpen = { onToggleOpen(row.key) },
+                    onToggleGroup = { onToggleGroup(row.tracks) },
+                    modifier = Modifier.animateItem(),
+                )
+                is Library.Row.Song -> SongRow(
+                    row = row,
+                    segIdx = segIdx,
+                    segCount = segCount,
+                    topGap = topGap,
+                    isSelected = row.track.key in selectedKeys,
+                    selecting = selecting,
+                    canSelect = canSelect,
+                    renderTick = renderTick,
+                    onToggleSong = { onToggleSong(row.track) },
+                    onOpenLyrics = { onOpenLyrics(row.track, false) },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        }
+
+        if (!hasFolders || rows.isEmpty()) {
+            item(key = "empty") {
+                EmptyLibraryFooter(
+                    noFolders = !hasFolders,
+                    scanning = scanning,
+                    hasAnyTracks = allTracks.isNotEmpty(),
+                    onPickFolders = onPickFolders,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun GroupRow(
+    row: Library.Row.Group,
+    segIdx: Int,
+    segCount: Int,
+    topGap: Dp,
+    library: Library,
+    selectedKeys: Set<String>,
+    selecting: Boolean,
+    filtered: Boolean,
+    byTags: Boolean,
+    canSelect: Boolean,
+    renderTick: Long,
+    covers: CoverLoader,
+    onToggleOpen: () -> Unit,
+    onToggleGroup: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val motion = MaterialTheme.motionScheme
+    val view = LocalView.current
+
+    val first = row.tracks.first()
+    val withLyrics = row.tracks.count { it.hasLyrics }
+    val counts = "$withLyrics of ${row.tracks.size} with lyrics"
+    val title = if (row.artist) library.artistOf(first) else first.albumName
+    val sub = if (row.artist) {
+        val albums = row.tracks.map { it.albumKey }.distinct().size
+        "${if (albums == 1) "1 album" else "$albums albums"}  ·  $counts"
+    } else {
+        if (first.artistName.isEmpty() || row.depth > 0) counts else "${first.artistName}  ·  $counts"
+    }
+
+    val shown = row.shown
+    val selCount = shown.count { it.key in selectedKeys }
+    val allSel = selCount > 0 && selCount == shown.size
+    val working = row.tracks.any { it.state == State.WORKING }
+    val errors = row.tracks.count { it.state == State.ERROR }
+    val pillState = when {
+        allSel -> "all"
+        selCount > 0 -> "sel$selCount"
+        working -> "dl"
+        errors > 0 -> "err$errors"
+        else -> ""
+    }
+
+    val angle by animateFloatAsState(if (row.open) 90f else 0f, motion.defaultSpatialSpec(), label = "group chevron")
+    val desc = "$title, $sub, " + (if (row.open) "expanded" else "collapsed") +
+        (if (allSel) ", selected" else if (selCount > 0) ", $selCount selected" else "") + ". Long press to select"
+
+    // Mesma chave de recomposição quando o estado das músicas do grupo muda ([renderTick])
+    @Suppress("UNUSED_EXPRESSION")
+    renderTick
+
+    Box(modifier.fillMaxWidth().padding(start = (14 * row.depth).dp, top = topGap)) {
+        SegmentedListItem(
+            onClick = { if (selecting) onToggleGroup() else onToggleOpen() },
+            onLongClick = if (canSelect) {
+                {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onToggleGroup()
+                }
+            } else null,
+            shapes = groupItemShapes(segIdx, segCount, big = 24.dp, small = 6.dp),
+            colors = groupItemColors(surfaces.card),
+            contentPadding = PaddingValues(start = 10.dp, top = 10.dp, end = 12.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            leadingContent = { TrackCover(first, byTags, covers, size = 52.dp, corner = 12.dp) },
+            supportingContent = {
+                Column {
+                    Text(
+                        sub,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (filtered) {
+                        val n = shown.size
+                        val word = if (shown.all { it.hasLyrics }) (if (n == 1) "lyric" else "lyrics") else (if (n == 1) "song" else "songs")
+                        Text(
+                            "$n $word ${if (n == 1) "matches" else "match"} filter",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            color = colors.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            },
+            trailingContent = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AnimatedContent(
+                        targetState = pillState,
+                        transitionSpec = { (scaleIn(motion.defaultSpatialSpec(), 0.85f) + fadeIn(motion.fastEffectsSpec())) togetherWith fadeOut(motion.fastEffectsSpec()) },
+                        label = "group pill",
+                    ) { sig ->
+                        when {
+                            sig == "all" -> {
+                                Box(Modifier.size(28.dp).background(colors.primary, CircleShape), contentAlignment = Alignment.Center) {
+                                    Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            sig.startsWith("sel") -> StatusPill("$selCount selected", colors.primaryContainer, colors.onPrimaryContainer)
+                            sig == "dl" -> StatusPill("Downloading", colors.primaryContainer, colors.onPrimaryContainer)
+                            sig.startsWith("err") -> StatusPill("$errors errors", colors.errorContainer, colors.error)
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    FilledTonalIconButton(
+                        onClick = onToggleOpen,
+                        shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = surfaces.screen,
+                            contentColor = colors.onSurfaceVariant,
+                        ),
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_chevron_right),
+                            contentDescription = "Open or close",
+                            modifier = Modifier.rotate(angle),
+                        )
+                    }
+                }
+            },
+            modifier = Modifier.semantics { contentDescription = desc },
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Medium),
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SongRow(
+    row: Library.Row.Song,
+    segIdx: Int,
+    segCount: Int,
+    topGap: Dp,
+    isSelected: Boolean,
+    selecting: Boolean,
+    canSelect: Boolean,
+    renderTick: Long,
+    onToggleSong: () -> Unit,
+    onOpenLyrics: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val tones = LocalAppTones.current
+    val motion = MaterialTheme.motionScheme
+    val view = LocalView.current
+    val t = row.track
+
+    @Suppress("UNUSED_EXPRESSION")
+    renderTick
+
+    val (iconRes, badgeBg, badgeFg, statusDesc) = songLook(t)
+    val hasLyrics = t.ttmlId != null || t.lrcId != null
+    val instrumental = !t.hasLyrics && (t.instrumental || t.state == State.INSTRUMENTAL)
+    val desc = "${t.shownTitle}, $statusDesc" + (if (isSelected) ", selected" else "") + ". Long press to select"
+
+    Box(modifier.fillMaxWidth().padding(start = (14 * row.depth).dp, top = topGap)) {
+        SegmentedListItem(
+            onClick = { if (selecting) onToggleSong() },
+            onLongClick = if (canSelect) {
+                {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onToggleSong()
+                }
+            } else null,
+            shapes = groupItemShapes(segIdx, segCount, big = 18.dp, small = 6.dp),
+            colors = groupItemColors(surfaces.card),
+            contentPadding = PaddingValues(start = 14.dp, top = 10.dp, end = 14.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.Top,
+            leadingContent = {
+                val bg = if (isSelected) colors.primary else badgeBg
+                val fg = if (isSelected) colors.onPrimary else badgeFg
+                val badgeState = if (isSelected) "sel" else t.state.name
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .background(bg, CircleShape)
+                        .semantics { contentDescription = statusDesc },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = badgeState,
+                        transitionSpec = { (scaleIn(motion.defaultSpatialSpec(), 0.6f) + fadeIn(motion.fastEffectsSpec())) togetherWith fadeOut(motion.fastEffectsSpec()) },
+                        label = "song badge",
+                    ) { st ->
+                        when {
+                            st == "sel" -> Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
+                            st == State.WORKING.name -> LoadingIndicator(modifier = Modifier.size(20.dp), color = fg)
+                            else -> Icon(painterResource(iconRes), contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            },
+            supportingContent = if (t.status.isNotEmpty() || t.hasLyrics || instrumental) {
+                {
+                    Column {
+                        if (t.status.isNotEmpty()) {
+                            AnimatedContent(
+                                targetState = t.status,
+                                transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+                                label = "song status",
+                            ) { st ->
+                                Text(
+                                    st,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                                    color = if (t.state == State.PENDING) colors.onSurfaceVariant else badgeFg,
+                                    maxLines = 3,
+                                )
+                            }
+                        }
+                        if (t.hasLyrics || instrumental) {
+                            FlowRow(
+                                modifier = Modifier.padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (t.ttmlId != null) {
+                                    SongLyricPill(formatLabel(t.ttmlName, "TTML"), "TTML", t.ttmlFacts)
+                                }
+                                if (t.lrcId != null) {
+                                    SongLyricPill(formatLabel(t.lrcName, "LRC"), "LRC", t.lrcFacts)
+                                }
+                                if (instrumental) {
+                                    StatusPill("Instrumental", tones.pinkContainer, tones.pink)
+                                }
+                                if (t.byApp) {
+                                    StatusPill(
+                                        "by app",
+                                        colors.primary.copy(alpha = 0.12f),
+                                        colors.primary,
+                                        modifier = Modifier.semantics { contentDescription = "Downloaded by TTML Downloader" },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else null,
+            trailingContent = {
+                AnimatedVisibility(
+                    visible = hasLyrics && !selecting,
+                    enter = scaleIn(motion.defaultSpatialSpec(), 0.5f) + fadeIn(motion.fastEffectsSpec()),
+                    exit = scaleOut(motion.fastEffectsSpec(), 0.5f) + fadeOut(motion.fastEffectsSpec()),
+                ) {
+                    FilledTonalIconButton(
+                        onClick = { if (selecting) onToggleSong() else onOpenLyrics() },
+                        shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = surfaces.inset,
+                            contentColor = colors.onSurfaceVariant,
+                        ),
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_edit), contentDescription = "Open the lyrics")
+                    }
+                }
+            },
+            modifier = Modifier.semantics { contentDescription = desc },
+        ) {
+            Text(
+                songTitle(t),
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                color = colors.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SongLyricPill(format: String, kind: String, facts: Track.Facts?) {
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val (bg, fg) = syncColors(facts, colors.onSurfaceVariant, surfaces.inset)
+    val sync = syncLabel(facts, kind)
+    val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
+
+    Surface(shape = CircleShape, color = bg) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(format, style = pillText.copy(fontWeight = FontWeight.Medium), color = fg)
+            Text("·", style = pillText.copy(fontWeight = FontWeight.Medium), color = fg.copy(alpha = 0.6f), modifier = Modifier.padding(horizontal = 5.dp))
+            if (sync != null) {
+                Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.85f))
+            } else {
+                val pulse = rememberInfiniteTransition(label = "facts pulse")
+                val alpha by pulse.animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                    label = "facts alpha",
+                )
+                Box(Modifier.width(58.dp).height(8.dp).alpha(alpha).background(fg.copy(alpha = 0.3f), CircleShape))
+            }
+        }
+    }
+}
+
+private data class SongLook(val icon: Int, val bg: Color, val fg: Color, val label: String)
+
+@Composable
+private fun songLook(t: Track): SongLook {
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val tones = LocalAppTones.current
+    val (lyricBg, lyricFg) = if (t.unknownFormat) surfaces.inset to colors.onSurfaceVariant else syncColors(
+        t.lyricSync?.let { Track.Facts(it, false) },
+        colors.onSurfaceVariant,
+        surfaces.inset,
+    )
+    return when (t.state) {
+        State.PENDING -> when {
+            t.ttmlId != null -> SongLook(R.drawable.ic_check, lyricBg, lyricFg, "has TTML")
+            t.lrcId != null -> SongLook(R.drawable.ic_lyrics, lyricBg, lyricFg, "has LRC")
+            t.instrumental -> SongLook(R.drawable.ic_music, tones.pinkContainer, tones.pink, "instrumental")
+            else -> SongLook(R.drawable.ic_music, surfaces.inset, colors.onSurfaceVariant, "no lyrics")
+        }
+        State.WORKING -> SongLook(R.drawable.ic_hourglass, colors.primaryContainer, colors.onPrimaryContainer, "downloading")
+        State.TTML -> SongLook(R.drawable.ic_check, lyricBg, lyricFg, "has TTML")
+        State.LRC, State.HAS_LRC -> SongLook(R.drawable.ic_lyrics, lyricBg, lyricFg, "has lyrics")
+        State.NONE -> SongLook(R.drawable.ic_remove, tones.warningContainer, tones.warning, "no lyrics found")
+        State.NOT_FIXED -> SongLook(R.drawable.ic_lyrics, tones.warningContainer, tones.warning, "couldn't fix censored words")
+        State.INSTRUMENTAL -> SongLook(R.drawable.ic_music, tones.pinkContainer, tones.pink, "instrumental")
+        State.ERROR -> SongLook(R.drawable.ic_error, colors.errorContainer, colors.error, "error")
+    }
+}
+
+private fun songTitle(t: Track): AnnotatedString {
+    val s = t.shownTitle
+    val dot = s.indexOf(" • ")
+    if (dot <= 0 || t.media?.number == null) return AnnotatedString(s)
+    return buildAnnotatedString {
+        append(s.substring(0, dot + 1))
+        withStyle(SpanStyle(fontSize = 0.6.em)) { append("•") }
+        append(s.substring(dot + 2))
+    }
+}
+
+@Composable
+internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp, corner: Dp) {
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val bitmap by produceState<Bitmap?>(initialValue = covers.cached(t.albumKey, t.coverId), t.albumKey, t.coverId, t.docId, byTags) {
+        covers.cached(t.albumKey, t.coverId)?.let {
+            value = it
+            return@produceState
+        }
+        covers.loadBitmap(t.albumKey, t.tree, t.coverId, t.docId, mediaId = t.media?.id?.takeIf { byTags }) {
+            value = it
+        }
+    }
+    // Capa sempre em quadrado com cantos arredondados
+    Box(
+        Modifier.size(size).clip(RoundedCornerShape(corner)).background(surfaces.inset),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bmp.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                painterResource(R.drawable.ic_music),
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(if (size >= 48.dp) 24.dp else 20.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun EmptyLibraryFooter(
+    noFolders: Boolean,
+    scanning: Boolean,
+    hasAnyTracks: Boolean,
+    onPickFolders: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val (icon, title, text) = when {
+        noFolders -> Triple(R.drawable.ic_folder, "No music folders yet", "Choose where your music is to see your songs here. You can change your folders anytime in Settings.")
+        scanning -> Triple(R.drawable.ic_search, "Looking for songs…", "This can take a minute for big libraries.")
+        !hasAnyTracks -> Triple(R.drawable.ic_music, "No songs found", "The app looks for .flac, .mp3, .m4a, .opus and .ogg files in the chosen folders and in every folder inside.")
+        else -> Triple(R.drawable.ic_check, "Nothing here", "Pick another filter to see the other songs.")
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 24.dp, top = if (noFolders) 72.dp else 28.dp, end = 24.dp, bottom = 12.dp)
+            .navigationBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.size(72.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(painterResource(icon), contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.size(34.dp))
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium),
+            color = colors.onSurface,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+            color = colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        if (noFolders) {
+            Spacer(Modifier.height(18.dp))
+            FilledTonalButton(
+                onClick = onPickFolders,
+                shapes = ButtonDefaults.shapes(shape = CircleShape),
+                contentPadding = PaddingValues(horizontal = 22.dp),
+                modifier = Modifier.height(48.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Add folders", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
+            }
+        }
+    }
+}

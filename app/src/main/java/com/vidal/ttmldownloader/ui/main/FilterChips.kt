@@ -1,215 +1,222 @@
 package com.vidal.ttmldownloader.ui.main
 
-import android.view.View
-import android.view.ViewGroup
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
-import com.vidal.ttmldownloader.info.InfoJob
 import com.vidal.ttmldownloader.model.Filter
+import java.text.NumberFormat
 
 /**
- * Faixa de chips de filtro da tela inicial: um chip por filtro, com a contagem, e os lentos com o
- * avanço da leitura. Usa o estado da [MainActivity].
- *
- * Cada chip é criado uma vez e reaproveitado (antes, todos eram refeitos a cada toque e trocavam de
- * uma vez). Ao tocar:
- * - o fundo passa de transparente com contorno para o secondary container (o contorno some) em
- *   200 ms, e o texto muda de cor junto;
- * - o visto aparece com fade e o chip alarga para caber nele, empurrando os vizinhos (300 ms, mola);
- * - um chip que desce para a fileira de baixo some da faixa de cima com fade enquanto os outros
- *   deslizam para fechar o espaço; a fileira de baixo cresce empurrando a lista
- *   ([com.vidal.ttmldownloader.ui.Ui.expand]) e o chip entra nela com fade.
- * Chips que aparecem ou somem com a contagem (os que escondem quando vazios) entram e saem com fade.
+ * Faixa de chips de filtro da tela inicial: All, With lyrics e Missing ficam na faixa de cima (um
+ * por vez); os outros podem ser combinados e descem para a fileira de baixo. Chips lentos mostram
+ * o indicador de leitura do M3 Expressive e a porcentagem até a leitura terminar.
  */
-internal class FilterChips(private val a: MainActivity) {
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun FilterChipRows(
+    filters: List<Filter>,
+    counts: IntArray,
+    selectedFilter: Filter,
+    multi: List<Filter>,
+    scanning: Boolean,
+    lyricsDone: Boolean,
+    infoPercent: Int?,
+    fadeCountsTrigger: Int,
+    nf: NumberFormat,
+    onToggle: (Filter) -> Unit,
+) {
+    val chosenKeys = remember(multi) { multi.map { it.key }.toSet() }
+    fun isSelected(f: Filter) = if (f.exclusive) multi.isEmpty() && selectedFilter.key == f.key else f.key in chosenKeys
+    fun isLoading(f: Filter) = !scanning && f.slow && !lyricsDone
 
-    /** Filtros da lista: os fixos e, com mais de uma pasta, um por pasta. */
-    fun filters(): List<Filter> = with(a) {
-        return Filter.FIXED + if (folders.size > 1) folders.map { Filter.folder(it) } else emptyList()
+    val countFade = remember { Animatable(1f) }
+    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    LaunchedEffect(fadeCountsTrigger) {
+        if (fadeCountsTrigger == 0) return@LaunchedEffect
+        countFade.snapTo(0.25f)
+        countFade.animateTo(1f, effects)
     }
 
-    /** Um chip montado: a view e as partes que mudam. */
-    private inner class Chip {
-        val view: LinearLayout = a.ui.horizontal()
-        val check: ImageView = a.ui.icon(R.drawable.ic_check, a.p.onSecondaryContainer, 16)
-        val checkGap: View = a.ui.hgap(6)
-        val label: TextView = a.ui.text("", 13.5f, a.p.onSurfaceVariant, a.ui.medium)
-        var loadingBox: LinearLayout? = null
-        var pct: TextView? = null
-        var sel: Boolean? = null
-        val fill = android.graphics.drawable.GradientDrawable().apply { cornerRadius = a.ui.dp(12).toFloat() }
-        var anim: android.animation.ValueAnimator? = null
+    val indexByKey = remember(filters) { filters.withIndex().associate { it.value.key to it.index } }
+    val top = filters.withIndex().filter { (i, f) ->
+        val c = counts.getOrElse(i) { 0 }
+        f.key !in chosenKeys && !(f.hideEmpty && c == 0 && !isLoading(f) && !isSelected(f))
+    }.map { it.value }
+    val bottom = multi
 
-        init {
-            view.isClickable = true
-            view.gravity = android.view.Gravity.CENTER_VERTICAL
-            view.background = android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(a.ui.alpha(a.p.onSurface, 0.14f)), fill,
-                android.graphics.drawable.GradientDrawable().apply { cornerRadius = a.ui.dp(12).toFloat(); setColor(-1) })
-            view.addView(check); view.addView(checkGap); view.addView(label)
-        }
-
-        /** Cores do chip: [k] = 0 desligado (transparente com contorno), 1 ligado (secondary container). */
-        fun paint(k: Float) {
-            val argb = android.animation.ArgbEvaluator()
-            fill.setColor(argb.evaluate(k, 0x00FFFFFF and a.p.secondaryContainer, a.p.secondaryContainer) as Int)
-            fill.setStroke(a.ui.dp(1), argb.evaluate(k, a.p.outlineStrong, 0x00FFFFFF and a.p.outlineStrong) as Int)
-            val fg = argb.evaluate(k, a.p.onSurfaceVariant, a.p.onSecondaryContainer) as Int
-            label.setTextColor(fg); check.drawable?.setTint(fg)
-            pct?.setTextColor(a.ui.alpha(fg, 0.75f))
-        }
-
-        fun setSelected(on: Boolean, animate: Boolean) {
-            if (sel == on) return
-            val was = sel
-            sel = on
-            check.visibility = if (on) View.VISIBLE else View.GONE
-            checkGap.visibility = check.visibility
-            view.setPadding(a.ui.dp(if (on) 10 else 14), a.ui.dp(7), a.ui.dp(14), a.ui.dp(7))
-            anim?.cancel()
-            if (!animate || was == null || !view.isLaidOut) { paint(if (on) 1f else 0f); return }
-            anim = android.animation.ValueAnimator.ofFloat(if (on) 0f else 1f, if (on) 1f else 0f).apply {
-                duration = 200
-                interpolator = com.vidal.ttmldownloader.ui.Motion.effects(200)
-                addUpdateListener { paint(it.animatedValue as Float) }
-                start()
+    val motion = MaterialTheme.motionScheme
+    Column(Modifier.fillMaxWidth()) {
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(top, key = { it.key }) { f ->
+                val idx = indexByKey[f.key] ?: 0
+                val count = counts.getOrElse(idx) { 0 }
+                ChipItem(
+                    filter = f,
+                    count = count,
+                    selected = isSelected(f),
+                    loading = isLoading(f),
+                    infoPercent = infoPercent,
+                    countAlpha = countFade.value,
+                    nf = nf,
+                    onClick = { onToggle(f) },
+                    modifier = Modifier.animateItem(),
+                )
             }
         }
-
-        /** Mostra (ou tira) o indicador de leitura em andamento: o "sol" e a porcentagem. */
-        fun setLoading(on: Boolean) {
-            if (on == (loadingBox != null)) return
-            if (on) {
-                val fg = label.currentTextColor
-                val p = a.ui.text("", 12.5f, a.ui.alpha(fg, 0.75f), a.ui.medium)
-                loadingBox = a.ui.horizontal().apply {
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    addView(a.ui.hgap(8))
-                    addView(ImageView(a).apply { setImageDrawable(com.vidal.ttmldownloader.ui.LoadingDrawable(fg)) }, LinearLayout.LayoutParams(a.ui.dp(16), a.ui.dp(16)))
-                    addView(a.ui.hgap(6))
-                    addView(p)
+        AnimatedVisibility(
+            visible = bottom.isNotEmpty(),
+            enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
+            exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+        ) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(bottom, key = { "b:${it.key}" }) { f ->
+                    val idx = indexByKey[f.key] ?: 0
+                    val count = counts.getOrElse(idx) { 0 }
+                    ChipItem(
+                        filter = f,
+                        count = count,
+                        selected = true,
+                        loading = isLoading(f),
+                        infoPercent = infoPercent,
+                        countAlpha = countFade.value,
+                        nf = nf,
+                        onClick = { onToggle(f) },
+                        modifier = Modifier.animateItem(),
+                    )
                 }
-                pct = p
-                view.addView(loadingBox)
-            } else {
-                view.removeView(loadingBox)
-                loadingBox = null; pct = null
             }
         }
     }
+}
 
-    private val made = HashMap<String, Chip>()
-
-    /** Laboratório de movimento ([MotionLab]): toca no chip [key], como um dedo. */
-    fun labClick(key: String) { made[key]?.view?.performClick() }
-    /** Escolhidos e em leitura, da última vez (muda = os chips mudam de forma no lugar). */
-    private var stateSig = ""
-
-    /**
-     * Filtros da lista, com a contagem de cada um. Os lentos mostram um indicador até a leitura
-     * terminar. All, With lyrics e Missing ficam na faixa de cima, um por vez; os outros podem ser
-     * escolhidos juntos e, escolhidos, descem para uma fileira logo abaixo (na ordem em que foram
-     * escolhidos). Tocar num chip escolhido desmarca; sem nenhum, o All volta.
-     */
-    fun renderChips(): Unit = with(a) {
-        // Fim do scan esperando tags e capas: os chips também esperam (mudam junto com a lista)
-        if (settling) return
-        val fadeText = fadeCounts; fadeCounts = false
-        val all = filters()
-        // O filtro escolhido sumiu (pasta removida): volta para All
-        val keys = all.map { it.key }.toSet()
-        if (adapter.filter.key !in keys || adapter.multi.any { it.key !in keys })
-            adapter.setFilters(if (adapter.filter.key !in keys) Filter.ALL else adapter.filter, adapter.multi.filter { it.key in keys })
-        val lyricsDone = tracks.all { it.lyricsRead }
-        val counts = adapter.counts(all)
-        val pct = infoPercent()
-        val chosen = adapter.multi.map { it.key }
-        fun selected(f: Filter) = if (f.exclusive) adapter.multi.isEmpty() && adapter.filter.key == f.key else f.key in chosen
-        fun loading(f: Filter) = !scanning && f.slow && !lyricsDone
-
-        // Quais chips em cada fileira, na ordem
-        val top = all.withIndex().filter { (i, f) -> f.key !in chosen && !(f.hideEmpty && counts[i] == 0 && !loading(f) && !selected(f)) }
-        val bottom = chosen.mapNotNull { k -> all.withIndex().firstOrNull { it.value.key == k } }
-        val layoutSig = top.joinToString(",") { it.value.key } + "#" + bottom.joinToString(",") { it.value.key }
-        val newState = all.joinToString(",") { "${selected(it)}${loading(it)}" }
-        val structure = layoutSig != chipsSig
-        val stateChanged = newState != stateSig
-        val animate = libraryHeader.isLaidOut && chipsSig.isNotEmpty()
-        // Chips que chegam, saem, mudam de fileira ou de forma: os que ficam deslizam e alargam no
-        // lugar; os que chegam ou saem fazem fade. A troca de contagem durante a leitura não anima
-        if (animate && (structure || stateChanged)) for (row in listOf(chips, chips2)) {
-            android.transition.TransitionManager.beginDelayedTransition(row,
-                android.transition.AutoTransition().setDuration(300).setInterpolator(com.vidal.ttmldownloader.ui.Motion.spatial(300))
-                    .setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER))
-        }
-        chipsSig = layoutSig
-        stateSig = newState
-        chipPct.clear()
-        chipCount.clear()
-        fun bind(i: Int, f: Filter): View {
-            val c = made.getOrPut(f.key) { Chip() }
-            val sel = selected(f)
-            val load = loading(f)
-            c.setSelected(sel, animate)
-            c.setLoading(load)
-            val label = "${f.label}  ${nf.format(counts[i])}"
-            if (fadeText) ui.setTextFade(c.label, label) else c.label.text = label
-            chipCount += i to c.label
-            c.pct?.let { it.text = pct?.let { p -> "$p%" } ?: ""; chipPct += it }
-            c.view.contentDescription = (if (load) "${f.label}, ${nf.format(counts[i])} so far, checking files" + (pct?.let { ", $it percent" } ?: "") else f.label) +
-                if (sel) ", selected" else ""
-            c.view.setOnClickListener {
-                it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                val on = selected(f)
-                when {
-                    // All, With lyrics, Missing: um por vez; tocar no escolhido volta para All
-                    f.exclusive -> adapter.setFilters(if (on) Filter.ALL else f, emptyList())
-                    // Escolhido: desmarca (sem nenhum, All)
-                    on -> adapter.setFilters(Filter.ALL, adapter.multi.filter { m -> m.key != f.key })
-                    else -> adapter.setFilters(Filter.ALL, adapter.multi + f)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ChipItem(
+    filter: Filter,
+    count: Int,
+    selected: Boolean,
+    loading: Boolean,
+    infoPercent: Int?,
+    countAlpha: Float,
+    nf: NumberFormat,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val view = LocalView.current
+    val fg = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant
+    val desc = (if (loading) "${filter.label}, ${nf.format(count)} so far, checking files" + (infoPercent?.let { ", $it percent" } ?: "") else filter.label) +
+        if (selected) ", selected" else ""
+    FilterChip(
+        selected = selected,
+        onClick = {
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onClick()
+        },
+        shape = RoundedCornerShape(12.dp),
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = Color.Transparent,
+            labelColor = colors.onSurfaceVariant,
+            iconColor = colors.onSurfaceVariant,
+            selectedContainerColor = colors.secondaryContainer,
+            selectedLabelColor = colors.onSecondaryContainer,
+            selectedLeadingIconColor = colors.onSecondaryContainer,
+            selectedTrailingIconColor = colors.onSecondaryContainer,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = colors.outline,
+            selectedBorderColor = Color.Transparent,
+            borderWidth = 1.dp,
+            selectedBorderWidth = 0.dp,
+        ),
+        leadingIcon = if (selected) {
+            { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(16.dp)) }
+        } else null,
+        trailingIcon = if (loading) {
+            {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LoadingIndicator(modifier = Modifier.size(16.dp), color = fg.copy(alpha = 0.75f))
+                    if (infoPercent != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "$infoPercent%",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = fg.copy(alpha = 0.75f),
+                        )
+                    }
                 }
-                header.renderLibrary()
             }
-            return c.view
-        }
-        fun place(row: LinearLayout, items: List<IndexedValue<Filter>>) {
-            val views = items.map { (i, f) -> bind(i, f) }
-            val same = row.childCount == views.size && views.withIndex().all { (k, v) -> row.getChildAt(k) === v }
-            if (same) return
-            row.removeAllViews()
-            for (v in views) {
-                (v.parent as? ViewGroup)?.removeView(v)
-                row.addView(v, ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = ui.dp(8) })
+        } else null,
+        label = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    filter.label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    nf.format(count),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    modifier = Modifier.alpha(countAlpha),
+                )
             }
-        }
-        place(chips, top)
-        place(chips2, bottom)
-        ui.expand(chips2Row, bottom.isNotEmpty())
-    }
-
-    /** Próxima atualização (a do fim do scan): os números dos chips trocam com fade. */
-    var fadeCounts = false
-
-    /** O que os chips mostram agora (quais chips em cada fileira); muda = os chips mudam de lugar. */
-    var chipsSig = ""
-
-    /** Textos da porcentagem da leitura nos chips lentos (atualizados no lugar). */
-    val chipPct = mutableListOf<TextView>()
-
-    /** Texto de cada chip com o número (índice do filtro), trocado no lugar quando só ele muda. */
-    val chipCount = mutableListOf<Pair<Int, TextView>>()
-
-    /** Quanto da leitura em segundo plano já foi (0 a 99), ou nulo sem leitura. */
-    fun infoPercent(): Int? = with(a) { InfoJob.percent() }
-
-    var chipsPending = false
-
-    /** Atualiza os chips no máximo a cada 300 ms (refazer os chips a cada mudança de status pesava). */
-    fun scheduleChips(): Unit = with(a) {
-        if (chipsPending) return
-        chipsPending = true
-        list.postDelayed({ chipsPending = false; if (!isDestroyed) renderChips() }, 300)
-    }
+        },
+        modifier = modifier.semantics { contentDescription = desc },
+    )
 }
