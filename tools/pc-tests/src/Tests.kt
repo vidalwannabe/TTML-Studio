@@ -793,6 +793,10 @@ private fun testConvert() {
         eq(back[1].bgText, "(yeah)", "fundo no LRC")
         eq(LrcInfo.of(r.text).sync, Sync.WORD, "tempos por palavra")
     }
+    test("Agente type=\"other\" (v2000, do Apple Music) fica no meio, como o grupo") {
+        val t = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"><head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"><ttm:name type=\"full\">A</ttm:name></ttm:agent><ttm:agent type=\"other\" xml:id=\"v2000\"/></metadata></head><body><div><p begin=\"1.000\" end=\"2.000\" ttm:agent=\"v1\">One</p><p begin=\"3.000\" end=\"4.000\" ttm:agent=\"v2000\">All</p></div></body></tt>"
+        eq(LyricsTimeline.parseText("x.ttml", t).map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.CENTER))
+    }
     test("Caso 2, linhas que se cruzam fora de ordem no arquivo: sem tempos fica na ordem de tempo") {
         val raw = head + "<div begin=\"50.000\" end=\"70.000\"><p begin=\"60.000\" end=\"64.000\" ttm:agent=\"v1\">Line A</p><p begin=\"59.000\" end=\"61.000\" ttm:agent=\"v2\">Line B</p></div></body></tt>"
         val s = std(raw)

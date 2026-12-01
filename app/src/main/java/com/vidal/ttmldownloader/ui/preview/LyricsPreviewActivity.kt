@@ -225,6 +225,17 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var askReplace by mutableStateOf(false)
     private var showTitle by mutableStateOf(false)
 
+    // A tela só aparece pronta ([waitUntilReady]): título da tag lido, capa carregada (ou sem capa) e
+    // o lado da capa já medido pelos textos. Antes, ela aparecia e trocava o título, a capa entrava e
+    // encolhia. [shown]: já apareceu (só depois disso as trocas têm fade)
+    private var titleReady = false
+    private var coverReady = false
+    private var sideReady = false
+    private var shown by mutableStateOf(false)
+
+    /** Linha em que a tela fica: a do momento ou, com linhas que se cruzam, a de cima ainda cantada. */
+    private var scrollLine by mutableIntStateOf(-2)
+
     private val tick = object : Runnable {
         override fun run() {
             update()
@@ -254,7 +265,10 @@ class LyricsPreviewActivity : ComponentActivity() {
         // Título do nome do arquivo até a tag chegar ([loadTagTitle])
         title = intent.getStringExtra("title") ?: ""
         loadCover()
-        loadTagTitle(audio)
+        // Título da tag: com a música no índice do Android (MediaStore), ele já vem pronto; sem ele,
+        // o arquivo de música é aberto para ler a tag ([loadTagTitle])
+        val indexed = intent.getStringExtra("tagTitle")?.takeIf { it.isNotBlank() }
+        if (indexed != null) { title = indexed; titleReady = true } else loadTagTitle(audio)
 
         playback = if (follow) RemotePlayback(followed!!.controller!!) else try {
             LocalPlayback(MediaPlayer().apply {
@@ -274,6 +288,25 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
         val look = Appearance.load(this)
         setContent { AppTheme(look) { Screen() } }
+        waitUntilReady()
+    }
+
+    /**
+     * Segura o primeiro desenho da tela até ela estar pronta ([titleReady], [coverReady],
+     * [sideReady]), no máximo 800 ms: a tela aparece já com o título, a capa e o tamanho certos.
+     */
+    private fun waitUntilReady() {
+        val content = findViewById<android.view.View>(android.R.id.content)
+        val start = SystemClock.uptimeMillis()
+        content.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                val ready = (titleReady && coverReady && sideReady) || SystemClock.uptimeMillis() - start > 800
+                if (!ready) return false
+                content.viewTreeObserver.removeOnPreDrawListener(this)
+                shown = true
+                return true
+            }
+        })
     }
 
     /**
@@ -302,18 +335,19 @@ class LyricsPreviewActivity : ComponentActivity() {
                     r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
                 } finally { r.release() }
             } catch (_: Exception) { null }
-            if (tag != null) runOnUiThread { if (!isDestroyed) title = tag }
+            runOnUiThread { if (!isDestroyed) { if (tag != null) title = tag; titleReady = true } }
         }.start()
     }
 
     /** Capa do álbum (a mesma da lista, num tamanho maior); sem capa, o ícone de música. */
     private fun loadCover() {
-        val key = intent.getStringExtra("albumKey") ?: run { coverMissing = true; return }
+        val key = intent.getStringExtra("albumKey") ?: run { coverMissing = true; coverReady = true; return }
         val px = (COVER_DP * resources.displayMetrics.density).toInt()
         CoverLoader(this, px).loadBitmap(key, tree, intent.getStringExtra("coverId"), audioId,
             mediaId = intent.getLongExtra("mediaId", -1L).takeIf { it >= 0 && Track.useTags }) { bmp ->
             if (isDestroyed) return@loadBitmap
             if (bmp != null) cover = bmp else coverMissing = true
+            coverReady = true
         }
     }
 
@@ -378,6 +412,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         lines = l
         models = l.map { LineModel.of(it) }
         current = -2
+        scrollLine = -2
         sung = -1
         fills = null
     }
@@ -409,6 +444,18 @@ class LyricsPreviewActivity : ComponentActivity() {
         val pos = real - offsetMs
         val idx = LyricsTimeline.currentLine(lines, pos)
         if (idx != current) { current = idx; sung = -1; fills = if (animate) FloatArray(0) else null }
+        // Linhas que se cruzam (a seguinte começa antes de a de cima acabar, comum em duetos e vozes
+        // em linha própria): a tela fica na de cima até ela acabar, em vez de rolar para a última
+        var top = idx
+        var j = idx - 1
+        while (j >= 0 && idx - j <= 4) {
+            val l = lines[j]
+            val s = l.startMs; val e = l.endMs
+            if (!l.isGap && s != null && e != null && s <= pos && pos < e) top = j
+            else if (!l.isGap) break
+            j--
+        }
+        if (top != scrollLine) scrollLine = top
         val line = lines.getOrNull(idx) ?: return
         if (line.words.isEmpty()) return
         if (animate) { fills = fillsOf(line, pos); return }
@@ -644,7 +691,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumedNow = true
-        handler.post(tick)
+        // Sem player (arquivo que não toca), nada muda na tela: o relógio não roda
+        if (playback != null) handler.post(tick)
         if (playerChangedWhileAway) { playerChangedWhileAway = false; onPlayerChanged(NowPlaying.current) }
     }
 
@@ -840,20 +888,23 @@ class LyricsPreviewActivity : ComponentActivity() {
         var column by remember { mutableStateOf<LayoutCoordinates?>(null) }
         var titleLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
         var pillBottom by remember { mutableStateOf<Float?>(null) }
-        // Lado da capa pelos textos já medidos (a medida seguinte usa o lado novo)
-        LaunchedEffect(pillBottom, titleLayout?.lineCount) {
+        // Lado da capa pelos textos já medidos (a medida seguinte usa o lado novo; com o lado
+        // estável, a tela pode aparecer)
+        LaunchedEffect(pillBottom, titleLayout?.lineCount, side) {
             val pb = pillBottom ?: return@LaunchedEffect
             val tl = titleLayout ?: return@LaunchedEffect
             val extra = if (tl.lineCount == 1) tl.getLineBottom(0) - tl.getLineTop(0) else 0f
             val px = pb + extra
             val next = with(density) { px.toDp() }.coerceIn(72.dp, maxOf(72.dp, width * 0.45f))
-            if (abs((next - side).value) > 1f) side = next
+            if (abs((next - side).value) > 1f) side = next else sideReady = true
         }
         val info = loaded
+        // Sem pills (sem letra), o lado da capa é o padrão: nada a medir
+        LaunchedEffect(info?.text == null) { if (info?.text == null) sideReady = true }
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, top = 6.dp, end = 20.dp, bottom = 10.dp), verticalAlignment = Alignment.Top) {
             // Capa sempre num quadrado de cantos arredondados
             Box(Modifier.size(side).clip(RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
-                Crossfade(cover, animationSpec = tween(180), label = "cover") { bmp ->
+                Crossfade(cover, animationSpec = if (shown) tween(180) else snap(), label = "cover") { bmp ->
                     if (bmp != null) {
                         Image(bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     } else if (coverMissing) {
@@ -865,7 +916,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             }
             Spacer(Modifier.width(13.dp))
             Column(Modifier.weight(1f).onGloballyPositioned { column = it }) {
-                Crossfade(title, animationSpec = tween(180), label = "title") { t ->
+                Crossfade(title, animationSpec = if (shown) tween(180) else snap(), label = "title") { t ->
                     BasicText(
                         t,
                         style = MaterialTheme.typography.headlineMediumEmphasized.copy(
@@ -948,9 +999,9 @@ class LyricsPreviewActivity : ComponentActivity() {
         val fadePx = with(density) { 28.dp.toPx() }
         val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
         val listAlpha = remember { Animatable(1f) }
-        // Linha do momento mudou (ou o slider foi solto): a letra desliza até ela
-        LaunchedEffect(current, settleRequest) {
-            val idx = current
+        // A linha da tela mudou (ou o slider foi solto): a letra desliza até ela
+        LaunchedEffect(scrollLine, settleRequest) {
+            val idx = scrollLine
             if (idx < 0 || swapping) return@LaunchedEffect
             val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
             if (item != null) list.animateScrollBy(item.offset - gap, spatial)
@@ -966,7 +1017,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             pendingLines?.let { showLines(it) }
             pendingLines = null
             setOffset(0)
-            val idx = current
+            val idx = scrollLine
             if (idx >= 0) { list.scrollToItem(idx); list.scrollBy(-gap) } else list.scrollToItem(0)
             listAlpha.animateTo(1f, tween(220))
         }
@@ -1044,8 +1095,10 @@ class LyricsPreviewActivity : ComponentActivity() {
                 .padding(vertical = 10.dp),
         ) {
             val style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 1.3.em)
-            m.main?.let { KaraokeText(it, style, base, wordColor, if (fillNow) colors.primary else null, dim = false) }
-            m.bg?.let { KaraokeText(it, style.copy(fontSize = 22.sp * 0.78f), base, wordColor, if (fillNow) colors.primary else null, dim = true) }
+            // A parte só é montada de novo quando a cor ou a palavra cantada muda ([wordKey])
+            val wordKey = if (wordColor != null) wordPos else null
+            m.main?.let { KaraokeText(it, style, base, wordColor, wordKey, if (fillNow) colors.primary else null, dim = false) }
+            m.bg?.let { KaraokeText(it, style.copy(fontSize = 22.sp * 0.78f), base, wordColor, wordKey, if (fillNow) colors.primary else null, dim = true) }
             for (extra in m.extras) {
                 Text(
                     extra.text, style = style.copy(fontSize = 22.sp * 0.7f), color = colors.onSurfaceVariant.copy(alpha = 0.85f),
@@ -1062,9 +1115,9 @@ class LyricsPreviewActivity : ComponentActivity() {
      * vocal de fundo ([dim]) fica mais fraco nas duas camadas.
      */
     @Composable
-    private fun KaraokeText(part: Part, style: TextStyle, base: Color, wordColor: ((Int) -> Color)?, fill: Color?, dim: Boolean) {
+    private fun KaraokeText(part: Part, style: TextStyle, base: Color, wordColor: ((Int) -> Color)?, wordKey: Long?, fill: Color?, dim: Boolean) {
         val fade = if (dim) 0.6f else 1f
-        val text = remember(part, base, wordColor) {
+        val text = remember(part, base, wordKey) {
             buildAnnotatedString {
                 append(part.text)
                 if (wordColor != null) for ((k, r) in part.ranges) addStyle(SpanStyle(color = wordColor(k).let { it.copy(alpha = it.alpha * fade) }), r[0], r[1])
@@ -1293,6 +1346,8 @@ class LyricsPreviewActivity : ComponentActivity() {
             .putExtra("lyricsName", if (t.ttmlId != null) t.ttmlFile else if (t.lrcId != null) t.lrcFile else "")
             .putExtra("dir", t.dirId)
             .putExtra("title", t.shownTitle)
+            // Título da tag já lido pelo índice do Android (com "Group using tags"): a tela não abre o arquivo para ler
+            .putExtra("tagTitle", t.media?.title)
             .putExtra("mediaId", t.media?.id ?: -1L)
             .putExtra("album", t.folder)
             // Capa do álbum, para o topo da tela de letra

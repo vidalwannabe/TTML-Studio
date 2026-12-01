@@ -26,7 +26,8 @@ object LyricsMerge {
     private val AGENT = Regex("""\bttm:agent="([^"]+)"""")
     private val AGENT_DECL_ANY = Regex("""<ttm:agent\b[^>]*/>|<ttm:agent\b[^>]*>.*?</ttm:agent>""", RegexOption.DOT_MATCHES_ALL)
     private val XML_ID = Regex("""\bxml:id="([^"]+)"""")
-    private val GROUP_DECL = Regex("""<ttm:agent\b[^>]*\btype="group"[^>]*>""")
+    /** Agente de grupo declarado: type="group" ou "other" (o do Apple Music), como em [LyricsTimeline]. */
+    private val GROUP_DECL = Regex("""<ttm:agent\b[^>]*\btype="(?:group|other)"[^>]*>""")
     private val TT_OPEN = Regex("""<tt\b[^>]*>""")
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")

@@ -102,19 +102,22 @@ object LyricsTimeline {
         val prepared = TtmlPrep.prepare(raw)
         val text = String(TtmlStandard.standardize(prepared.toByteArray(Charsets.UTF_8)).data, Charsets.UTF_8)
 
-        // Quem canta: tipo de cada agente do <head> e a ordem das pessoas (1ª à esquerda, 2ª à direita…)
+        // Quem canta: tipo de cada agente do <head> e a ordem das pessoas (1ª à esquerda, 2ª à direita…).
+        // Grupo: type="group" ou type="other" (o Apple Music usa "other", com o id v2000, para vozes
+        // de várias pessoas): fica no meio, como o grupo
+        fun isGroup(type: String?) = type == "group" || type == "other"
         val types = mutableMapOf<String, String>()
         val persons = mutableListOf<String>()
         for (m in AGENT_DECL.scan(text)) {
             val id = XML_ID.find(m.groupValues[1])?.groupValues?.get(1) ?: continue
             val type = TYPE.find(m.groupValues[1])?.groupValues?.get(1) ?: "person"
             types[id] = type
-            if (type != "group" && id !in persons) persons += id
+            if (!isGroup(type) && id !in persons) persons += id
         }
-        for (m in AGENT_ATTR.scan(text)) { val id = m.groupValues[1]; if (types[id] != "group" && id !in persons) persons += id }
+        for (m in AGENT_ATTR.scan(text)) { val id = m.groupValues[1]; if (!isGroup(types[id]) && id !in persons) persons += id }
         fun sideOf(agent: String?): Side = when {
             agent == null -> Side.LEFT
-            types[agent] == "group" -> Side.CENTER
+            isGroup(types[agent]) -> Side.CENTER
             else -> if (persons.indexOf(agent).coerceAtLeast(0) % 2 == 1) Side.RIGHT else Side.LEFT
         }
 
