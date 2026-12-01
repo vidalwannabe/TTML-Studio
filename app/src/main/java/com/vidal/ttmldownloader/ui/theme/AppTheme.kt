@@ -1,6 +1,7 @@
 package com.vidal.ttmldownloader.ui.theme
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import androidx.activity.ComponentActivity
@@ -21,23 +22,25 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import com.vidal.ttmldownloader.ui.Palette
 
 /**
- * Tema das telas em Compose (port para o Material 3 Expressive). Componentes, formas, movimento e
- * tipografia são os do M3 Expressive como vêm, com a Roboto Flex nos títulos e números ([AppFonts]). As cores saem das mesmas preferências que o
- * [Palette] das telas em Views usa (Settings › Appearance), para as duas partes combinarem
- * durante a transição:
+ * Tema das telas em Compose (Material 3 Expressive). Componentes, formas, movimento e tipografia
+ * são os do M3 Expressive, com a Roboto Flex nos títulos e números ([AppFonts]). As cores vêm
+ * das preferências em Settings › Appearance (`theme`, `dynamic`, `black`):
  * - Dynamic colors ligado (Android 12+): as cores do papel de parede;
- * - desligado: o esquema fixo da cor do ícone, com os mesmos valores do [Palette];
+ * - desligado: o esquema fixo da cor do ícone;
  * - Pure black: no modo escuro, fundo preto puro (telas AMOLED).
  */
 data class Appearance(val theme: String, val dynamic: Boolean, val black: Boolean) {
     companion object {
+        /** Preferência do tema: "system" (padrão), "light" ou "dark". */
+        const val THEME = "theme"
+
         fun load(ctx: Context): Appearance {
             val p = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
-            return Appearance(p.getString(Palette.THEME, "system") ?: "system", p.getBoolean("dynamic", false), p.getBoolean("black", false))
+            return Appearance(p.getString(THEME, "system") ?: "system", p.getBoolean("dynamic", false), p.getBoolean("black", false))
         }
     }
 }
@@ -50,28 +53,53 @@ fun Appearance.isDark(): Boolean = when (theme) {
     else -> isSystemInDarkTheme()
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-fun AppTheme(appearance: Appearance, content: @Composable () -> Unit) {
-    val dark = appearance.isDark()
-    val ctx = LocalContext.current
+/** Modo escuro síncrono fora da composição (usado no `onCreate` antes de `setContent`). */
+fun Appearance.isDarkSync(ctx: Context): Boolean = when (theme) {
+    "light" -> false
+    "dark" -> true
+    else -> (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+}
+
+private fun resolveTheme(ctx: Context, appearance: Appearance, dark: Boolean): Pair<ColorScheme, AppSurfaces> {
     var scheme = when {
         appearance.dynamic && Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
         dark -> DarkFixed
         else -> LightFixed
     }
     if (dark && appearance.black) scheme = scheme.pureBlack()
-    // Barras do sistema transparentes, com os ícones claros ou escuros conforme o tema do app (que
-    // pode ser diferente do tema do sistema)
-    val activity = LocalActivity.current as? ComponentActivity
-    LaunchedEffect(activity, dark) {
-        val style = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT) { dark }
-        activity?.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
-    }
     val surfaces = when {
         !dark -> AppSurfaces(scheme.surfaceContainer, scheme.surfaceContainerLowest, scheme.surfaceContainerHigh, scheme.surfaceContainerLow)
         appearance.black -> AppSurfaces(Color.Black, scheme.surfaceContainer, scheme.surfaceContainerHighest, scheme.surfaceContainerLow)
         else -> AppSurfaces(scheme.surface, scheme.surfaceContainerHigh, scheme.surfaceContainerHighest, scheme.surfaceContainer)
+    }
+    return scheme to surfaces
+}
+
+/**
+ * Configura barras transparentes e cor de fundo da janela antes do primeiro frame (`setContent`),
+ * evitando que a nova tela pinte o fundo padrão ou mude as barras durante a transição.
+ */
+fun prepareWindow(activity: ComponentActivity, appearance: Appearance) {
+    val dark = appearance.isDarkSync(activity)
+    val style = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT) { dark }
+    activity.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    val (_, surfaces) = resolveTheme(activity, appearance, dark)
+    activity.window.decorView.setBackgroundColor(surfaces.screen.toArgb())
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun AppTheme(appearance: Appearance, content: @Composable () -> Unit) {
+    val dark = appearance.isDark()
+    val ctx = LocalContext.current
+    val (scheme, surfaces) = remember(ctx, appearance, dark) { resolveTheme(ctx, appearance, dark) }
+    // Barras do sistema transparentes, com os ícones claros ou escuros conforme o tema do app (que
+    // pode ser diferente do tema do sistema)
+    val activity = LocalActivity.current as? ComponentActivity
+    LaunchedEffect(activity, dark, surfaces.screen) {
+        val style = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT) { dark }
+        activity?.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        activity?.window?.decorView?.setBackgroundColor(surfaces.screen.toArgb())
     }
     val tones = if (dark) DarkTones else LightTones
     val fonts = remember(ctx) { AppFonts.load(ctx.applicationContext.assets) }
@@ -81,15 +109,15 @@ fun AppTheme(appearance: Appearance, content: @Composable () -> Unit) {
 }
 
 /**
- * Fundos das telas do app, os mesmos papéis que o [Palette] usa nas telas em Views: [screen] (por
- * trás dos cartões), [card] (cartões e linhas dos grupos, destacados do fundo), [inset]
- * (preenchimentos dentro dos cartões, como as linhas das pastas) e [dock] (cartão flutuante).
+ * Fundos das telas do app: [screen] (por trás dos cartões), [card] (cartões e linhas dos grupos,
+ * destacados do fundo), [inset] (preenchimentos dentro dos cartões, como as linhas das pastas) e
+ * [dock] (cartão flutuante).
  */
 data class AppSurfaces(val screen: Color, val card: Color, val inset: Color, val dock: Color = card)
 
 val LocalAppSurfaces = staticCompositionLocalOf { AppSurfaces(Color.Unspecified, Color.Unspecified, Color.Unspecified) }
 
-/** Tons fixos de status (sincronia, aviso, instrumental): os mesmos do [Palette]. */
+/** Tons fixos de status (sincronia, aviso, instrumental). */
 data class AppTones(
     val success: Color,
     val successContainer: Color,
@@ -133,8 +161,8 @@ private fun ColorScheme.pureBlack() = copy(
     surfaceContainerLowest = Color.Black,
 )
 
-// Esquema fixo gerado da cor do ícone (violeta #4F3BD6, magenta #B24ACB como terceiro tom): os
-// mesmos valores do Palette com Dynamic colors desligado
+// Esquema fixo gerado da cor do ícone (violeta #4F3BD6, magenta #B24ACB como terceiro tom)
+// com Dynamic colors desligado
 
 private val LightFixed = lightColorScheme(
     primary = Color(0xFF5B48C9),

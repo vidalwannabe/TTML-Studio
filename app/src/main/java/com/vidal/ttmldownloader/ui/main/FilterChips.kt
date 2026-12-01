@@ -29,9 +29,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +49,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
@@ -98,64 +101,65 @@ internal fun FilterChipRows(
     }
     val shownBottom = if (bottom.isNotEmpty()) bottom else lastBottom
 
-    val motion = MaterialTheme.motionScheme
-    // Mola média (~250 ms), perto dos 300 ms da 4.0; a média-baixa levava o dobro
-    val placeSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
-    val rowSpec = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
-    Column(Modifier.fillMaxWidth()) {
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(top, key = { it.key }) { f ->
-                val idx = indexByKey[f.key] ?: 0
-                val count = counts.getOrElse(idx) { 0 }
-                ChipItem(
-                    filter = f,
-                    count = count,
-                    selected = isSelected(f),
-                    loading = isLoading(f),
-                    infoPercent = infoPercent,
-                    countAlpha = { countFade.value },
-                    nf = nf,
-                    onClick = { onToggle(f) },
-                    modifier = Modifier.animateItem(
-                        fadeInSpec = motion.defaultEffectsSpec(),
-                        placementSpec = placeSpec,
-                        fadeOutSpec = tween(130),
-                    ),
-                )
-            }
-        }
-        AnimatedVisibility(
-            visible = bottom.isNotEmpty(),
-            enter = expandVertically(rowSpec, expandFrom = Alignment.Top) + fadeIn(tween(170)),
-            exit = shrinkVertically(rowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(130)),
-        ) {
+    // Molas firmes sem passagem de alvo para respostas rápidas ao toque
+    val placeSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, stiffness = 700f)
+    val rowSpec = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, stiffness = 700f)
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Column(Modifier.fillMaxWidth()) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 10.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = if (bottom.isNotEmpty()) 8.dp else 11.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(shownBottom, key = { "b:${it.key}" }) { f ->
+                items(top, key = { it.key }) { f ->
                     val idx = indexByKey[f.key] ?: 0
                     val count = counts.getOrElse(idx) { 0 }
                     ChipItem(
                         filter = f,
                         count = count,
-                        selected = true,
+                        selected = isSelected(f),
                         loading = isLoading(f),
                         infoPercent = infoPercent,
                         countAlpha = { countFade.value },
                         nf = nf,
                         onClick = { onToggle(f) },
                         modifier = Modifier.animateItem(
-                            fadeInSpec = motion.defaultEffectsSpec(),
+                            fadeInSpec = tween(120),
                             placementSpec = placeSpec,
-                            fadeOutSpec = tween(130),
+                            fadeOutSpec = tween(90),
                         ),
                     )
+                }
+            }
+            AnimatedVisibility(
+                visible = bottom.isNotEmpty(),
+                enter = expandVertically(rowSpec, expandFrom = Alignment.Top) + fadeIn(tween(120)),
+                exit = shrinkVertically(rowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(90)),
+            ) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 11.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(shownBottom, key = { "b:${it.key}" }) { f ->
+                        val idx = indexByKey[f.key] ?: 0
+                        val count = counts.getOrElse(idx) { 0 }
+                        ChipItem(
+                            filter = f,
+                            count = count,
+                            selected = true,
+                            loading = isLoading(f),
+                            infoPercent = infoPercent,
+                            countAlpha = { countFade.value },
+                            nf = nf,
+                            onClick = { onToggle(f) },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(120),
+                                placementSpec = placeSpec,
+                                fadeOutSpec = tween(90),
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -176,11 +180,10 @@ private fun ChipItem(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val motion = MaterialTheme.motionScheme
     val view = LocalView.current
-    val bg by animateColorAsState(if (selected) colors.secondaryContainer else Color.Transparent, motion.fastEffectsSpec(), label = "chip bg")
-    val fg by animateColorAsState(if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant, motion.fastEffectsSpec(), label = "chip fg")
-    val border by animateColorAsState(if (selected) Color.Transparent else colors.outline, motion.fastEffectsSpec(), label = "chip border")
+    val bg by animateColorAsState(if (selected) colors.secondaryContainer else Color.Transparent, tween(120), label = "chip bg")
+    val fg by animateColorAsState(if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant, tween(120), label = "chip fg")
+    val border by animateColorAsState(if (selected) Color.Transparent else colors.outline, tween(120), label = "chip border")
     val desc = (if (loading) "${filter.label}, ${nf.format(count)} so far, checking files" + (infoPercent?.let { ", $it percent" } ?: "") else filter.label) +
         if (selected) ", selected" else ""
     FilterChip(
@@ -248,7 +251,7 @@ private fun ChipItem(
             }
         },
         modifier = modifier
-            .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
+            .animateContentSize(spring(Spring.DampingRatioNoBouncy, stiffness = 700f))
             .semantics { contentDescription = desc },
     )
 }

@@ -327,7 +327,7 @@ internal fun PinnedLibraryHeader(
 
                 // Busca e ordenação
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 4.dp),
+                    Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
@@ -559,6 +559,7 @@ private fun SortDropdownMenu(
             )
             ButtonGroup(
                 overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+                expandedRatio = 0f,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxWidth().padding(4.dp),
             ) {
@@ -571,7 +572,7 @@ private fun SortDropdownMenu(
                             colors = dirColors,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             interactionSource = iAsc,
-                            modifier = Modifier.weight(1f).animateWidth(iAsc),
+                            modifier = Modifier.weight(1f),
                         ) {
                             Icon(painterResource(R.drawable.ic_arrow_up), contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -589,7 +590,7 @@ private fun SortDropdownMenu(
                             colors = dirColors,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             interactionSource = iDesc,
-                            modifier = Modifier.weight(1f).animateWidth(iDesc),
+                            modifier = Modifier.weight(1f),
                         ) {
                             Icon(painterResource(R.drawable.ic_arrow_down), contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))

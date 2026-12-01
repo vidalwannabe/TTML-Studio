@@ -8,9 +8,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -100,7 +102,6 @@ import com.vidal.ttmldownloader.model.MusicFolder
 import com.vidal.ttmldownloader.nowplaying.NowPlaying
 import com.vidal.ttmldownloader.scan.TagIndex
 import com.vidal.ttmldownloader.ui.NavDeadZone
-import com.vidal.ttmldownloader.ui.Palette
 import com.vidal.ttmldownloader.ui.UpdateDialog
 import com.vidal.ttmldownloader.ui.picker.FolderPickerActivity
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
@@ -109,6 +110,7 @@ import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.groupItemColors
 import com.vidal.ttmldownloader.ui.theme.groupItemShapes
+import com.vidal.ttmldownloader.ui.theme.prepareWindow
 import com.vidal.ttmldownloader.update.Updater
 import java.text.NumberFormat
 import java.util.Locale
@@ -137,7 +139,6 @@ class SettingsActivity : ComponentActivity() {
     override fun dispatchTouchEvent(e: MotionEvent): Boolean = !deadZone.swallow(e) && super.dispatchTouchEvent(e)
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private val nf: NumberFormat = NumberFormat.getIntegerInstance(Locale.US)
-    /** Peças em Views que o [Updater] ainda usa para o aviso de atualização. */
 
     // O que está na tela (gravado a cada mudança por [commit])
     private var lrcred by mutableStateOf(true)
@@ -196,6 +197,7 @@ class SettingsActivity : ComponentActivity() {
         autoUpdate = prefs.getBoolean("autoUpdate", false)
         shiftRange = prefs.getInt("shiftRange", 5)
         val look = Appearance.load(this)
+        prepareWindow(this, look)
         black = look.black
         theme = look.theme
         dynamic = look.dynamic
@@ -238,7 +240,7 @@ class SettingsActivity : ComponentActivity() {
             .putBoolean("autoUpdate", autoUpdate)
             .putInt("shiftRange", shiftRange)
             .putBoolean("black", black)
-            .putString(Palette.THEME, theme)
+            .putString(Appearance.THEME, theme)
             .putBoolean("dynamic", dynamic)
             .putBoolean("byTags", byTags)
             .putBoolean("animateLyrics", animateLyrics)
@@ -651,7 +653,7 @@ class SettingsActivity : ComponentActivity() {
             colors = CardDefaults.cardColors(containerColor = surfaces.card),
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         ) {
-            Column(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp).animateContentSize(motion.defaultSpatialSpec())) {
+            Column(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp)) {
                 if (folders.isEmpty()) {
                     Text(
                         "Choose where your music is. The app looks for .flac, .mp3, .m4a, .opus and .ogg files there and in every folder inside.",
@@ -693,8 +695,8 @@ class SettingsActivity : ComponentActivity() {
                 // As pastas formam um grupo (cantos de 18 dp nas pontas, 4 dp entre as linhas)
                 AnimatedVisibility(
                     visible = !collapsible || foldersExpanded,
-                    enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
-                    exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
+                    enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Top) + fadeIn(tween(160)),
+                    exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         folders.forEachIndexed { i, f ->

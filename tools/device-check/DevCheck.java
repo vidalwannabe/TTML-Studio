@@ -16,7 +16,8 @@ public class DevCheck {
         android.os.Looper.prepareMainLooper();
         String[] classes = {
             "com.vidal.ttmldownloader.info.TrackInfoReader", "com.vidal.ttmldownloader.lyrics.AppMark", "com.vidal.ttmldownloader.lyrics.Censor",
-            "com.vidal.ttmldownloader.lyrics.LrcInfo", "com.vidal.ttmldownloader.lyrics.LyricsFormat", "com.vidal.ttmldownloader.lyrics.LyricsShift",
+            "com.vidal.ttmldownloader.lyrics.LrcInfo", "com.vidal.ttmldownloader.lyrics.LyricsConvert", "com.vidal.ttmldownloader.lyrics.LyricsFormat",
+            "com.vidal.ttmldownloader.lyrics.LyricsMerge", "com.vidal.ttmldownloader.lyrics.LyricsShift",
             "com.vidal.ttmldownloader.lyrics.LyricsTimeline", "com.vidal.ttmldownloader.lyrics.TtmlInfo", "com.vidal.ttmldownloader.lyrics.TtmlPrep",
             "com.vidal.ttmldownloader.lyrics.TtmlStandard", "com.vidal.ttmldownloader.lyrics.Uncensor", "com.vidal.ttmldownloader.lyrics.WordLrc",
             "com.vidal.ttmldownloader.model.Track", "com.vidal.ttmldownloader.net.Lrclib", "com.vidal.ttmldownloader.net.LrcRedSearch",

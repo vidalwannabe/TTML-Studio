@@ -155,6 +155,10 @@ internal fun TrackList(
     val selecting = selectedKeys.isNotEmpty()
     // Mola média (~250 ms), perto dos 220 a 350 ms da 4.0; a média-baixa levava o dobro
     val placeSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+    val npState = rememberNowPlayingCardState(nowPlaying, allTracks, renderTick)
+    LaunchedEffect(npState.visible) {
+        if (!npState.visible) onNowPlayingHeightChanged(0)
+    }
 
     val flatItems = remember(tree) {
         val out = ArrayList<FlatItem>(tree.size)
@@ -184,22 +188,39 @@ internal fun TrackList(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 16.dp,
-            top = topDp + 4.dp,
+            top = topDp,
             end = 16.dp,
             bottom = maxOf(bottomDp + 4.dp, 100.dp),
         ),
     ) {
-        item(key = "now_playing") {
-            Box(Modifier.fillMaxWidth().onSizeChanged { onNowPlayingHeightChanged(it.height) }) {
-                NowPlayingCard(
-                    nowPlaying = nowPlaying,
-                    tracks = allTracks,
-                    byTags = byTags,
-                    renderTick = renderTick,
-                    covers = covers,
-                    onOpenLyrics = { t -> onOpenLyrics(t, true) },
-                    onDownloadOne = onDownloadOne,
-                )
+        item(key = "top_anchor") {
+            Spacer(Modifier.fillMaxWidth().height(1.dp))
+        }
+
+        if (npState.visible && npState.np != null && npState.track != null) {
+            item(key = "now_playing") {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .animateItem(
+                            fadeInSpec = tween(220),
+                            placementSpec = placeSpec,
+                            fadeOutSpec = tween(160),
+                        )
+                        .onSizeChanged { onNowPlayingHeightChanged(it.height) },
+                ) {
+                    NowPlayingCard(
+                        np = npState.np,
+                        track = npState.track,
+                        tracks = allTracks,
+                        byTags = byTags,
+                        renderTick = renderTick,
+                        covers = covers,
+                        onDismiss = { npState.dismiss(it) },
+                        onOpenLyrics = { t -> onOpenLyrics(t, true) },
+                        onDownloadOne = onDownloadOne,
+                    )
+                }
             }
         }
 
@@ -219,7 +240,7 @@ internal fun TrackList(
                     val node = item.node
                     val (segIdx, segCount) = blockSegment(index, node)
                     val topGap = when {
-                        index == 0 -> 8.dp
+                        index == 0 -> 0.dp
                         segIdx == 0 -> 10.dp
                         else -> 3.dp
                     }

@@ -21,6 +21,7 @@ class AppFonts(
 ) {
     companion object {
         private const val FILE = "fonts/RobotoFlex.ttf"
+        @Volatile private var cached: AppFonts? = null
 
         @OptIn(ExperimentalTextApi::class)
         private fun flex(assets: AssetManager, weight: Int, width: Float): FontFamily = FontFamily(
@@ -30,7 +31,8 @@ class AppFonts(
             ),
         )
 
-        fun load(assets: AssetManager) = AppFonts(display = flex(assets, 800, 125f), numbers = flex(assets, 750, 100f))
+        fun load(assets: AssetManager): AppFonts =
+            cached ?: AppFonts(display = flex(assets, 800, 125f), numbers = flex(assets, 750, 100f)).also { cached = it }
     }
 }
 

@@ -27,26 +27,19 @@ data class ScanState(val running: Boolean = false, val found: Int = -1, val done
  * Antes, a procura rodava presa à MainActivity: com a tela recriada (tema trocado, app fechado
  * pelo Voltar e aberto de novo durante a procura), a tela nova não sabia da procura em andamento,
  * não achava lista guardada e começava outra do zero. Agora o estado fica aqui: a procura roda numa
- * thread própria, guarda a contagem atual e entrega o resultado em [Job.tracks]. A tela só se
- * reconecta ([listener]) e mostra o andamento.
+ * thread própria, guarda a contagem atual e entrega o resultado em [Job.tracks]. A tela só
+ * observa [state] e mostra o andamento.
  *
  * Um pedido durante outra procura não recomeça a que está rodando: agenda mais uma para depois
  * (as pastas podem ter mudado).
  */
 object ScanJob {
 
-    /** O que a tela faz quando a procura avança ou termina. Fica null com a tela fechada. */
-    interface Listener {
-        fun onScanProgress()
-        fun onScanDone(r: Scanner.Result, full: Boolean)
-    }
-
     @Volatile var running = false
         private set
     /** Músicas achadas até agora; -1 quando não há contagem para mostrar (lendo a lista guardada). */
     @Volatile var found = -1
         private set
-    var listener: Listener? = null
     private var again = false
     private var againFull = false
     private val doneSeq = AtomicLong(0L)
@@ -84,7 +77,6 @@ object ScanJob {
                             last = now
                             Job.main.post {
                                 if (running) _state.value = ScanState(running = true, found = found, done = _state.value.done)
-                                listener?.onScanProgress()
                             }
                         }
                     }
@@ -92,7 +84,6 @@ object ScanJob {
                 // A última contagem (o aviso a cada 80 ms podia pular as últimas músicas)
                 Job.main.post {
                     if (running) _state.value = ScanState(running = true, found = found, done = _state.value.done)
-                    listener?.onScanProgress()
                 }
             }
             val result: Scanner.Result = r ?: Scanner.Result(emptyList(), emptyMap(), 0, 0, listOf("music folders"))
@@ -111,7 +102,6 @@ object ScanJob {
                 running = false
                 found = -1
                 _state.value = ScanState(running = false, found = -1, done = ScanDone(doneSeq.incrementAndGet(), result, full))
-                listener?.onScanDone(result, full)
                 if (again) {
                     val f = againFull
                     again = false; againFull = false

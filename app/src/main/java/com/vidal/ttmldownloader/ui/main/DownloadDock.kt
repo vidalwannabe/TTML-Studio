@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -52,7 +51,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -123,34 +121,39 @@ internal fun DownloadDock(
     val extraSlidePx = with(LocalDensity.current) { 48.dp.roundToPx() }
 
     val running = jobState.running
-    var showReport by remember { mutableStateOf(jobState.finished && !running) }
-    LaunchedEffect(jobState.finished, running) {
-        if (!jobState.finished || running) {
-            showReport = false
-        } else if (!showReport) {
-            // Sem espera em 100%: o cartão passa direto para o relatório, como na 4.0
-            showReport = true
-        }
-    }
-
-    val panelMode = when {
+    val rawPanelMode = when {
         running -> Panel.PROGRESS
-        showReport -> Panel.REPORT
-        jobState.finished -> Panel.PROGRESS
+        jobState.finished -> Panel.REPORT
         activeKeys == CENSORED_ONLY && !scanning && hasFolders -> Panel.FIX
         else -> Panel.NONE
     }
-    val visible = hasFolders && (running || selectedCount > 0 || panelMode != Panel.NONE)
+    val visible = hasFolders && (running || selectedCount > 0 || rawPanelMode != Panel.NONE)
 
-    var shownSelected by remember { mutableIntStateOf(selectedCount) }
+    // Congela o conteúdo enquanto o cartão desliza para fora, evitando piscar os botões ao fechar
+    var lastPanelMode by remember { mutableStateOf(rawPanelMode) }
+    var lastSelectedCount by remember { mutableIntStateOf(selectedCount) }
+    var lastRunning by remember { mutableStateOf(running) }
     SideEffect {
-        if (selectedCount > 0) shownSelected = selectedCount
+        if (visible) {
+            lastPanelMode = rawPanelMode
+            lastSelectedCount = selectedCount
+            lastRunning = running
+        }
     }
+    val panelMode = if (visible) rawPanelMode else lastPanelMode
+    val shownSelected = if (visible) selectedCount else lastSelectedCount
+    val effRunning = if (visible) running else lastRunning
+
+    var displaySelected by remember { mutableIntStateOf(shownSelected.coerceAtLeast(1)) }
+    SideEffect {
+        if (shownSelected > 0) displaySelected = shownSelected
+    }
+    val labelSelected = if (shownSelected > 0) shownSelected else displaySelected
 
     AnimatedVisibility(
         visible = visible,
-        enter = slideInVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) { it + extraSlidePx },
-        exit = slideOutVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) { it + extraSlidePx },
+        enter = slideInVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) { it + extraSlidePx } + fadeIn(tween(180)),
+        exit = slideOutVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) { it + extraSlidePx } + fadeOut(tween(140)),
         modifier = modifier.fillMaxWidth().onSizeChanged { if (visible) onHeightChanged(it.height) },
     ) {
         DisposableEffect(Unit) {
@@ -166,21 +169,17 @@ internal fun DownloadDock(
                 shape = RoundedCornerShape(32.dp),
                 color = dockBg,
                 shadowElevation = 12.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(
-                        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
-                        // No relatório, o conteúdo fica preso no topo do cartão: ao abrir uma lista, o
-                        // cabeçalho sobe junto com a borda de cima, sem ser cortado. No resto, preso
-                        // embaixo (os botões não se mexem quando a seleção aparece ou some)
-                        alignment = if (panelMode == Panel.REPORT) Alignment.TopCenter else Alignment.BottomCenter,
-                    ),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Box(Modifier.fillMaxWidth().padding(12.dp)) {
                     AnimatedContent(
                         targetState = panelMode == Panel.REPORT,
-                        // O relatório começa a aparecer enquanto o progresso ainda some (sem o cartão vazio no meio)
-                        transitionSpec = { (fadeIn(tween(180, delayMillis = 40)) togetherWith fadeOut(tween(100))).using(SizeTransform(clip = false)) },
+                        // O relatório começa a aparecer enquanto o progresso ainda some; SizeTransform faz o contorno e a sombra acompanharem juntos
+                        transitionSpec = {
+                            (fadeIn(tween(160, delayMillis = 40)) togetherWith fadeOut(tween(90)))
+                                .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
+                        },
+                        contentAlignment = Alignment.TopCenter,
                         label = "dock report switch",
                     ) { isReport ->
                         if (isReport) {
@@ -196,25 +195,29 @@ internal fun DownloadDock(
                             )
                         } else {
                             Column(Modifier.fillMaxWidth()) {
-                                AnimatedContent(
-                                    targetState = panelMode,
-                                    transitionSpec = { (fadeIn(tween(150)) togetherWith fadeOut(tween(100))).using(SizeTransform(clip = false)) },
-                                    label = "dock top panel",
-                                ) { mode ->
-                                    when (mode) {
-                                        Panel.PROGRESS -> ProgressPanel(jobState, nf)
-                                        Panel.FIX -> FixCensoredCard(onClick = onConfirmFix)
-                                        else -> Spacer(Modifier.fillMaxWidth())
-                                    }
+                                AnimatedVisibility(
+                                    visible = panelMode == Panel.PROGRESS,
+                                    enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Top) + fadeIn(tween(140)),
+                                    exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Top) + fadeOut(tween(100)),
+                                ) {
+                                    ProgressPanel(jobState, nf)
                                 }
 
                                 AnimatedVisibility(
-                                    visible = selectedCount > 0 && !running,
-                                    enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Bottom) + fadeIn(tween(150)),
-                                    exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Bottom) + fadeOut(tween(110)),
+                                    visible = panelMode == Panel.FIX,
+                                    enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Top) + fadeIn(tween(140)),
+                                    exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Top) + fadeOut(tween(100)),
+                                ) {
+                                    FixCensoredCard(onClick = onConfirmFix)
+                                }
+
+                                AnimatedVisibility(
+                                    visible = shownSelected > 0 && !effRunning,
+                                    enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Top) + fadeIn(tween(140)),
+                                    exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Top) + fadeOut(tween(100)),
                                 ) {
                                     SelectionDockRow(
-                                        selectedCount = shownSelected,
+                                        selectedCount = labelSelected,
                                         onSurface = panelMode == Panel.FIX,
                                         nf = nf,
                                         onClear = onClearSelection,
@@ -224,12 +227,12 @@ internal fun DownloadDock(
                                 }
 
                                 DockButtonsRow(
-                                    running = running || jobState.finished,
+                                    running = effRunning || (visible && jobState.finished),
                                     stop = jobState.stop,
                                     paused = jobState.paused,
-                                    selectedCount = selectedCount,
+                                    selectedCount = shownSelected,
                                     nf = nf,
-                                    onDownloadClick = { if (running) onStopDownload() else onStartDownload() },
+                                    onDownloadClick = { if (effRunning) onStopDownload() else onStartDownload() },
                                     onPauseClick = onTogglePause,
                                     onDeleteClick = onDeleteLyrics,
                                 )
@@ -288,6 +291,7 @@ private fun SelectionDockRow(
         Spacer(Modifier.width(8.dp))
         ButtonGroup(
             overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+            expandedRatio = 0f,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             customItem(
@@ -301,7 +305,7 @@ private fun SelectionDockRow(
                         interactionSource = iAll,
                         colors = ButtonDefaults.filledTonalButtonColors(containerColor = btnBg, contentColor = fg),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.animateWidth(iAll).height(36.dp),
+                        modifier = Modifier.height(36.dp),
                     ) {
                         Text("Select all", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), maxLines = 1)
                     }
@@ -319,7 +323,7 @@ private fun SelectionDockRow(
                         interactionSource = iInv,
                         colors = ButtonDefaults.filledTonalButtonColors(containerColor = btnBg, contentColor = fg),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.animateWidth(iInv).height(36.dp),
+                        modifier = Modifier.height(36.dp),
                     ) {
                         Text("Invert", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), maxLines = 1)
                     }

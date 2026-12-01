@@ -84,6 +84,7 @@ import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.groupItemColors
 import com.vidal.ttmldownloader.ui.theme.groupItemShapes
+import com.vidal.ttmldownloader.ui.theme.prepareWindow
 import com.vidal.ttmldownloader.update.Updater
 import java.io.File
 import java.text.NumberFormat
@@ -109,7 +110,6 @@ class FolderPickerActivity : ComponentActivity() {
     override fun dispatchTouchEvent(e: MotionEvent): Boolean = !deadZone.swallow(e) && super.dispatchTouchEvent(e)
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private val nf = NumberFormat.getIntegerInstance(Locale.US)
-    /** Peças em Views que o [Updater] ainda usa para o aviso de atualização. */
     private val lister by lazy { FolderLister(contentResolver, File(filesDir, "folder_cache.json")) }
 
     private data class Level(val docId: String, val name: String)
@@ -153,6 +153,7 @@ class FolderPickerActivity : ComponentActivity() {
         draft = intent.getStringArrayListExtra(EXTRA_DRAFT)?.mapNotNull { MusicFolder.decode(it) }
         saved = (draft ?: MusicFolder.load(prefs)).map { it.docId }.toSet()
         val look = Appearance.load(this)
+        prepareWindow(this, look)
         setContent { AppTheme(look) { Screen(); UpdateDialog() } }
         // Abre direto na última pasta mãe, se o acesso a ela ainda existir
         val last = prefs.getString(MusicFolder.LAST_PARENT, null)?.let(Uri::parse)

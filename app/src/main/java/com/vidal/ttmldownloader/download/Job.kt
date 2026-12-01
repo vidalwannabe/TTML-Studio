@@ -131,12 +131,10 @@ object Job {
 
     fun notifyTrackChanged() {
         _state.value = snapshot(trackTick = trackSeq.incrementAndGet(), progressTick = progressSeq.get())
-        listener?.onTrackChanged()
     }
 
     fun notifyProgress() {
         _state.value = snapshot(trackTick = trackSeq.get(), progressTick = progressSeq.incrementAndGet())
-        listener?.onProgress()
     }
 
     private fun snapshot(trackTick: Long, progressTick: Long) = JobState(
@@ -153,12 +151,6 @@ object Job {
         progressTick = progressTick,
     )
 
-    /** O que a tela faz quando algo muda. Fica null quando a tela está fechada. */
-    interface Listener {
-        fun onTrackChanged()
-        fun onProgress()
-    }
-    var listener: Listener? = null
     var onNotify: (() -> Unit)? = null
 
     val main = Handler(Looper.getMainLooper())

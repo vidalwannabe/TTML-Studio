@@ -3,16 +3,12 @@ package com.vidal.ttmldownloader.ui.main
 import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -79,6 +75,51 @@ import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import kotlinx.coroutines.delay
 
+internal class NowPlayingCardState(
+    val visible: Boolean,
+    val np: NowPlayingTrack?,
+    val track: Track?,
+    val dismiss: (String) -> Unit,
+)
+
+@Composable
+internal fun rememberNowPlayingCardState(
+    nowPlaying: NowPlayingTrack?,
+    tracks: List<Track>,
+    renderTick: Long,
+): NowPlayingCardState {
+    var dismissedKey by remember { mutableStateOf<String?>(null) }
+    val matched = remember(nowPlaying?.key, tracks.size, renderTick) {
+        nowPlaying?.let { NowPlaying.match(it, tracks) }
+    }
+    LaunchedEffect(nowPlaying?.key) {
+        if (nowPlaying != null && nowPlaying.key != dismissedKey) dismissedKey = null
+    }
+    val wantShow = nowPlaying != null && nowPlaying.key != dismissedKey && matched != null
+    var lastNp by remember { mutableStateOf<NowPlayingTrack?>(null) }
+    var lastMatch by remember { mutableStateOf<Track?>(null) }
+    SideEffect {
+        if (wantShow) {
+            lastNp = nowPlaying
+            lastMatch = matched
+        }
+    }
+    val activeNp = if (wantShow) nowPlaying else lastNp
+    val activeMatch = if (wantShow) matched else lastMatch
+    var nullExpired by remember(nowPlaying?.key) { mutableStateOf(false) }
+    // Espera 1,5 s antes de esconder quando o player passa um instante sem faixa
+    LaunchedEffect(nowPlaying == null) {
+        if (nowPlaying == null) {
+            delay(1500)
+            nullExpired = true
+        } else {
+            nullExpired = false
+        }
+    }
+    val visible = wantShow || (nowPlaying == null && !nullExpired && activeNp != null && activeMatch != null && dismissedKey != activeNp.key)
+    return NowPlayingCardState(visible, activeNp, activeMatch) { dismissedKey = it }
+}
+
 /**
  * Cartão do Now playing no topo da lista (Settings › Tweaks › Now playing): capa em quadrado de
  * cantos arredondados, título, artista/álbum, player e estado da letra (ou botão Download). Tocar
@@ -87,146 +128,104 @@ import kotlinx.coroutines.delay
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun NowPlayingCard(
-    nowPlaying: NowPlayingTrack?,
+    np: NowPlayingTrack,
+    track: Track,
     tracks: List<Track>,
     byTags: Boolean,
     renderTick: Long,
     covers: CoverLoader,
+    onDismiss: (String) -> Unit,
     onOpenLyrics: (Track) -> Unit,
     onDownloadOne: (Track) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val motion = MaterialTheme.motionScheme
     val colors = MaterialTheme.colorScheme
-    val surfaces = LocalAppSurfaces.current
     val view = LocalView.current
 
-    var dismissedKey by remember { mutableStateOf<String?>(null) }
-    val matched = remember(nowPlaying?.key, tracks.size, renderTick) {
-        nowPlaying?.let { NowPlaying.match(it, tracks) }
+    val desc = "Now playing: ${np.title}" + (np.artist?.let { ", $it" } ?: "") + when {
+        track.hasLyrics -> ". Tap to see the lyrics"
+        else -> ". No lyrics yet"
     }
-    LaunchedEffect(nowPlaying?.key) {
-        if (nowPlaying != null && nowPlaying.key != dismissedKey) dismissedKey = null
-    }
-
-    val wantShow = nowPlaying != null && nowPlaying.key != dismissedKey && matched != null
-    var visible by remember { mutableStateOf(wantShow) }
-    // Espera 1,5 s antes de esconder quando o player passa um instante sem faixa
-    LaunchedEffect(wantShow, nowPlaying?.key) {
-        if (wantShow) {
-            visible = true
-        } else if (nowPlaying == null) {
-            delay(1500)
-            visible = false
-        } else {
-            visible = false
-        }
-    }
-
-    // Mantém os últimos dados válidos visíveis durante o encolhimento de saída
-    var lastNp by remember { mutableStateOf<NowPlayingTrack?>(null) }
-    var lastMatch by remember { mutableStateOf<Track?>(null) }
-    SideEffect {
-        if (nowPlaying != null && matched != null) {
-            lastNp = nowPlaying
-            lastMatch = matched
-        }
-    }
-    val shownNp = nowPlaying ?: lastNp
-    val shownMatch = matched ?: lastMatch
-
-    AnimatedVisibility(
-        visible = visible && shownNp != null && shownMatch != null,
-        // Mola média, perto dos 240 ms da 4.0
-        enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeIn(tween(180)),
-        exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeOut(tween(160)),
-    ) {
-        val np = shownNp ?: return@AnimatedVisibility
-        val track = shownMatch ?: return@AnimatedVisibility
-        val desc = "Now playing: ${np.title}" + (np.artist?.let { ", $it" } ?: "") + when {
-            track.hasLyrics -> ". Tap to see the lyrics"
-            else -> ". No lyrics yet"
-        }
-        val slidePx = with(LocalDensity.current) { 12.dp.roundToPx() }
-        Box(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-            Card(
-                onClick = { if (track.hasLyrics) onOpenLyrics(track) },
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
-                    .semantics { contentDescription = desc },
-            ) {
-                AnimatedContent(
-                    targetState = np,
-                    transitionSpec = {
-                        ((slideInHorizontally(motion.defaultSpatialSpec()) { slidePx } + fadeIn(motion.defaultEffectsSpec())) togetherWith
-                            (slideOutHorizontally(motion.fastEffectsSpec()) { -slidePx } + fadeOut(motion.fastEffectsSpec())))
-                            .using(SizeTransform(clip = false))
-                    },
-                    contentKey = { it.key },
-                    label = "now playing track",
-                ) { activeNp ->
-                    val currentTrack = remember(activeNp.key, tracks.size, renderTick) {
-                        NowPlaying.match(activeNp, tracks) ?: track
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        NowPlayingCover(activeNp, currentTrack, byTags, covers)
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Column(Modifier.weight(1f)) {
+    val slidePx = with(LocalDensity.current) { 12.dp.roundToPx() }
+    Box(modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        Card(
+            onClick = { if (track.hasLyrics) onOpenLyrics(track) },
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = desc },
+        ) {
+            AnimatedContent(
+                targetState = np,
+                transitionSpec = {
+                    ((slideInHorizontally(motion.defaultSpatialSpec()) { slidePx } + fadeIn(motion.defaultEffectsSpec())) togetherWith
+                        (slideOutHorizontally(motion.fastEffectsSpec()) { -slidePx } + fadeOut(motion.fastEffectsSpec())))
+                        .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
+                },
+                contentKey = { it.key },
+                label = "now playing track",
+            ) { activeNp ->
+                val currentTrack = remember(activeNp.key, tracks.size, renderTick) {
+                    NowPlaying.match(activeNp, tracks) ?: track
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NowPlayingCover(activeNp, currentTrack, byTags, covers)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    activeNp.title,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                                    color = colors.onSecondaryContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val sub = listOfNotNull(activeNp.artist, activeNp.album).joinToString("  ·  ")
+                                if (sub.isNotEmpty()) {
                                     Text(
-                                        activeNp.title,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
-                                        color = colors.onSecondaryContainer,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val sub = listOfNotNull(activeNp.artist, activeNp.album).joinToString("  ·  ")
-                                    if (sub.isNotEmpty()) {
-                                        Text(
-                                            sub,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                                            color = colors.onSecondaryContainer.copy(alpha = 0.8f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Text(
-                                        "Playing on " + (activeNp.appLabel ?: "another app"),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                                        color = colors.primary,
+                                        sub,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                        color = colors.onSecondaryContainer.copy(alpha = 0.8f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
-                                Spacer(Modifier.width(8.dp))
-                                FilledTonalIconButton(
-                                    onClick = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        dismissedKey = activeNp.key
-                                    },
-                                    shapes = IconButtonDefaults.shapes(shape = CircleShape),
-                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = colors.onSecondaryContainer.copy(alpha = 0.1f),
-                                        contentColor = colors.onSecondaryContainer,
-                                    ),
-                                    modifier = Modifier.size(36.dp),
-                                ) {
-                                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Close Now playing", modifier = Modifier.size(18.dp))
-                                }
+                                Text(
+                                    "Playing on " + (activeNp.appLabel ?: "another app"),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                    color = colors.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
                             }
-                            Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                                NowPlayingStatus(currentTrack, renderTick) { onDownloadOne(currentTrack) }
+                            Spacer(Modifier.width(8.dp))
+                            FilledTonalIconButton(
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onDismiss(activeNp.key)
+                                },
+                                shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = colors.onSecondaryContainer.copy(alpha = 0.1f),
+                                    contentColor = colors.onSecondaryContainer,
+                                ),
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_close), contentDescription = "Close Now playing", modifier = Modifier.size(18.dp))
                             }
+                        }
+                        Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            NowPlayingStatus(currentTrack, renderTick) { onDownloadOne(currentTrack) }
                         }
                     }
                 }

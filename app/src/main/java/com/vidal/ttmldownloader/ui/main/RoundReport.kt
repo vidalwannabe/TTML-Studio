@@ -35,10 +35,12 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +56,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
@@ -158,50 +161,52 @@ internal fun RoundReportContent(
             }
         }
 
-        FlowRow(
-            modifier = Modifier.padding(top = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (pill in pills) {
-                val open = reportCat == pill.label
-                val bg by animateColorAsState(if (open) pill.fg else pill.bg, motion.fastEffectsSpec(), label = "pill bg")
-                val fg by animateColorAsState(if (open) pill.bg else pill.fg, motion.fastEffectsSpec(), label = "pill fg")
-                val desc = "${pill.label}, ${nf.format(pill.count)}" + if (open) ", list open" else ""
-                Surface(
-                    onClick = {
-                        if (pill.count > 0) {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            onSelectCat(if (open) null else pill.label)
-                        }
-                    },
-                    enabled = pill.count > 0,
-                    shape = CircleShape,
-                    color = bg,
-                    modifier = Modifier.semantics { contentDescription = desc },
-                ) {
-                    val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
-                    Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (pill.format != null) {
-                            Text(pill.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg, maxLines = 1)
-                            if (pill.syncText != null) {
-                                Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
-                                Text(pill.syncText, style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.88f), maxLines = 1)
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            FlowRow(
+                modifier = Modifier.padding(top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (pill in pills) {
+                    val open = reportCat == pill.label
+                    val bg by animateColorAsState(if (open) pill.fg else pill.bg, motion.fastEffectsSpec(), label = "pill bg")
+                    val fg by animateColorAsState(if (open) pill.bg else pill.fg, motion.fastEffectsSpec(), label = "pill fg")
+                    val desc = "${pill.label}, ${nf.format(pill.count)}" + if (open) ", list open" else ""
+                    Surface(
+                        onClick = {
+                            if (pill.count > 0) {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                onSelectCat(if (open) null else pill.label)
                             }
-                            Text(
-                                "  ${nf.format(pill.count)}",
-                                style = pillText.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
-                                color = fg,
-                                maxLines = 1,
-                            )
-                        } else {
-                            Text(pill.label, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg, maxLines = 1)
-                            Text(
-                                "  ${nf.format(pill.count)}",
-                                style = pillText.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
-                                color = fg,
-                                maxLines = 1,
-                            )
+                        },
+                        enabled = pill.count > 0,
+                        shape = CircleShape,
+                        color = bg,
+                        modifier = Modifier.semantics { contentDescription = desc },
+                    ) {
+                        val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
+                        Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (pill.format != null) {
+                                Text(pill.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg, maxLines = 1)
+                                if (pill.syncText != null) {
+                                    Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
+                                    Text(pill.syncText, style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.88f), maxLines = 1)
+                                }
+                                Text(
+                                    "  ${nf.format(pill.count)}",
+                                    style = pillText.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                    color = fg,
+                                    maxLines = 1,
+                                )
+                            } else {
+                                Text(pill.label, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg, maxLines = 1)
+                                Text(
+                                    "  ${nf.format(pill.count)}",
+                                    style = pillText.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                                    color = fg,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
@@ -221,7 +226,10 @@ internal fun RoundReportContent(
             val activeCat = reportCat ?: lastCat ?: return@AnimatedVisibility
             AnimatedContent(
                 targetState = activeCat,
-                transitionSpec = { (fadeIn(tween(140, delayMillis = 70)) togetherWith fadeOut(tween(70))).using(SizeTransform(clip = false)) },
+                transitionSpec = {
+                    (fadeIn(tween(140, delayMillis = 70)) togetherWith fadeOut(tween(70)))
+                        .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
+                },
                 label = "report category",
             ) { cat ->
                 val items = categoryTracks(cat, combos)

@@ -21,13 +21,6 @@ data class InfoState(val reading: Boolean = false, val percent: Int? = null, val
  */
 object InfoJob {
 
-    /** O que a tela faz quando a leitura avança ou termina. Fica null com a tela fechada. */
-    interface Listener {
-        fun onInfoProgress()
-    }
-
-    var listener: Listener? = null
-
     /** Leitura em andamento (para o avanço nos chips e para passar um álbum aberto para a frente); null sem leitura. */
     @Volatile var reader: TrackInfoReader? = null
         private set
@@ -42,7 +35,6 @@ object InfoJob {
 
     private fun publish() {
         _state.value = InfoState(reading = reader != null, percent = percent(), tick = seq.incrementAndGet())
-        listener?.onInfoProgress()
     }
 
     /** Com mais letras que isto para ler, a leitura roda no serviço com notificação. */

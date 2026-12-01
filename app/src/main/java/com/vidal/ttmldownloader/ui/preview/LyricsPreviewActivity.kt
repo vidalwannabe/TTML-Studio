@@ -95,13 +95,14 @@ import com.vidal.ttmldownloader.scan.EmbeddedLyrics
 import com.vidal.ttmldownloader.scan.ScanJob
 import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.NavDeadZone
-import com.vidal.ttmldownloader.ui.Palette
 import com.vidal.ttmldownloader.ui.UpdateDialog
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
+import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import com.vidal.ttmldownloader.ui.theme.groupItemShapes
+import com.vidal.ttmldownloader.ui.theme.prepareWindow
 import com.vidal.ttmldownloader.update.Updater
 import com.vidal.ttmldownloader.util.SafeWrite
 import java.util.Locale
@@ -139,7 +140,6 @@ class LyricsPreviewActivity : ComponentActivity() {
     /** Toques que começam na barra de navegação não chegam ao app ([NavDeadZone]). */
     private val deadZone = NavDeadZone(this)
     override fun dispatchTouchEvent(e: MotionEvent): Boolean = !deadZone.swallow(e) && super.dispatchTouchEvent(e)
-    /** Peças em Views que o [Updater] ainda usa para o aviso de atualização. */
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private var playback: Playback? = null
@@ -248,6 +248,8 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val look = Appearance.load(this)
+        prepareWindow(this, look)
         tree = Uri.parse(intent.getStringExtra("tree") ?: "")
         audioId = intent.getStringExtra("audio") ?: ""
         lyricsId = intent.getStringExtra("lyrics") ?: ""
@@ -288,7 +290,6 @@ class LyricsPreviewActivity : ComponentActivity() {
             npStarted = NowPlaying.start(this)
             NowPlaying.addListener(npListener)
         }
-        val look = Appearance.load(this)
         setContent { AppTheme(look) { Screen(); UpdateDialog() } }
         waitUntilReady()
     }
@@ -1007,13 +1008,13 @@ class LyricsPreviewActivity : ComponentActivity() {
     @Composable
     private fun Pills(info: Loaded, modifier: Modifier, onPill: (LayoutCoordinates) -> Unit) {
         val text = info.text ?: return
-        val p = remember { Palette(this) }
+        val tones = LocalAppTones.current
         val colors = MaterialTheme.colorScheme
         val (container, content) = when {
             info.unreadable -> LocalAppSurfaces.current.inset to colors.onSurfaceVariant
-            info.words -> Color(p.successContainer) to Color(p.success)
-            info.synced -> Color(p.infoContainer) to Color(p.info)
-            else -> Color(p.warningContainer) to Color(p.warning)
+            info.words -> tones.successContainer to tones.success
+            info.synced -> tones.infoContainer to tones.info
+            else -> tones.warningContainer to tones.warning
         }
         // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
         val converted = info.hasFile && if (info.isTtml) AppMark.convertedTtml(text) else AppMark.convertedLrc(text)

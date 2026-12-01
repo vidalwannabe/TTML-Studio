@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -89,6 +90,7 @@ import com.vidal.ttmldownloader.ui.settings.SettingsActivity
 import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
+import com.vidal.ttmldownloader.ui.theme.prepareWindow
 import com.vidal.ttmldownloader.update.ReleaseNotes
 import com.vidal.ttmldownloader.update.Updater
 import com.vidal.ttmldownloader.util.CrashLog
@@ -107,7 +109,6 @@ class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private val nf: NumberFormat = NumberFormat.getIntegerInstance(Locale.US)
     private val handler = Handler(Looper.getMainLooper())
-    /** Peças em Views que o [Updater] ainda usa para o aviso de atualização. */
     private val deadZone = NavDeadZone(this)
     private lateinit var covers: CoverLoader
     private val library = Library()
@@ -143,6 +144,7 @@ class MainActivity : ComponentActivity() {
     private var pinTopRequest by mutableIntStateOf(0)
     private var listStateRef: LazyListState? = null
     private var npStarted by mutableStateOf(false)
+    private var npEnabled by mutableStateOf(false)
     private var npHeightPxRef = 0
     private var focusManagerRef: FocusManager? = null
     private var searchBounds = Rect.Zero
@@ -190,6 +192,8 @@ class MainActivity : ComponentActivity() {
         }
         CrashLog.install(this)
         appearance = Appearance.load(this)
+        prepareWindow(this, appearance)
+        npEnabled = prefs.getBoolean(NowPlaying.PREF, false) && NowPlaying.isGranted(this)
         covers = CoverLoader(this, CoverLoader.listSize(this))
         reloadFolders()
         if (!prefs.contains("groupAsked") && folders.isNotEmpty()) prefs.edit().putBoolean("groupAsked", true).apply()
@@ -233,6 +237,7 @@ class MainActivity : ComponentActivity() {
             pinTopUntil = SystemClock.uptimeMillis() + 1500
             pinTopRequest++
         }
+        npEnabled = prefs.getBoolean(NowPlaying.PREF, false) && NowPlaying.isGranted(this)
         npStarted = NowPlaying.start(this)
         val newTags = prefs.getBoolean("byTags", false)
         if (library.updateByTags(newTags)) {
@@ -251,10 +256,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        leftAtTop = listStateRef?.let {
-            (it.firstVisibleItemIndex == 0 && it.firstVisibleItemScrollOffset == 0) ||
-                (it.firstVisibleItemIndex == 1 && npHeightPxRef == 0 && it.firstVisibleItemScrollOffset == 0)
-        } == true
+        leftAtTop = listStateRef?.let { it.firstVisibleItemIndex <= 1 && it.firstVisibleItemScrollOffset == 0 } == true
         super.onStop()
         if (npStarted) {
             npStarted = false
@@ -721,12 +723,13 @@ class MainActivity : ComponentActivity() {
             if (SystemClock.uptimeMillis() < pinTopUntil) listState.scrollToItem(0)
         }
 
-        val scrolledPxState = remember {
+        val anchorPx = with(LocalDensity.current) { 1.dp.roundToPx() }
+        val scrolledPxState = remember(anchorPx) {
             derivedStateOf {
                 when (listState.firstVisibleItemIndex) {
                     0 -> listState.firstVisibleItemScrollOffset.toFloat()
-                    1 -> (npHeightPx + listState.firstVisibleItemScrollOffset).toFloat()
-                    2 -> (npHeightPx + firstRowHeightPx + listState.firstVisibleItemScrollOffset).toFloat()
+                    1 -> (anchorPx + listState.firstVisibleItemScrollOffset).toFloat()
+                    2 -> (anchorPx + (if (npHeightPx > 0) npHeightPx else firstRowHeightPx) + listState.firstVisibleItemScrollOffset).toFloat()
                     else -> Float.MAX_VALUE
                 }
             }
@@ -757,7 +760,7 @@ class MainActivity : ComponentActivity() {
                 byTags = byTags,
                 canSelect = !jobState.running,
                 renderTick = renderTick,
-                nowPlaying = if (npStarted) nowPlaying else null,
+                nowPlaying = if (npEnabled) nowPlaying else null,
                 covers = covers,
                 onNowPlayingHeightChanged = { h ->
                     npHeightPx = h
