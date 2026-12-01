@@ -142,6 +142,13 @@ class Library {
         all.filter { matches(it) }.forEach { selected += it.key }
     }
 
+    fun invertSelection(all: List<Track>) {
+        for (t in all) {
+            if (!matches(t)) continue
+            if (!selected.remove(t.key)) selected += t.key
+        }
+    }
+
     fun toggleSong(t: Track) {
         if (!selected.remove(t.key)) selected += t.key
     }

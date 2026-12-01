@@ -119,6 +119,10 @@ class MainActivity : ComponentActivity() {
     private var allTracks by mutableStateOf<List<Track>>(emptyList())
     private var rows by mutableStateOf<List<Library.Row>>(emptyList())
     private var selectedKeys by mutableStateOf<Set<String>>(emptySet())
+    private var closingKeys by mutableStateOf<Set<String>>(emptySet())
+    private var openingKey by mutableStateOf<String?>(null)
+    private val closeRunnables = HashMap<String, Runnable>()
+    private var openClearRunnable: Runnable? = null
     private var query by mutableStateOf("")
     private var currentSort by mutableStateOf(Sort.ALBUM)
     private var sortAsc by mutableStateOf(true)
@@ -266,6 +270,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        closeRunnables.clear()
+        openClearRunnable = null
         handler.removeCallbacksAndMessages(null)
     }
 
@@ -346,6 +352,7 @@ class MainActivity : ComponentActivity() {
             toast("Wait until the download finishes, or tap Stop.")
             return
         }
+        flushClosing()
         InfoJob.cancel()
         ScanJob.request(this, full = full)
     }
@@ -418,10 +425,53 @@ class MainActivity : ComponentActivity() {
 
     private fun applyGrouping(tags: Boolean, then: () -> Unit) {
         prefs.edit().putBoolean("byTags", tags).apply()
+        flushClosing()
         library.updateByTags(tags)
         byTags = tags
         rebuildList()
         then()
+    }
+
+    private fun flushClosing() {
+        for (k in closingKeys) {
+            closeRunnables.remove(k)?.let { handler.removeCallbacks(it) }
+            if (library.isOpen(k)) library.toggleOpen(k)
+        }
+        if (closingKeys.isNotEmpty()) closingKeys = emptySet()
+        openClearRunnable?.let { handler.removeCallbacks(it) }
+        openClearRunnable = null
+        openingKey = null
+    }
+
+    private fun toggleGroupOpen(key: String) {
+        if (key in closingKeys) {
+            closeRunnables.remove(key)?.let { handler.removeCallbacks(it) }
+            closingKeys = closingKeys - key
+            openingKey = key
+            openClearRunnable?.let { handler.removeCallbacks(it) }
+            openClearRunnable = Runnable { if (!isDestroyed) openingKey = null }.also { handler.postDelayed(it, 350L) }
+            return
+        }
+        if (library.isOpen(key)) {
+            closingKeys = closingKeys + key
+            val r = Runnable {
+                closeRunnables.remove(key)
+                if (isDestroyed) return@Runnable
+                closingKeys = closingKeys - key
+                if (library.isOpen(key)) library.toggleOpen(key)
+                rebuildList()
+            }
+            closeRunnables[key] = r
+            handler.postDelayed(r, 240L)
+        } else {
+            library.toggleOpen(key)
+            val row = rows.firstOrNull { it is Library.Row.Group && it.key == key } as? Library.Row.Group
+            if (row != null) InfoJob.reader?.prioritize(row.shown)
+            openingKey = key
+            openClearRunnable?.let { handler.removeCallbacks(it) }
+            openClearRunnable = Runnable { if (!isDestroyed) openingKey = null }.also { handler.postDelayed(it, 350L) }
+            rebuildList()
+        }
     }
 
     // ---------------------------------------------------------------- seleção, download e exclusão
@@ -447,6 +497,12 @@ class MainActivity : ComponentActivity() {
         selectedKeys = library.selected.toSet()
     }
 
+    private fun invertSelection() {
+        if (Job.running) return
+        library.invertSelection(allTracks)
+        selectedKeys = library.selected.toSet()
+    }
+
     private fun toggleFilter(f: Filter) {
         val chosen = library.multi.map { it.key }
         val on = if (f.exclusive) library.multi.isEmpty() && library.filter.key == f.key else f.key in chosen
@@ -456,6 +512,7 @@ class MainActivity : ComponentActivity() {
             else -> library.setFilters(Filter.ALL, library.multi + f)
         }
         if (changed) {
+            flushClosing()
             activeFilter = library.filter
             multiFilters = library.multi
             rebuildList()
@@ -694,6 +751,7 @@ class MainActivity : ComponentActivity() {
 
         var headerHeightPx by remember { mutableIntStateOf(0) }
         var npHeightPx by remember { mutableIntStateOf(0) }
+        var firstRowHeightPx by remember { mutableIntStateOf(0) }
         var dockHeightPx by remember { mutableIntStateOf(0) }
 
         LaunchedEffect(pinTopRequest, rows.size, nowPlaying?.key, headerHeightPx) {
@@ -705,6 +763,7 @@ class MainActivity : ComponentActivity() {
                 when (listState.firstVisibleItemIndex) {
                     0 -> listState.firstVisibleItemScrollOffset.toFloat()
                     1 -> (npHeightPx + listState.firstVisibleItemScrollOffset).toFloat()
+                    2 -> (npHeightPx + firstRowHeightPx + listState.firstVisibleItemScrollOffset).toFloat()
                     else -> Float.MAX_VALUE
                 }
             }
@@ -731,6 +790,8 @@ class MainActivity : ComponentActivity() {
                 rows = rows,
                 library = library,
                 selectedKeys = selectedKeys,
+                closingKeys = closingKeys,
+                openingKey = openingKey,
                 filtered = library.narrowed,
                 byTags = byTags,
                 canSelect = !jobState.running,
@@ -741,14 +802,8 @@ class MainActivity : ComponentActivity() {
                     npHeightPx = h
                     npHeightPxRef = h
                 },
-                onToggleOpen = { key ->
-                    val opened = library.toggleOpen(key)
-                    if (opened) {
-                        val row = rows.firstOrNull { it is Library.Row.Group && it.key == key } as? Library.Row.Group
-                        if (row != null) InfoJob.reader?.prioritize(row.shown)
-                    }
-                    rebuildList()
-                },
+                onFirstRowHeightChanged = { firstRowHeightPx = it },
+                onToggleOpen = { key -> toggleGroupOpen(key) },
                 onToggleSong = { toggleSongSelection(it) },
                 onToggleGroup = { toggleGroupSelection(it) },
                 onOpenLyrics = { t, follow -> openPreview(t, follow) },
@@ -782,6 +837,7 @@ class MainActivity : ComponentActivity() {
                 onQueryChange = { next ->
                     query = next
                     if (library.updateQuery(next)) {
+                        flushClosing()
                         rebuildList()
                         recountChips()
                     }
@@ -790,6 +846,7 @@ class MainActivity : ComponentActivity() {
                 onSearchFocusChanged = { searchFocused = it },
                 onPickSort = { s, asc ->
                     if (library.setSort(s, asc)) {
+                        flushClosing()
                         currentSort = s
                         sortAsc = asc
                         prefs.edit().putString("sort", s.key).putBoolean("sortAsc", asc).apply()
@@ -803,13 +860,6 @@ class MainActivity : ComponentActivity() {
 
             // Faixa opaca atrás da barra de status (a linha do nome do app passa por baixo dela)
             Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(surfaces.screen))
-
-            SelectionTopBar(
-                selectedCount = selectedKeys.size,
-                nf = nf,
-                onClear = { clearSelection() },
-                onSelectAll = { selectAllVisible() },
-            )
 
             DownloadDock(
                 hasFolders = folders.isNotEmpty(),
@@ -836,6 +886,9 @@ class MainActivity : ComponentActivity() {
                     Job.notifyProgress()
                 },
                 onOpenPreview = { openPreview(it) },
+                onClearSelection = { clearSelection() },
+                onSelectAll = { selectAllVisible() },
+                onInvertSelection = { invertSelection() },
                 onHeightChanged = { dockHeightPx = it },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )

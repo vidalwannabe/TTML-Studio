@@ -3,9 +3,14 @@ package com.vidal.ttmldownloader.ui.main
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -15,6 +20,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,30 +31,37 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -92,12 +105,16 @@ internal fun DownloadDock(
     onSelectReportCat: (String?) -> Unit,
     onCloseReport: () -> Unit,
     onOpenPreview: (Track) -> Unit,
+    onClearSelection: () -> Unit,
+    onSelectAll: () -> Unit,
+    onInvertSelection: () -> Unit,
     onHeightChanged: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
     val motion = MaterialTheme.motionScheme
+    val extraSlidePx = with(LocalDensity.current) { 48.dp.roundToPx() }
 
     val running = jobState.running
     val panelMode = when {
@@ -108,16 +125,30 @@ internal fun DownloadDock(
     }
     val visible = hasFolders && (running || selectedCount > 0 || panelMode != Panel.NONE)
 
-    LaunchedEffect(visible) {
-        if (!visible) onHeightChanged(0)
+    var lastRunning by remember { mutableStateOf(running) }
+    var lastStopping by remember { mutableStateOf(jobState.stop) }
+    var lastPaused by remember { mutableStateOf(jobState.paused) }
+    var lastSelected by remember { mutableIntStateOf(selectedCount) }
+    var shownSelected by remember { mutableIntStateOf(selectedCount) }
+    SideEffect {
+        if (panelMode != Panel.REPORT) {
+            lastRunning = running
+            lastStopping = jobState.stop
+            lastPaused = jobState.paused
+            lastSelected = selectedCount
+        }
+        if (selectedCount > 0) shownSelected = selectedCount
     }
 
     AnimatedVisibility(
         visible = visible,
-        enter = slideInVertically(motion.defaultSpatialSpec()) { it / 2 + 120 } + fadeIn(motion.defaultEffectsSpec()),
-        exit = slideOutVertically(motion.fastEffectsSpec()) { it / 2 + 120 } + fadeOut(motion.fastEffectsSpec()),
-        modifier = modifier.fillMaxWidth().onSizeChanged { onHeightChanged(if (visible) it.height else 0) },
+        enter = slideInVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) { it + extraSlidePx },
+        exit = slideOutVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) { it + extraSlidePx },
+        modifier = modifier.fillMaxWidth().onSizeChanged { if (visible) onHeightChanged(it.height) },
     ) {
+        DisposableEffect(Unit) {
+            onDispose { onHeightChanged(0) }
+        }
         val dockBg by animateColorAsState(
             targetValue = if (panelMode == Panel.REPORT || panelMode == Panel.FIX) surfaces.dock else colors.primaryContainer,
             animationSpec = motion.defaultEffectsSpec(),
@@ -128,17 +159,14 @@ internal fun DownloadDock(
                 shape = RoundedCornerShape(32.dp),
                 color = dockBg,
                 shadowElevation = 12.dp,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)),
             ) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp)
-                        .animateContentSize(motion.defaultSpatialSpec()),
-                ) {
+                Column(Modifier.fillMaxWidth().padding(12.dp)) {
                     AnimatedContent(
                         targetState = panelMode,
-                        transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+                        transitionSpec = { (fadeIn(tween(180)) togetherWith fadeOut(tween(130))).using(SizeTransform(clip = false)) },
                         label = "dock panel",
                     ) { mode ->
                         when (mode) {
@@ -159,15 +187,30 @@ internal fun DownloadDock(
                     }
 
                     AnimatedVisibility(
+                        visible = selectedCount > 0 && !running && panelMode != Panel.REPORT,
+                        enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeIn(tween(150)),
+                        exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeOut(tween(120)),
+                    ) {
+                        SelectionDockRow(
+                            selectedCount = shownSelected,
+                            onSurface = panelMode == Panel.FIX,
+                            nf = nf,
+                            onClear = onClearSelection,
+                            onSelectAll = onSelectAll,
+                            onInvert = onInvertSelection,
+                        )
+                    }
+
+                    AnimatedVisibility(
                         visible = panelMode != Panel.REPORT,
-                        enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
-                        exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+                        enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeIn(tween(160)),
+                        exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeOut(tween(120)),
                     ) {
                         DockButtonsRow(
-                            running = running,
-                            stop = jobState.stop,
-                            paused = jobState.paused,
-                            selectedCount = selectedCount,
+                            running = lastRunning,
+                            stop = lastStopping,
+                            paused = lastPaused,
+                            selectedCount = lastSelected,
                             nf = nf,
                             onDownloadClick = { if (running) onStopDownload() else onStartDownload() },
                             onPauseClick = onTogglePause,
@@ -176,6 +219,94 @@ internal fun DownloadDock(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SelectionDockRow(
+    selectedCount: Int,
+    onSurface: Boolean,
+    nf: NumberFormat,
+    onClear: () -> Unit,
+    onSelectAll: () -> Unit,
+    onInvert: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val view = LocalView.current
+    val fg = if (onSurface) colors.onSurface else colors.onPrimaryContainer
+    val btnBg = if (onSurface) surfaces.inset else colors.onPrimaryContainer.copy(alpha = 0.12f)
+    val iAll = remember { MutableInteractionSource() }
+    val iInv = remember { MutableInteractionSource() }
+    val lead = ButtonGroupDefaults.connectedLeadingButtonShapes().let { ButtonDefaults.shapes(shape = it.shape, pressedShape = it.pressedShape) }
+    val trail = ButtonGroupDefaults.connectedTrailingButtonShapes().let { ButtonDefaults.shapes(shape = it.shape, pressedShape = it.pressedShape) }
+
+    Row(
+        Modifier.fillMaxWidth().padding(start = 2.dp, top = 2.dp, end = 2.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onClear()
+            },
+            shapes = IconButtonDefaults.shapes(),
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear selection", tint = fg, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(4.dp))
+        Text(
+            "${nf.format(selectedCount)} selected",
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        ButtonGroup(
+            overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            customItem(
+                buttonGroupContent = {
+                    FilledTonalButton(
+                        onClick = {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onSelectAll()
+                        },
+                        shapes = lead,
+                        interactionSource = iAll,
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = btnBg, contentColor = fg),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.animateWidth(iAll).height(36.dp),
+                    ) {
+                        Text("Select all", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), maxLines = 1)
+                    }
+                },
+                menuContent = {},
+            )
+            customItem(
+                buttonGroupContent = {
+                    FilledTonalButton(
+                        onClick = {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            onInvert()
+                        },
+                        shapes = trail,
+                        interactionSource = iInv,
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = btnBg, contentColor = fg),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.animateWidth(iInv).height(36.dp),
+                    ) {
+                        Text("Invert", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), maxLines = 1)
+                    }
+                },
+                menuContent = {},
+            )
         }
     }
 }
@@ -264,8 +395,11 @@ private fun DockButtonsRow(
     val partner = running && !stop
     val leadingConnected = ButtonGroupDefaults.connectedLeadingButtonShapes()
     val trailingConnected = ButtonGroupDefaults.connectedTrailingButtonShapes()
-    val mainShape = if (partner) ButtonDefaults.shapes(shape = leadingConnected.shape, pressedShape = leadingConnected.pressedShape)
-    else ButtonDefaults.shapes(shape = CircleShape)
+    val trailingRadius by animateDpAsState(if (partner) 8.dp else 28.dp, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "dl trailing radius")
+    val mainShape = ButtonDefaults.shapes(
+        shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = trailingRadius, bottomEnd = trailingRadius),
+        pressedShape = leadingConnected.pressedShape,
+    )
 
     val mainBg by animateColorAsState(
         when {
@@ -297,8 +431,8 @@ private fun DockButtonsRow(
         else -> "Download lyrics"
     }
 
-    // Um único valor limitado entre 0 e 1 evita que a mola espacial passe do alvo e corte os botões
-    val trashSpace = animateFloatAsState(if (running) 0f else 1f, motion.defaultSpatialSpec(), label = "trash space").value.coerceIn(0f, 1f)
+    // Um único valor limitado entre 0 e 1 com mola crítica evita corte na borda esquerda da lixeira
+    val trashSpace = animateFloatAsState(if (running) 0f else 1f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "trash space").value.coerceIn(0f, 1f)
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Button(
@@ -318,8 +452,8 @@ private fun DockButtonsRow(
 
         AnimatedVisibility(
             visible = partner,
-            enter = expandHorizontally(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
-            exit = shrinkHorizontally(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+            enter = expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeIn(tween(150)),
+            exit = shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeOut(tween(120)),
         ) {
             val pauseBg by animateColorAsState(if (paused) tones.successContainer else tones.warningContainer, motion.fastEffectsSpec(), label = "pause bg")
             val pauseFg by animateColorAsState(if (paused) tones.success else tones.warning, motion.fastEffectsSpec(), label = "pause fg")
@@ -342,9 +476,10 @@ private fun DockButtonsRow(
             }
         }
 
-        if (trashSpace > 0f) {
+        if (trashSpace > 0.01f) {
+            val btnScale = ((trashSpace - 0.35f) / 0.65f).coerceIn(0f, 1f)
             Box(
-                Modifier.width((48.dp + 6.dp) * trashSpace).height(48.dp).clipToBounds(),
+                Modifier.width((48.dp + 6.dp) * trashSpace).height(48.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 FilledTonalIconButton(
@@ -355,8 +490,12 @@ private fun DockButtonsRow(
                     shapes = IconButtonDefaults.shapes(shape = CircleShape),
                     colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = colors.errorContainer, contentColor = colors.error),
                     modifier = Modifier
-                        .requiredSize(48.dp)
-                        .alpha((trashSpace * 2f - 1f).coerceIn(0f, 1f)),
+                        .size(48.dp)
+                        .graphicsLayer {
+                            scaleX = btnScale
+                            scaleY = btnScale
+                            alpha = btnScale
+                        },
                 ) {
                     Icon(
                         painterResource(R.drawable.ic_delete),

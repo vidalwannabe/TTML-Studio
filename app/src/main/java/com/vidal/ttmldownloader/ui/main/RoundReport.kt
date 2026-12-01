@@ -1,12 +1,18 @@
 package com.vidal.ttmldownloader.ui.main
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,7 +102,15 @@ internal fun RoundReportContent(
     }
     val totalStr = nf.format(jobState.total) + " " + if (jobState.total == 1) "song" else "songs"
 
-    data class PillData(val count: Int, val label: String, val bg: Color, val fg: Color, val always: Boolean = false)
+    data class PillData(
+        val count: Int,
+        val label: String,
+        val bg: Color,
+        val fg: Color,
+        val format: String? = null,
+        val syncText: String? = null,
+        val always: Boolean = false,
+    )
 
     val combos = reportCombos()
     val pills = buildList {
@@ -104,14 +119,14 @@ internal fun RoundReportContent(
             add(PillData(c.uncensored, "words fixed", tones.successContainer, tones.success))
             add(PillData(c.notFixed, "couldn't fix", tones.warningContainer, tones.warning))
         } else {
-            for ((label, sync, items) in combos) {
-                val (bg, fg) = when (sync) {
+            for (combo in combos) {
+                val (bg, fg) = when (combo.sync) {
                     Sync.WORD -> tones.successContainer to tones.success
                     Sync.LINE -> tones.infoContainer to tones.info
                     Sync.NONE -> tones.warningContainer to tones.warning
                     null -> surfaces.inset to colors.onSurfaceVariant
                 }
-                add(PillData(items.size, label, bg, fg))
+                add(PillData(combo.items.size, combo.key, bg, fg, format = combo.format, syncText = combo.syncText))
             }
             add(PillData(c.none, "missing", tones.warningContainer, tones.warning))
             add(PillData(c.instrumental, "instrumental", tones.pinkContainer, tones.pink))
@@ -165,67 +180,92 @@ internal fun RoundReportContent(
                     color = bg,
                     modifier = Modifier.semantics { contentDescription = desc },
                 ) {
-                    Text(
-                        "${pill.label}  ${nf.format(pill.count)}",
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-                        color = fg,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                    val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
+                    Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (pill.format != null) {
+                            Text(pill.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg, maxLines = 1)
+                            if (pill.syncText != null) {
+                                Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
+                                Text(pill.syncText, style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.88f), maxLines = 1)
+                            }
+                            Text(
+                                "  ${nf.format(pill.count)}",
+                                style = pillText.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                color = fg,
+                                maxLines = 1,
+                            )
+                        } else {
+                            Text(pill.label, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg, maxLines = 1)
+                            Text(
+                                "  ${nf.format(pill.count)}",
+                                style = pillText.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                                color = fg,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
         }
 
         var lastCat by remember { mutableStateOf<String?>(null) }
-        if (reportCat != null) lastCat = reportCat
+        SideEffect {
+            if (reportCat != null) lastCat = reportCat
+        }
         val maxH = (LocalConfiguration.current.screenHeightDp.dp / 2)
         AnimatedVisibility(
             visible = reportCat != null,
-            enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
-            exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+            enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeIn(tween(180)),
+            exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)) + fadeOut(tween(130)),
         ) {
-            val cat = reportCat ?: lastCat ?: return@AnimatedVisibility
-            val items = categoryTracks(cat, combos)
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(max = maxH),
-                contentPadding = PaddingValues(bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (items.isEmpty()) {
-                    item(key = "empty") {
-                        Text(
-                            "No songs here.",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                            color = colors.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
-                        )
-                    }
-                } else {
-                    items(items, key = { it.key }) { t ->
-                        Surface(
-                            onClick = { if (t.hasLyrics) onOpenPreview(t) },
-                            shape = RoundedCornerShape(16.dp),
-                            color = surfaces.inset,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                TrackCover(t, byTags, covers, size = 36.dp, corner = 8.dp)
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        t.shownTitle,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                                        color = colors.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        t.folder,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                        color = colors.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+            val activeCat = reportCat ?: lastCat ?: return@AnimatedVisibility
+            AnimatedContent(
+                targetState = activeCat,
+                transitionSpec = { (fadeIn(tween(150)) togetherWith fadeOut(tween(110))).using(SizeTransform(clip = false)) },
+                label = "report category",
+            ) { cat ->
+                val items = categoryTracks(cat, combos)
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(max = maxH),
+                    contentPadding = PaddingValues(bottom = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (items.isEmpty()) {
+                        item(key = "empty") {
+                            Text(
+                                "No songs here.",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
+                            )
+                        }
+                    } else {
+                        items(items, key = { it.key }) { t ->
+                            Surface(
+                                onClick = { if (t.hasLyrics) onOpenPreview(t) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = surfaces.inset,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    TrackCover(t, byTags, covers, size = 36.dp, corner = 8.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            t.shownTitle,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                            color = colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            t.folder,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -236,27 +276,38 @@ internal fun RoundReportContent(
     }
 }
 
-private fun reportCombos(): List<Triple<String, Sync?, List<Track>>> {
+private data class ReportCombo(
+    val key: String,
+    val format: String,
+    val syncText: String?,
+    val sync: Sync?,
+    val items: List<Track>,
+)
+
+private fun reportCombos(): List<ReportCombo> {
     val syncs = listOf(
         Sync.WORD to "Word synced",
         Sync.LINE to "Line synced",
         Sync.NONE to "Plain lyrics",
         null to null,
     )
-    val out = ArrayList<Triple<String, Sync?, List<Track>>>()
+    val out = ArrayList<ReportCombo>()
     val round = Job.roundTracks
     for ((state, format) in listOf(State.TTML to "TTML", State.LRC to "LRC")) {
         fun syncOf(t: Track) = (if (state == State.TTML) t.ttmlFacts else t.lrcFacts)?.takeIf { !it.unknown }?.sync
         val matching = round.filter { it.state == state }
         for ((sync, name) in syncs) {
             val items = matching.filter { syncOf(it) == sync }
-            if (items.isNotEmpty()) out += Triple(if (name != null) "$format  ·  $name" else format, sync, items)
+            if (items.isNotEmpty()) {
+                val key = if (name != null) "$format  ·  $name" else format
+                out += ReportCombo(key, format, name, sync, items)
+            }
         }
     }
     return out
 }
 
-private fun categoryTracks(cat: String, combos: List<Triple<String, Sync?, List<Track>>>): List<Track> {
+private fun categoryTracks(cat: String, combos: List<ReportCombo>): List<Track> {
     val round = Job.roundTracks
     return when (cat) {
         "fully fixed" -> round.filter { it.state == State.TTML }
@@ -267,7 +318,7 @@ private fun categoryTracks(cat: String, combos: List<Triple<String, Sync?, List<
         "couldn't fix" -> round.filter { it.state == State.NOT_FIXED }
         "skipped, had lyrics" -> Job.skippedTracks
         "errors" -> round.filter { it.state == State.ERROR }
-        else -> combos.firstOrNull { it.first == cat }?.third ?: emptyList()
+        else -> combos.firstOrNull { it.key == cat }?.items ?: emptyList()
     }
 }
 

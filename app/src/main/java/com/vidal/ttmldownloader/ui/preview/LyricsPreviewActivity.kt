@@ -179,11 +179,13 @@ class LyricsPreviewActivity : ComponentActivity() {
     // Posição e destaque
     /** Linha do momento (−1 antes da primeira; −2 = ainda não calculada). */
     private var current by mutableIntStateOf(-2)
-    /** Palavras já cantadas na linha do momento (sem a animação); [wordPos] é a posição em que a conta mudou. */
-    private var sung by mutableIntStateOf(-1)
-    private var wordPos = 0L
-    /** Com a animação: quanto de cada palavra da linha do momento já foi cantado (0 a 1). Lido só no desenho. */
-    private var fills by mutableStateOf<FloatArray?>(null)
+    /** Todas as linhas ativas no instante atual (inclui sobrepostas de duetos, grupos e backing vocals). */
+    private var activeLines by mutableStateOf<Set<Int>>(emptySet())
+    /** Palavras já cantadas por linha (sem a animação); [wordPositions] guarda a posição de cada linha. */
+    private val sungCounts = HashMap<Int, Int>()
+    private var wordPositions by mutableStateOf<Map<Int, Long>>(emptyMap())
+    /** Com a animação: quanto de cada palavra de cada linha ativa já foi cantado (0 a 1). Lido só no desenho. */
+    private var fills by mutableStateOf<Map<Int, FloatArray>>(emptyMap())
     private var playing by mutableStateOf(false)
     private var dragging by mutableStateOf(false)
     /** Posição do slider enquanto ele é arrastado. */
@@ -413,8 +415,18 @@ class LyricsPreviewActivity : ComponentActivity() {
         models = l.map { LineModel.of(it) }
         current = -2
         scrollLine = -2
-        sung = -1
-        fills = null
+        activeLines = emptySet()
+        sungCounts.clear()
+        wordPositions = emptyMap()
+        fills = emptyMap()
+    }
+
+    private fun effectiveEndMs(l: LyricsTimeline.Line): Long? {
+        val wEnd = l.words.maxOfOrNull { it.endMs ?: it.startMs }
+        return when {
+            l.endMs != null && wEnd != null -> maxOf(l.endMs, wEnd)
+            else -> l.endMs ?: wEnd
+        }
     }
 
     // ---------------------------------------------------------------- posição e destaque
@@ -443,24 +455,61 @@ class LyricsPreviewActivity : ComponentActivity() {
         // Com o ajuste, a letra anda junto: compara os tempos dela com a posição menos o ajuste
         val pos = real - offsetMs
         val idx = LyricsTimeline.currentLine(lines, pos)
-        if (idx != current) { current = idx; sung = -1; fills = if (animate) FloatArray(0) else null }
-        // Linhas que se cruzam (a seguinte começa antes de a de cima acabar, comum em duetos e vozes
-        // em linha própria): a tela fica na de cima até ela acabar, em vez de rolar para a última
+        // Linhas que se cruzam (a seguinte começa antes de a de cima acabar, comum em duetos,
+        // group vocals e background vocals): todas continuam animando juntas e a tela só rola
+        // quando a de cima termina
         var top = idx
+        val overlapping = LinkedHashSet<Int>()
         var j = idx - 1
-        while (j >= 0 && idx - j <= 4) {
+        while (j >= 0 && idx - j <= 6) {
             val l = lines[j]
-            val s = l.startMs; val e = l.endMs
-            if (!l.isGap && s != null && e != null && s <= pos && pos < e) top = j
-            else if (!l.isGap) break
+            val s = l.startMs
+            val e = effectiveEndMs(l)
+            if (!l.isGap && s != null && e != null && s <= pos && pos < e) {
+                overlapping.add(j)
+                top = j
+            }
             j--
         }
         if (top != scrollLine) scrollLine = top
-        val line = lines.getOrNull(idx) ?: return
-        if (line.words.isEmpty()) return
-        if (animate) { fills = fillsOf(line, pos); return }
-        val s = line.words.count { it.startMs <= pos }
-        if (s != sung) { wordPos = pos; sung = s }
+        val nextActive: Set<Int> = if (idx < 0) emptySet() else buildSet {
+            addAll(overlapping)
+            if (lines.getOrNull(idx)?.isGap != true) add(idx)
+        }
+        if (idx != current) current = idx
+        if (nextActive != activeLines) activeLines = nextActive
+        if (nextActive.isEmpty()) {
+            if (fills.isNotEmpty()) fills = emptyMap()
+            if (wordPositions.isNotEmpty()) {
+                sungCounts.clear()
+                wordPositions = emptyMap()
+            }
+            return
+        }
+        if (animate) {
+            fills = buildMap(nextActive.size) {
+                for (k in nextActive) {
+                    val line = lines.getOrNull(k) ?: continue
+                    if (line.words.isNotEmpty()) put(k, fillsOf(line, pos))
+                }
+            }
+            return
+        }
+        val nextPositions = HashMap<Int, Long>(nextActive.size)
+        for (k in wordPositions.keys) if (k in nextActive) nextPositions[k] = wordPositions[k]!!
+        var changed = nextPositions.size != wordPositions.size
+        sungCounts.keys.retainAll(nextActive)
+        for (k in nextActive) {
+            val line = lines.getOrNull(k) ?: continue
+            if (line.words.isEmpty()) continue
+            val s = line.words.count { it.startMs <= pos }
+            if (sungCounts[k] != s || k !in nextPositions) {
+                sungCounts[k] = s
+                nextPositions[k] = pos
+                changed = true
+            }
+        }
+        if (changed) wordPositions = nextPositions
     }
 
     /**
@@ -974,9 +1023,9 @@ class LyricsPreviewActivity : ComponentActivity() {
         FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Surface(shape = CircleShape, color = container, modifier = Modifier.onGloballyPositioned(onPill).semantics { contentDescription = "${info.format}, $sync" }) {
                 Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(info.format, style = pillText.copy(fontWeight = FontWeight.Medium), color = content)
-                    Text("·", style = pillText.copy(fontWeight = FontWeight.Medium), color = content.copy(alpha = 0.6f), modifier = Modifier.padding(horizontal = 5.dp))
-                    Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.85f))
+                    Text(info.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content)
+                    Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
+                    Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f))
                 }
             }
             if (byApp) Surface(shape = CircleShape, color = colors.primary.copy(alpha = 0.12f), modifier = Modifier.semantics { contentDescription = "Downloaded by TTML Downloader" }) {
@@ -1053,19 +1102,20 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun LyricLine(i: Int, l: LyricsTimeline.Line, m: LineModel, zoomRoom: androidx.compose.ui.unit.Dp) {
         val colors = MaterialTheme.colorScheme
         val now = current
-        val near = now >= 0 && abs(i - now) <= 2
-        val fillNow = animate && i == now && l.words.isNotEmpty()
+        val isNow = i in activeLines
+        val near = isNow || (now >= 0 && abs(i - now) <= 3) || (scrollLine >= 0 && abs(i - scrollLine) <= 3)
+        val fillNow = animate && isNow && l.words.isNotEmpty()
         val upcoming = colors.onSurfaceVariant.copy(alpha = 0.55f)
         val target = when {
+            isNow -> if (l.words.isEmpty()) colors.primary else if (fillNow) upcoming else colors.onSurface
             i < now -> colors.primary.copy(alpha = 0.6f)
-            i == now -> if (l.words.isEmpty()) colors.primary else if (fillNow) upcoming else colors.onSurface
             else -> upcoming
         }
         val base by animateColorAsState(target, if (near && !dragging) tween(180) else snap(), label = "line color")
         // Por palavra, sem a animação: as cantadas na cor de destaque, as outras em cinza
-        val wordColor: ((Int) -> Color)? = if (i == now && !animate && l.words.isNotEmpty() && sung >= 0) {
-            val pos = wordPos
-            { k -> if (l.words[k].startMs <= pos) colors.primary else upcoming }
+        val lineWordPos = wordPositions[i]
+        val wordColor: ((Int) -> Color)? = if (isNow && !animate && l.words.isNotEmpty() && lineWordPos != null) {
+            { k -> if (l.words[k].startMs <= lineWordPos) colors.primary else upcoming }
         } else null
         if (l.isGap) {
             // Trecho sem letra: marca o tempo, quase sem ocupar espaço
@@ -1073,7 +1123,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             return
         }
         val zoom by animateFloatAsState(
-            if (animate && i == now) ZOOM else 1f,
+            if (animate && isNow) ZOOM else 1f,
             if (near && !dragging) MaterialTheme.motionScheme.defaultSpatialSpec() else snap(),
             label = "zoom",
         )
@@ -1096,9 +1146,9 @@ class LyricsPreviewActivity : ComponentActivity() {
         ) {
             val style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 1.3.em)
             // A parte só é montada de novo quando a cor ou a palavra cantada muda ([wordKey])
-            val wordKey = if (wordColor != null) wordPos else null
-            m.main?.let { KaraokeText(it, style, base, wordColor, wordKey, if (fillNow) colors.primary else null, dim = false) }
-            m.bg?.let { KaraokeText(it, style.copy(fontSize = 22.sp * 0.78f), base, wordColor, wordKey, if (fillNow) colors.primary else null, dim = true) }
+            val wordKey = if (wordColor != null) lineWordPos else null
+            m.main?.let { KaraokeText(i, it, style, base, wordColor, wordKey, if (fillNow) colors.primary else null, dim = false) }
+            m.bg?.let { KaraokeText(i, it, style.copy(fontSize = 22.sp * 0.78f), base, wordColor, wordKey, if (fillNow) colors.primary else null, dim = true) }
             for (extra in m.extras) {
                 Text(
                     extra.text, style = style.copy(fontSize = 22.sp * 0.7f), color = colors.onSurfaceVariant.copy(alpha = 0.85f),
@@ -1115,7 +1165,7 @@ class LyricsPreviewActivity : ComponentActivity() {
      * vocal de fundo ([dim]) fica mais fraco nas duas camadas.
      */
     @Composable
-    private fun KaraokeText(part: Part, style: TextStyle, base: Color, wordColor: ((Int) -> Color)?, wordKey: Long?, fill: Color?, dim: Boolean) {
+    private fun KaraokeText(lineIndex: Int, part: Part, style: TextStyle, base: Color, wordColor: ((Int) -> Color)?, wordKey: Long?, fill: Color?, dim: Boolean) {
         val fade = if (dim) 0.6f else 1f
         val text = remember(part, base, wordKey) {
             buildAnnotatedString {
@@ -1133,7 +1183,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             modifier = Modifier.fillMaxWidth().then(if (fill == null) Modifier else Modifier.drawWithContent {
                 drawContent()
                 val tl = layout ?: return@drawWithContent
-                val f = fills ?: return@drawWithContent
+                val f = fills[lineIndex] ?: return@drawWithContent
                 val n = part.text.length
                 for ((k, r) in part.ranges) {
                     val frac = f.getOrNull(k) ?: continue
@@ -1188,6 +1238,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     @Composable
     private fun Player() {
         val colors = MaterialTheme.colorScheme
+        val view = LocalView.current
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             FilledIconToggleButton(
                 checked = playing,
@@ -1226,6 +1277,24 @@ class LyricsPreviewActivity : ComponentActivity() {
                 )
                 Text(timeText, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"), color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(start = 8.dp))
+            }
+            val controller = if (follow) followed?.controller else null
+            if (controller != null) {
+                Spacer(Modifier.width(6.dp))
+                FilledTonalIconButton(
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        controller.transportControls.skipToNext()
+                    },
+                    shapes = IconButtonDefaults.shapes(shape = CircleShape, pressedShape = RoundedCornerShape(12.dp)),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = colors.secondaryContainer,
+                        contentColor = colors.onSecondaryContainer,
+                    ),
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(painterResource(R.drawable.ic_skip), contentDescription = "Next song")
+                }
             }
         }
     }

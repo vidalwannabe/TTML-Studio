@@ -5,6 +5,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,8 +33,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -84,8 +90,15 @@ internal fun FilterChipRows(
         f.key !in chosenKeys && !(f.hideEmpty && c == 0 && !isLoading(f) && !isSelected(f))
     }.map { it.value }
     val bottom = multi
+    var lastBottom by remember { mutableStateOf<List<Filter>>(emptyList()) }
+    SideEffect {
+        if (bottom.isNotEmpty()) lastBottom = bottom
+    }
+    val shownBottom = if (bottom.isNotEmpty()) bottom else lastBottom
 
     val motion = MaterialTheme.motionScheme
+    val placeSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+    val rowSpec = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
     Column(Modifier.fillMaxWidth()) {
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
@@ -106,23 +119,23 @@ internal fun FilterChipRows(
                     onClick = { onToggle(f) },
                     modifier = Modifier.animateItem(
                         fadeInSpec = motion.defaultEffectsSpec(),
-                        placementSpec = motion.defaultSpatialSpec(),
-                        fadeOutSpec = motion.fastEffectsSpec(),
+                        placementSpec = placeSpec,
+                        fadeOutSpec = tween(130),
                     ),
                 )
             }
         }
         AnimatedVisibility(
             visible = bottom.isNotEmpty(),
-            enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
-            exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+            enter = expandVertically(rowSpec) + fadeIn(tween(170)),
+            exit = shrinkVertically(rowSpec) + fadeOut(tween(130)),
         ) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(bottom, key = { "b:${it.key}" }) { f ->
+                items(shownBottom, key = { "b:${it.key}" }) { f ->
                     val idx = indexByKey[f.key] ?: 0
                     val count = counts.getOrElse(idx) { 0 }
                     ChipItem(
@@ -136,8 +149,8 @@ internal fun FilterChipRows(
                         onClick = { onToggle(f) },
                         modifier = Modifier.animateItem(
                             fadeInSpec = motion.defaultEffectsSpec(),
-                            placementSpec = motion.defaultSpatialSpec(),
-                            fadeOutSpec = motion.fastEffectsSpec(),
+                            placementSpec = placeSpec,
+                            fadeOutSpec = tween(130),
                         ),
                     )
                 }
@@ -232,7 +245,7 @@ private fun ChipItem(
             }
         },
         modifier = modifier
-            .animateContentSize(motion.defaultSpatialSpec())
+            .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
             .semantics { contentDescription = desc },
     )
 }

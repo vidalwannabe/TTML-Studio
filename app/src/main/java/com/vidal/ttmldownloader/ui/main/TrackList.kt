@@ -7,17 +7,22 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -32,7 +37,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,6 +59,7 @@ import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -65,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -93,12 +99,11 @@ import com.vidal.ttmldownloader.ui.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import com.vidal.ttmldownloader.ui.theme.groupItemColors
-import com.vidal.ttmldownloader.ui.theme.groupItemShapes
 
 /**
- * Lista agrupada da biblioteca (artista/álbum/música) em [LazyColumn] com chaves estáveis e
- * [Modifier.animateItem], cartão Now playing no topo e mensagem de lista vazia no rodapé.
- * Linha selecionada mantém o mesmo fundo e formato (o visto e as etiquetas já mostram o estado).
+ * Lista agrupada da biblioteca (artista/álbum/música) em [LazyColumn] com chaves estáveis,
+ * animação suave de abertura e colapso, cartão Now playing no topo e destaque nos cartões
+ * selecionados.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -112,6 +117,8 @@ internal fun TrackList(
     rows: List<Library.Row>,
     library: Library,
     selectedKeys: Set<String>,
+    closingKeys: Set<String>,
+    openingKey: String?,
     filtered: Boolean,
     byTags: Boolean,
     canSelect: Boolean,
@@ -119,6 +126,7 @@ internal fun TrackList(
     nowPlaying: NowPlayingTrack?,
     covers: CoverLoader,
     onNowPlayingHeightChanged: (Int) -> Unit,
+    onFirstRowHeightChanged: (Int) -> Unit,
     onToggleOpen: (String) -> Unit,
     onToggleSong: (Track) -> Unit,
     onToggleGroup: (List<Track>) -> Unit,
@@ -131,6 +139,26 @@ internal fun TrackList(
     val topDp = with(density) { topPaddingPx.toDp() }
     val bottomDp = with(density) { bottomPaddingPx.toDp() }
     val selecting = selectedKeys.isNotEmpty()
+    val placeSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)
+
+    val visibleSegments = remember(rows, closingKeys) {
+        if (closingKeys.isEmpty()) {
+            rows.indices.map { library.segmentOf(rows, it) }
+        } else {
+            val activeRows = ArrayList<Library.Row>(rows.size)
+            val activeIndexByOrig = IntArray(rows.size) { -1 }
+            for ((idx, r) in rows.withIndex()) {
+                if (!isRowClosing(r, closingKeys)) {
+                    activeIndexByOrig[idx] = activeRows.size
+                    activeRows.add(r)
+                }
+            }
+            rows.indices.map { idx ->
+                val aIdx = activeIndexByOrig[idx]
+                if (aIdx >= 0) library.segmentOf(activeRows, aIdx) else library.segmentOf(rows, idx)
+            }
+        }
+    }
 
     LazyColumn(
         state = listState,
@@ -157,49 +185,60 @@ internal fun TrackList(
         }
 
         itemsIndexed(rows, key = { _, r -> r.stableKey }) { index, row ->
-            val (segIdx, segCount) = library.segmentOf(rows, index)
+            val (segIdx, segCount) = visibleSegments[index]
             val topGap = when {
                 index == 0 -> 8.dp
-                segIdx == 0 && segCount == 1 -> 10.dp // sozinho
-                segIdx == 0 -> 10.dp // início de grupo
+                segIdx == 0 -> 10.dp // sozinho ou início de grupo
                 else -> 3.dp // dentro do grupo
             }
+            val closing = isRowClosing(row, closingKeys)
+            val justOpened = !closing && isRowOpening(row, openingKey)
             val itemAnim = Modifier.animateItem(
                 fadeInSpec = motion.defaultEffectsSpec(),
-                placementSpec = motion.defaultSpatialSpec(),
-                fadeOutSpec = motion.fastEffectsSpec(),
+                placementSpec = placeSpec,
+                fadeOutSpec = tween(140),
             )
-            when (row) {
-                is Library.Row.Group -> GroupRow(
-                    row = row,
-                    segIdx = segIdx,
-                    segCount = segCount,
-                    topGap = topGap,
-                    library = library,
-                    selectedKeys = selectedKeys,
-                    selecting = selecting,
-                    filtered = filtered,
-                    byTags = byTags,
-                    canSelect = canSelect,
-                    renderTick = renderTick,
-                    covers = covers,
-                    onToggleOpen = { onToggleOpen(row.key) },
-                    onToggleGroup = { onToggleGroup(row.tracks) },
-                    modifier = itemAnim,
-                )
-                is Library.Row.Song -> SongRow(
-                    row = row,
-                    segIdx = segIdx,
-                    segCount = segCount,
-                    topGap = topGap,
-                    isSelected = row.track.key in selectedKeys,
-                    selecting = selecting,
-                    canSelect = canSelect,
-                    renderTick = renderTick,
-                    onToggleSong = { onToggleSong(row.track) },
-                    onOpenLyrics = { onOpenLyrics(row.track, false) },
-                    modifier = itemAnim,
-                )
+            val rowModifier = if (index == 0) {
+                itemAnim.onSizeChanged { onFirstRowHeightChanged(it.height) }
+            } else {
+                itemAnim
+            }
+            val hasParent = when (row) {
+                is Library.Row.Group -> row.depth > 0
+                is Library.Row.Song -> row.depth > 0
+            }
+            RowReveal(closing = closing, justOpened = justOpened, enabled = hasParent, modifier = rowModifier) {
+                when (row) {
+                    is Library.Row.Group -> GroupRow(
+                        row = row,
+                        effectiveOpen = row.open && row.key !in closingKeys,
+                        segIdx = segIdx,
+                        segCount = segCount,
+                        topGap = topGap,
+                        library = library,
+                        selectedKeys = selectedKeys,
+                        selecting = selecting,
+                        filtered = filtered,
+                        byTags = byTags,
+                        canSelect = canSelect,
+                        renderTick = renderTick,
+                        covers = covers,
+                        onToggleOpen = { onToggleOpen(row.key) },
+                        onToggleGroup = { onToggleGroup(row.tracks) },
+                    )
+                    is Library.Row.Song -> SongRow(
+                        row = row,
+                        segIdx = segIdx,
+                        segCount = segCount,
+                        topGap = topGap,
+                        isSelected = row.track.key in selectedKeys,
+                        selecting = selecting,
+                        canSelect = canSelect,
+                        renderTick = renderTick,
+                        onToggleSong = { onToggleSong(row.track) },
+                        onOpenLyrics = { onOpenLyrics(row.track, false) },
+                    )
+                }
             }
         }
 
@@ -210,9 +249,60 @@ internal fun TrackList(
                     scanning = scanning,
                     hasAnyTracks = allTracks.isNotEmpty(),
                     onPickFolders = onPickFolders,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = motion.defaultEffectsSpec(),
+                        placementSpec = placeSpec,
+                        fadeOutSpec = tween(140),
+                    ),
                 )
             }
         }
+    }
+}
+
+private fun isRowClosing(row: Library.Row, closingKeys: Set<String>): Boolean {
+    if (closingKeys.isEmpty()) return false
+    return when (row) {
+        is Library.Row.Group -> row.parent in closingKeys
+        is Library.Row.Song -> row.parent in closingKeys || (row.grand != null && row.grand in closingKeys)
+    }
+}
+
+private fun isRowOpening(row: Library.Row, openingKey: String?): Boolean {
+    if (openingKey == null) return false
+    return when (row) {
+        is Library.Row.Group -> row.parent == openingKey
+        is Library.Row.Song -> row.parent == openingKey || row.grand == openingKey
+    }
+}
+
+@Composable
+private fun RowReveal(
+    closing: Boolean,
+    justOpened: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    if (!enabled) {
+        Box(modifier.fillMaxWidth()) { content() }
+        return
+    }
+    val state = remember { MutableTransitionState(!justOpened) }
+    SideEffect { state.targetState = !closing }
+    AnimatedVisibility(
+        visibleState = state,
+        enter = expandVertically(
+            animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow),
+            expandFrom = Alignment.Top,
+        ) + fadeIn(tween(180)),
+        exit = shrinkVertically(
+            animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+            shrinkTowards = Alignment.Top,
+        ) + fadeOut(tween(150)),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        content()
     }
 }
 
@@ -220,6 +310,7 @@ internal fun TrackList(
 @Composable
 private fun GroupRow(
     row: Library.Row.Group,
+    effectiveOpen: Boolean,
     segIdx: Int,
     segCount: Int,
     topGap: Dp,
@@ -264,15 +355,23 @@ private fun GroupRow(
         else -> ""
     }
 
-    val angle by animateFloatAsState(if (row.open) 90f else 0f, motion.defaultSpatialSpec(), label = "group chevron")
-    val desc = "$title, $sub, " + (if (row.open) "expanded" else "collapsed") +
+    val angle by animateFloatAsState(if (effectiveOpen) 90f else 0f, motion.defaultSpatialSpec(), label = "group chevron")
+    val desc = "$title, $sub, " + (if (effectiveOpen) "expanded" else "collapsed") +
         (if (allSel) ", selected" else if (selCount > 0) ", $selCount selected" else "") + ". Long press to select"
+
+    val selFg = contrastOn(colors.primaryContainer, colors.onPrimaryContainer)
+    val cardBg by animateColorAsState(if (allSel) colors.primaryContainer else surfaces.card, motion.fastEffectsSpec(), label = "group card bg")
+    val titleColor by animateColorAsState(if (allSel) selFg else colors.onSurface, motion.fastEffectsSpec(), label = "group title fg")
+    val subColor by animateColorAsState(if (allSel) selFg.copy(alpha = 0.78f) else colors.onSurfaceVariant, motion.fastEffectsSpec(), label = "group sub fg")
+    val matchColor by animateColorAsState(if (allSel) selFg else colors.primary, motion.fastEffectsSpec(), label = "group match fg")
+    val chevronBg by animateColorAsState(if (allSel) selFg.copy(alpha = 0.14f) else surfaces.screen, motion.fastEffectsSpec(), label = "group chevron bg")
+    val chevronFg by animateColorAsState(if (allSel) selFg else colors.onSurfaceVariant, motion.fastEffectsSpec(), label = "group chevron fg")
 
     // Mesma chave de recomposição quando o estado das músicas do grupo muda ([renderTick])
     @Suppress("UNUSED_EXPRESSION")
     renderTick
 
-    val gap by animateDpAsState(topGap, motion.defaultSpatialSpec(), label = "group top gap")
+    val gap by animateDpAsState(topGap, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "group top gap")
     Box(modifier.fillMaxWidth().padding(start = (14 * row.depth).dp, top = gap.coerceAtLeast(0.dp))) {
         SegmentedListItem(
             onClick = { if (selecting) onToggleGroup() else onToggleOpen() },
@@ -283,7 +382,7 @@ private fun GroupRow(
                 }
             } else null,
             shapes = animatedGroupShapes(segIdx, segCount, big = 24.dp, small = 6.dp),
-            colors = groupItemColors(surfaces.card),
+            colors = groupItemColors(cardBg),
             contentPadding = PaddingValues(start = 10.dp, top = 10.dp, end = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             leadingContent = { TrackCover(first, byTags, covers, size = 52.dp, corner = 12.dp) },
@@ -292,7 +391,7 @@ private fun GroupRow(
                     Text(
                         sub,
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                        color = colors.onSurfaceVariant,
+                        color = subColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -302,7 +401,7 @@ private fun GroupRow(
                         Text(
                             "$n $word ${if (n == 1) "matches" else "match"} filter",
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                            color = colors.primary,
+                            color = matchColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -318,12 +417,10 @@ private fun GroupRow(
                     ) { sig ->
                         when {
                             sig == "all" -> {
-                                Box(Modifier.size(28.dp).background(colors.primary, CircleShape), contentAlignment = Alignment.Center) {
-                                    Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
-                                }
+                                Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = selFg, modifier = Modifier.size(22.dp))
                             }
-                            sig.startsWith("sel") -> StatusPill("$selCount selected", colors.primaryContainer, colors.onPrimaryContainer)
-                            sig == "dl" -> StatusPill("Downloading", colors.primaryContainer, colors.onPrimaryContainer)
+                            sig.startsWith("sel") -> StatusPill("$selCount selected", colors.primaryContainer, selFg)
+                            sig == "dl" -> StatusPill("Downloading", colors.primaryContainer, selFg)
                             sig.startsWith("err") -> StatusPill("$errors errors", colors.errorContainer, colors.error)
                         }
                     }
@@ -332,8 +429,8 @@ private fun GroupRow(
                         onClick = onToggleOpen,
                         shapes = IconButtonDefaults.shapes(shape = CircleShape),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = surfaces.screen,
-                            contentColor = colors.onSurfaceVariant,
+                            containerColor = chevronBg,
+                            contentColor = chevronFg,
                         ),
                         modifier = Modifier.size(40.dp),
                     ) {
@@ -350,7 +447,7 @@ private fun GroupRow(
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Medium),
-                color = colors.onSurface,
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -388,7 +485,18 @@ private fun SongRow(
     val instrumental = !t.hasLyrics && (t.instrumental || t.state == State.INSTRUMENTAL)
     val desc = "${t.shownTitle}, $statusDesc" + (if (isSelected) ", selected" else "") + ". Long press to select"
 
-    val gap by animateDpAsState(topGap, motion.defaultSpatialSpec(), label = "song top gap")
+    val selFg = contrastOn(colors.primaryContainer, colors.onPrimaryContainer)
+    val cardBg by animateColorAsState(if (isSelected) colors.primaryContainer else surfaces.card, motion.fastEffectsSpec(), label = "song card bg")
+    val titleColor by animateColorAsState(if (isSelected) selFg else colors.onSurface, motion.fastEffectsSpec(), label = "song title fg")
+    val targetStatusFg = when {
+        isSelected && t.state == State.PENDING -> selFg.copy(alpha = 0.8f)
+        isSelected -> contrastOn(colors.primaryContainer, badgeFg)
+        t.state == State.PENDING -> colors.onSurfaceVariant
+        else -> badgeFg
+    }
+    val statusColor by animateColorAsState(targetStatusFg, motion.fastEffectsSpec(), label = "song status fg")
+
+    val gap by animateDpAsState(topGap, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "song top gap")
     Box(modifier.fillMaxWidth().padding(start = (14 * row.depth).dp, top = gap.coerceAtLeast(0.dp))) {
         SegmentedListItem(
             onClick = { if (selecting) onToggleSong() },
@@ -399,7 +507,7 @@ private fun SongRow(
                 }
             } else null,
             shapes = animatedGroupShapes(segIdx, segCount, big = 18.dp, small = 6.dp),
-            colors = groupItemColors(surfaces.card),
+            colors = groupItemColors(cardBg),
             contentPadding = PaddingValues(start = 14.dp, top = 10.dp, end = 14.dp, bottom = 10.dp),
             verticalAlignment = Alignment.Top,
             leadingContent = {
@@ -438,7 +546,7 @@ private fun SongRow(
                                 Text(
                                     st,
                                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                                    color = if (t.state == State.PENDING) colors.onSurfaceVariant else badgeFg,
+                                    color = statusColor,
                                     maxLines = 3,
                                 )
                             }
@@ -462,7 +570,7 @@ private fun SongRow(
                                     StatusPill(
                                         "by app",
                                         colors.primary.copy(alpha = 0.12f),
-                                        colors.primary,
+                                        contrastOn(cardBg, colors.primary),
                                         modifier = Modifier.semantics { contentDescription = "Downloaded by TTML Downloader" },
                                     )
                                 }
@@ -495,7 +603,7 @@ private fun SongRow(
             Text(
                 songTitle(t),
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                color = colors.onSurface,
+                color = titleColor,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -503,14 +611,28 @@ private fun SongRow(
     }
 }
 
+private fun contrastRatio(a: Color, b: Color): Float {
+    val l1 = a.luminance()
+    val l2 = b.luminance()
+    return (maxOf(l1, l2) + 0.05f) / (minOf(l1, l2) + 0.05f)
+}
+
+private fun contrastOn(bg: Color, preferred: Color): Color {
+    if (contrastRatio(bg, preferred) >= 4.5f) return preferred
+    val whiteRatio = contrastRatio(bg, Color.White)
+    val dark = Color(0xFF141218)
+    val darkRatio = contrastRatio(bg, dark)
+    return if (whiteRatio >= darkRatio) Color.White else dark
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun animatedGroupShapes(segIdx: Int, segCount: Int, big: Dp, small: Dp): ListItemShapes {
-    val motion = MaterialTheme.motionScheme
+    val cornerSpec = spring<Dp>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
     val topTarget = if (segCount <= 1 || segIdx == 0) big else small
     val bottomTarget = if (segCount <= 1 || segIdx == segCount - 1) big else small
-    val top by animateDpAsState(topTarget, motion.defaultSpatialSpec(), label = "group top corner")
-    val bottom by animateDpAsState(bottomTarget, motion.defaultSpatialSpec(), label = "group bottom corner")
+    val top by animateDpAsState(topTarget, cornerSpec, label = "group top corner")
+    val bottom by animateDpAsState(bottomTarget, cornerSpec, label = "group bottom corner")
     val rest = RoundedCornerShape(
         topStart = top.coerceAtLeast(0.dp),
         topEnd = top.coerceAtLeast(0.dp),
@@ -543,19 +665,19 @@ private fun SongLyricPill(format: String, kind: String, facts: Track.Facts?) {
     Surface(shape = CircleShape, color = bg) {
         Row(
             Modifier
-                .animateContentSize(motion.defaultSpatialSpec())
+                .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(format, style = pillText.copy(fontWeight = FontWeight.Medium), color = fg)
-            Text("·", style = pillText.copy(fontWeight = FontWeight.Medium), color = fg.copy(alpha = 0.6f), modifier = Modifier.padding(horizontal = 5.dp))
+            Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg)
+            Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
             AnimatedContent(
                 targetState = sync,
                 transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
                 label = "lyric pill sync",
             ) { s ->
                 if (s != null) {
-                    Text(s, style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.85f))
+                    Text(s, style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.88f))
                 } else {
                     val pulse = rememberInfiniteTransition(label = "facts pulse")
                     val alpha by pulse.animateFloat(
@@ -663,6 +785,7 @@ private fun EmptyLibraryFooter(
     scanning: Boolean,
     hasAnyTracks: Boolean,
     onPickFolders: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val (icon, title, text) = when {
@@ -672,10 +795,9 @@ private fun EmptyLibraryFooter(
         else -> Triple(R.drawable.ic_check, "Nothing here", "Pick another filter to see the other songs.")
     }
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
-            .padding(start = 24.dp, top = if (noFolders) 72.dp else 28.dp, end = 24.dp, bottom = 12.dp)
-            .navigationBarsPadding(),
+            .padding(start = 24.dp, top = if (noFolders) 72.dp else 28.dp, end = 24.dp, bottom = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.size(72.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {

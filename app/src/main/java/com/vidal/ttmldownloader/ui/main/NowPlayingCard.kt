@@ -4,6 +4,11 @@ import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,6 +18,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,21 +33,26 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroup
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconButtonShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -98,7 +109,9 @@ internal fun NowPlayingCard(
     val matched = remember(nowPlaying?.key, tracks.size, renderTick) {
         nowPlaying?.let { NowPlaying.match(it, tracks) }
     }
-    if (nowPlaying != null && nowPlaying.key != dismissedKey) dismissedKey = null
+    LaunchedEffect(nowPlaying?.key) {
+        if (nowPlaying != null && nowPlaying.key != dismissedKey) dismissedKey = null
+    }
 
     val wantShow = nowPlaying != null && nowPlaying.key != dismissedKey && matched != null
     var visible by remember { mutableStateOf(wantShow) }
@@ -117,17 +130,19 @@ internal fun NowPlayingCard(
     // Mantém os últimos dados válidos visíveis durante o encolhimento de saída
     var lastNp by remember { mutableStateOf<NowPlayingTrack?>(null) }
     var lastMatch by remember { mutableStateOf<Track?>(null) }
-    if (nowPlaying != null && matched != null) {
-        lastNp = nowPlaying
-        lastMatch = matched
+    SideEffect {
+        if (nowPlaying != null && matched != null) {
+            lastNp = nowPlaying
+            lastMatch = matched
+        }
     }
     val shownNp = nowPlaying ?: lastNp
     val shownMatch = matched ?: lastMatch
 
     AnimatedVisibility(
         visible = visible && shownNp != null && shownMatch != null,
-        enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.defaultEffectsSpec()),
-        exit = shrinkVertically(motion.defaultSpatialSpec()) + fadeOut(motion.fastEffectsSpec()),
+        enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+        exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) + fadeOut(tween(160)),
     ) {
         val np = shownNp ?: return@AnimatedVisibility
         val track = shownMatch ?: return@AnimatedVisibility
@@ -141,13 +156,17 @@ internal fun NowPlayingCard(
                 onClick = { if (track.hasLyrics) onOpenLyrics(track) },
                 shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = desc },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
+                    .semantics { contentDescription = desc },
             ) {
                 AnimatedContent(
                     targetState = np,
                     transitionSpec = {
-                        (slideInHorizontally(motion.defaultSpatialSpec()) { slidePx } + fadeIn(motion.defaultEffectsSpec())) togetherWith
-                            (slideOutHorizontally(motion.fastEffectsSpec()) { -slidePx } + fadeOut(motion.fastEffectsSpec()))
+                        ((slideInHorizontally(motion.defaultSpatialSpec()) { slidePx } + fadeIn(motion.defaultEffectsSpec())) togetherWith
+                            (slideOutHorizontally(motion.fastEffectsSpec()) { -slidePx } + fadeOut(motion.fastEffectsSpec())))
+                            .using(SizeTransform(clip = false))
                     },
                     contentKey = { it.key },
                     label = "now playing track",
@@ -194,19 +213,73 @@ internal fun NowPlayingCard(
                                 Box(Modifier.weight(1f)) {
                                     NowPlayingStatus(currentTrack, renderTick) { onDownloadOne(currentTrack) }
                                 }
-                                FilledTonalIconButton(
-                                    onClick = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        dismissedKey = activeNp.key
-                                    },
-                                    shapes = IconButtonDefaults.shapes(shape = CircleShape),
-                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = colors.onSecondaryContainer.copy(alpha = 0.1f),
-                                        contentColor = colors.onSecondaryContainer,
-                                    ),
-                                    modifier = Modifier.size(40.dp),
-                                ) {
-                                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Close Now playing")
+                                Spacer(Modifier.width(8.dp))
+                                val ctrl = activeNp.controller
+                                if (ctrl != null) {
+                                    val lead = ButtonGroupDefaults.connectedLeadingButtonShapes().let { IconButtonShapes(it.shape, it.pressedShape) }
+                                    val trail = ButtonGroupDefaults.connectedTrailingButtonShapes().let { IconButtonShapes(it.shape, it.pressedShape) }
+                                    val iSkip = remember { MutableInteractionSource() }
+                                    val iClose = remember { MutableInteractionSource() }
+                                    ButtonGroup(
+                                        overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        customItem(
+                                            buttonGroupContent = {
+                                                FilledTonalIconButton(
+                                                    onClick = {
+                                                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                                        ctrl.transportControls.skipToNext()
+                                                    },
+                                                    shapes = lead,
+                                                    interactionSource = iSkip,
+                                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                        containerColor = colors.onSecondaryContainer.copy(alpha = 0.14f),
+                                                        contentColor = colors.onSecondaryContainer,
+                                                    ),
+                                                    modifier = Modifier.animateWidth(iSkip).height(40.dp).widthIn(min = 42.dp),
+                                                ) {
+                                                    Icon(painterResource(R.drawable.ic_skip), contentDescription = "Next song")
+                                                }
+                                            },
+                                            menuContent = {},
+                                        )
+                                        customItem(
+                                            buttonGroupContent = {
+                                                FilledTonalIconButton(
+                                                    onClick = {
+                                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                        dismissedKey = activeNp.key
+                                                    },
+                                                    shapes = trail,
+                                                    interactionSource = iClose,
+                                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                        containerColor = colors.onSecondaryContainer.copy(alpha = 0.1f),
+                                                        contentColor = colors.onSecondaryContainer,
+                                                    ),
+                                                    modifier = Modifier.animateWidth(iClose).height(40.dp).widthIn(min = 42.dp),
+                                                ) {
+                                                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Close Now playing")
+                                                }
+                                            },
+                                            menuContent = {},
+                                        )
+                                    }
+                                } else {
+                                    FilledTonalIconButton(
+                                        onClick = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                            dismissedKey = activeNp.key
+                                        },
+                                        shapes = IconButtonDefaults.shapes(shape = CircleShape),
+                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                            containerColor = colors.onSecondaryContainer.copy(alpha = 0.1f),
+                                            contentColor = colors.onSecondaryContainer,
+                                        ),
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(painterResource(R.drawable.ic_close), contentDescription = "Close Now playing")
+                                    }
                                 }
                             }
                         }
@@ -269,7 +342,11 @@ private fun NowPlayingStatus(track: Track, renderTick: Long, onDownload: () -> U
             else -> "dl"
         }
     }
-    AnimatedContent(targetState = sKey, label = "np status") { key ->
+    AnimatedContent(
+        targetState = sKey,
+        transitionSpec = { (fadeIn(tween(150)) togetherWith fadeOut(tween(120))).using(SizeTransform(clip = false)) },
+        label = "np status",
+    ) { key ->
         when {
             key == "instr" -> {
                 StatusPill("Instrumental", tones.pinkContainer, tones.pink)
@@ -359,10 +436,10 @@ internal fun LyricPillBadge(format: String, sync: String?, container: Color, con
     val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
     Surface(shape = CircleShape, color = container) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(format, style = pillText.copy(fontWeight = FontWeight.Medium), color = content)
+            Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content)
             if (sync != null) {
-                Text("·", style = pillText.copy(fontWeight = FontWeight.Medium), color = content.copy(alpha = 0.6f), modifier = Modifier.padding(horizontal = 5.dp))
-                Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.85f))
+                Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
+                Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f))
             }
         }
     }

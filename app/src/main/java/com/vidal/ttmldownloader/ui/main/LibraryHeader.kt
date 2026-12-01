@@ -6,13 +6,14 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -38,7 +39,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenu
@@ -53,7 +53,6 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
@@ -359,10 +358,15 @@ internal fun PinnedLibraryHeader(
                                         .onFocusChanged { onSearchFocusChanged(it.isFocused) },
                                 )
                             }
+                            val clearEndPad by animateDpAsState(
+                                targetValue = if (query.isEmpty()) 10.dp else 0.dp,
+                                animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+                                label = "search clear end pad",
+                            )
                             AnimatedVisibility(
                                 visible = query.isNotEmpty(),
-                                enter = fadeIn(motion.fastEffectsSpec()) + expandHorizontally(motion.defaultSpatialSpec()),
-                                exit = fadeOut(motion.fastEffectsSpec()) + shrinkHorizontally(motion.defaultSpatialSpec()),
+                                enter = fadeIn(tween(150)) + expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)),
+                                exit = fadeOut(tween(130)) + shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)),
                             ) {
                                 IconButton(
                                     onClick = { onQueryChange("") },
@@ -372,7 +376,7 @@ internal fun PinnedLibraryHeader(
                                     Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear search", tint = colors.onSurfaceVariant)
                                 }
                             }
-                            if (query.isEmpty()) Spacer(Modifier.width(10.dp))
+                            if (clearEndPad > 0.dp) Spacer(Modifier.width(clearEndPad))
                         }
                     }
                     Spacer(Modifier.width(8.dp))
@@ -620,53 +624,6 @@ private fun SortDropdownMenu(
                 ),
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
             )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-internal fun SelectionTopBar(
-    selectedCount: Int,
-    nf: NumberFormat,
-    onClear: () -> Unit,
-    onSelectAll: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val motion = MaterialTheme.motionScheme
-    AnimatedVisibility(
-        visible = selectedCount > 0,
-        enter = slideInVertically(motion.defaultSpatialSpec()) { -it } + fadeIn(motion.defaultEffectsSpec()),
-        exit = slideOutVertically(motion.fastEffectsSpec()) { -it } + fadeOut(motion.fastEffectsSpec()),
-    ) {
-        Surface(
-            color = colors.primaryContainer,
-            shadowElevation = 4.dp,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(start = 8.dp, top = 6.dp, end = 12.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onClear, shapes = IconButtonDefaults.shapes(), modifier = Modifier.size(44.dp)) {
-                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear selection", tint = colors.onPrimaryContainer)
-                }
-                Spacer(Modifier.width(6.dp))
-                val label = nf.format(selectedCount) + " " + if (selectedCount == 1) "lyric selected" else "lyrics selected"
-                Text(
-                    label,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                    color = colors.onPrimaryContainer,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = onSelectAll,
-                    shapes = ButtonDefaults.shapes(),
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.onPrimaryContainer),
-                ) {
-                    Text("Select all", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
-                }
-            }
         }
     }
 }
