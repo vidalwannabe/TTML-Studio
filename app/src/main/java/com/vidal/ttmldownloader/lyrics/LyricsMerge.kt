@@ -18,7 +18,12 @@ import java.util.Locale
 object LyricsMerge {
 
     /** [added]: o que entrou, fora as palavras censuradas (em inglês, para a mensagem da música); [uncensored]: palavras trocadas. */
-    class Result(val text: String, val added: List<String>, val uncensored: Int)
+    class Result(
+        val text: String,
+        val added: List<String>,
+        val uncensored: Int,
+        val uncensoredPairs: List<Pair<String, String>> = emptyList(),
+    )
 
     private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*"[^"]*")*)\s*(/?)>""")
     private val P = Regex("""(<p\b[^>]*>)(.*?)(</p>)""", RegexOption.DOT_MATCHES_ALL)
@@ -57,16 +62,17 @@ object LyricsMerge {
         }
         var text = new
         var uncensored = 0
+        val uncensoredPairs = mutableListOf<Pair<String, String>>()
         if (newTtml) for (lines in parsed) {
             if (Censor.count(text) == 0) break
             val r = try { Uncensor.apply(text, lines.joinToString("\n") { it.text }) } catch (_: Exception) { continue }
-            if (r.replaced > 0) { text = r.text; uncensored += r.replaced }
+            if (r.replaced > 0) { text = r.text; uncensored += r.replaced; uncensoredPairs += r.pairs }
         }
         val added = linkedSetOf<String>()
         for (lines in parsed) {
             text = try { if (newTtml) intoTtml(text, lines, added) else intoLrc(text, lines, added) } catch (_: Exception) { text }
         }
-        return Result(text, added.toList(), uncensored)
+        return Result(text, added.toList(), uncensored, uncensoredPairs)
     }
 
     // ---------------------------------------------------------------- TTML

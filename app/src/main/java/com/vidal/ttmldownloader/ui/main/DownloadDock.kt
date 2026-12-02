@@ -80,35 +80,33 @@ import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
+import com.vidal.ttmldownloader.ui.theme.SmartReplaceButton
 import java.text.NumberFormat
 import kotlin.math.roundToInt
 
-internal enum class Panel { NONE, PROGRESS, REPORT, FIX }
-private enum class TopSlot { NONE, PROGRESS, FIX, SELECTION }
-
-private val CENSORED_ONLY = setOf(Filter.CENSORED.key)
+internal enum class Panel { NONE, PROGRESS, REPORT }
+private enum class TopSlot { NONE, PROGRESS, SELECTION }
 
 /**
  * Cartão flutuante preso embaixo da tela: mostra o progresso do download, o relatório da rodada
- * (ou o botão "Fix censored words") e a fileira de botões (Download/Stop, Pause/Resume e lixeira).
+ * e a fileira de botões (Download/Stop, Pause/Resume e lixeira).
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun DownloadDock(
     hasFolders: Boolean,
-    scanning: Boolean,
-    activeKeys: Set<String>,
     selectedCount: Int,
     jobState: JobState,
     reportCat: String?,
     byTags: Boolean,
     covers: CoverLoader,
     nf: NumberFormat,
+    showSmart: Boolean,
     onStartDownload: () -> Unit,
+    onStartSmartDownload: () -> Unit,
     onStopDownload: () -> Unit,
     onTogglePause: () -> Unit,
     onDeleteLyrics: () -> Unit,
-    onConfirmFix: () -> Unit,
     onSelectReportCat: (String?) -> Unit,
     onCloseReport: () -> Unit,
     onOpenPreview: (Track) -> Unit,
@@ -127,7 +125,6 @@ internal fun DownloadDock(
     val rawPanelMode = when {
         running -> Panel.PROGRESS
         jobState.finished -> Panel.REPORT
-        activeKeys == CENSORED_ONLY && !scanning && hasFolders -> Panel.FIX
         else -> Panel.NONE
     }
     val visible = hasFolders && (running || selectedCount > 0 || rawPanelMode != Panel.NONE)
@@ -163,9 +160,15 @@ internal fun DownloadDock(
             onDispose { onHeightChanged(0) }
         }
         val dockBg by animateColorAsState(
-            targetValue = if (panelMode == Panel.REPORT || panelMode == Panel.FIX) surfaces.dock else colors.primaryContainer,
+            targetValue = if (panelMode == Panel.REPORT) surfaces.dock else colors.primaryContainer,
             animationSpec = tween(180),
             label = "dock bg",
+        )
+        val reportListOpen = panelMode == Panel.REPORT && reportCat != null
+        val dockBottomPad by animateDpAsState(
+            if (reportListOpen) 0.dp else 12.dp,
+            spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+            label = "dock bottom pad",
         )
         Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp)) {
             Surface(
@@ -174,7 +177,7 @@ internal fun DownloadDock(
                 shadowElevation = 12.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Box(Modifier.fillMaxWidth().padding(12.dp)) {
+                Box(Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = dockBottomPad)) {
                     AnimatedContent(
                         targetState = panelMode == Panel.REPORT,
                         // O relatório começa a aparecer enquanto o progresso ainda some; SizeTransform faz o contorno e a sombra acompanharem juntos
@@ -199,12 +202,11 @@ internal fun DownloadDock(
                         } else {
                             val topSlot = when {
                                 panelMode == Panel.PROGRESS -> TopSlot.PROGRESS
-                                panelMode == Panel.FIX -> TopSlot.FIX
                                 shownSelected > 0 && !effRunning -> TopSlot.SELECTION
                                 else -> TopSlot.NONE
                             }
                             Column(Modifier.fillMaxWidth()) {
-                                // Slot único evita que Selection/Fix e Progress fiquem empilhados
+                                // Slot único evita que Selection e Progress fiquem empilhados
                                 // ao mesmo tempo durante a transição ao clicar em Download
                                 AnimatedContent(
                                     targetState = topSlot,
@@ -220,10 +222,9 @@ internal fun DownloadDock(
                                 ) { slot ->
                                     when (slot) {
                                         TopSlot.PROGRESS -> ProgressPanel(jobState, nf)
-                                        TopSlot.FIX -> FixCensoredCard(onClick = onConfirmFix)
                                         TopSlot.SELECTION -> SelectionDockRow(
                                             selectedCount = labelSelected,
-                                            onSurface = panelMode == Panel.FIX,
+                                            onSurface = false,
                                             nf = nf,
                                             onClear = onClearSelection,
                                             onSelectAll = onSelectAll,
@@ -238,8 +239,10 @@ internal fun DownloadDock(
                                     stop = jobState.stop,
                                     paused = jobState.paused,
                                     selectedCount = shownSelected,
+                                    showSmart = showSmart,
                                     nf = nf,
                                     onDownloadClick = { if (effRunning) onStopDownload() else onStartDownload() },
+                                    onSmartClick = onStartSmartDownload,
                                     onPauseClick = onTogglePause,
                                     onDeleteClick = onDeleteLyrics,
                                 )
@@ -431,8 +434,10 @@ private fun DockButtonsRow(
     stop: Boolean,
     paused: Boolean,
     selectedCount: Int,
+    showSmart: Boolean,
     nf: NumberFormat,
     onDownloadClick: () -> Unit,
+    onSmartClick: () -> Unit,
     onPauseClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
@@ -442,7 +447,9 @@ private fun DockButtonsRow(
     val motion = MaterialTheme.motionScheme
     val view = LocalView.current
 
-    val partner = running && !stop
+    val showPause = running && !stop
+    val showSmartBtn = !running && showSmart
+    val partner = showPause || showSmartBtn
     val leadingConnected = ButtonGroupDefaults.connectedLeadingButtonShapes()
     val trailingConnected = ButtonGroupDefaults.connectedTrailingButtonShapes()
     val trailingRadius by animateDpAsState(if (partner) 8.dp else 28.dp, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "dl trailing radius")
@@ -510,7 +517,24 @@ private fun DockButtonsRow(
         }
 
         AnimatedVisibility(
-            visible = partner,
+            visible = showSmartBtn,
+            enter = expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
+            exit = shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
+        ) {
+            Row {
+                Spacer(Modifier.width(2.dp))
+                SmartReplaceButton(
+                    onClick = onSmartClick,
+                    height = 56.dp,
+                    width = 56.dp,
+                    iconSize = 22.dp,
+                    contentDescription = if (selectedCount > 0) "Smart replace ${nf.format(selectedCount)} lyrics" else "Smart replace lyrics",
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showPause,
             enter = expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
             exit = shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
         ) {

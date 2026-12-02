@@ -40,11 +40,13 @@ object SafeWrite {
     fun write(resolver: ContentResolver, tree: Uri, dirId: String, name: String, data: ByteArray, existingId: String?): String {
         val dir = doc(tree, dirId)
         var names = children(resolver, tree, dirId)
+        fun findId(target: String): String? =
+            names[target] ?: names.entries.firstOrNull { it.key.equals(target, ignoreCase = true) }?.value
         // Sobras de uma gravação interrompida. Um ".old" sem o arquivo original é a única cópia da
         // letra (a gravação anterior falhou e não conseguiu devolver o nome): volta ao nome original
-        names["$name.part"]?.let { DocumentsContract.deleteDocument(resolver, doc(tree, it)) }
-        names["$name.old"]?.let { oldId ->
-            if (names[name] == null) DocumentsContract.renameDocument(resolver, doc(tree, oldId), name)
+        findId("$name.part")?.let { DocumentsContract.deleteDocument(resolver, doc(tree, it)) }
+        findId("$name.old")?.let { oldId ->
+            if (findId(name) == null) DocumentsContract.renameDocument(resolver, doc(tree, oldId), name)
             else DocumentsContract.deleteDocument(resolver, doc(tree, oldId))
             names = children(resolver, tree, dirId)
         }
@@ -61,8 +63,9 @@ object SafeWrite {
         }
 
         // O id guardado pode ser de um arquivo que não existe mais (apagado na tela de letra, por
-        // exemplo): vale só se ainda estiver na pasta
-        val oldId = existingId?.takeIf { it in names.values } ?: names[name]
+        // exemplo): vale só se ainda estiver na pasta. Busca também ignorando maiúsculas/minúsculas,
+        // pois o armazenamento do Android (FUSE) é case-insensitive.
+        val oldId = existingId?.takeIf { it in names.values } ?: findId(name)
         var oldUri: Uri? = null
         if (oldId != null) {
             oldUri = try {
@@ -81,7 +84,11 @@ object SafeWrite {
         val finalName = resolver.query(final, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         }
-        if (finalName != name) error("saved as \"$finalName\" instead of \"$name\"")
+        if (finalName == null || !finalName.equals(name, ignoreCase = true)) {
+            try { DocumentsContract.deleteDocument(resolver, final) } catch (_: Exception) { }
+            oldUri?.let { try { DocumentsContract.renameDocument(resolver, it, name) } catch (_: Exception) { } }
+            error("saved as \"$finalName\" instead of \"$name\"")
+        }
         oldUri?.let { try { DocumentsContract.deleteDocument(resolver, it) } catch (_: Exception) { } }
         return DocumentsContract.getDocumentId(final)
     }

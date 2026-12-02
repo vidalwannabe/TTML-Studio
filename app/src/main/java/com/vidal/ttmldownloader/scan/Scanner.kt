@@ -186,7 +186,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         }
         fresh[k] = dir
         val files = dir.entries.filter { !it.isDir }
-        fun byExt(ext: String) = files.filter { it.name.endsWith(ext, true) }.associateBy { it.name.substringBeforeLast('.') }
+        fun byExt(ext: String) = files.filter { it.name.endsWith(ext, true) }.associateBy { it.name.substringBeforeLast('.').lowercase() }
         val ttml = byExt(".ttml")
         val lrc = byExt(".lrc")
         val audioBases = files.filter { Tags.isAudio(it.name) }.map { it.name.substringBeforeLast('.') }.toSet()
@@ -200,8 +200,9 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
                 if (!walk(tree, e.id, path + e.name, out, cacheOnly)) return false
             } else if (Tags.isAudio(e.name)) {
                 val base = e.name.substringBeforeLast('.')
-                val t = ttml[base] ?: alternate(files, base, audioBases, TTML_ALT, TTML_NEAR)
-                val l = lrc[base] ?: alternate(files, base, audioBases, LRC_ALT, LRC_NEAR)
+                val baseKey = base.lowercase()
+                val t = ttml[baseKey] ?: alternate(files, base, audioBases, TTML_ALT, TTML_NEAR)
+                val l = lrc[baseKey] ?: alternate(files, base, audioBases, LRC_ALT, LRC_NEAR)
                 out.add(Track(tree, dirId, e.id, e.name, folder, t?.id, l?.id, cover, e.mtime, t?.mtime ?: 0, l?.mtime ?: 0).apply {
                     if (t != null && t.name != "$base.ttml") ttmlName = t.name
                     if (l != null && l.name != "$base.lrc") lrcName = l.name

@@ -39,10 +39,12 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -183,6 +185,8 @@ internal fun PinnedLibraryHeader(
     }
 
     var sortOpen by remember { mutableStateOf(false) }
+    var btnGroupWidthPx by remember { mutableIntStateOf(0) }
+    val reservedBtnWidth = if (btnGroupWidthPx > 0) with(density) { btnGroupWidthPx.toDp() } + 8.dp else if (hasFolders) 114.dp else 60.dp
 
     Column(
         modifier
@@ -231,7 +235,7 @@ internal fun PinnedLibraryHeader(
                             )
                         }
                     }
-                    Spacer(Modifier.width(if (hasFolders) 114.dp else 60.dp).height(48.dp))
+                    Spacer(Modifier.width(reservedBtnWidth).height(48.dp))
                 }
 
                 if (hasFolders) {
@@ -257,11 +261,14 @@ internal fun PinnedLibraryHeader(
                 Modifier
                     .align(Alignment.TopEnd)
                     .padding(end = 16.dp)
-                    .offset { IntOffset(0, (topBtnY + (songsBtnY - topBtnY) * collapse()).roundToInt()) },
+                    .offset { IntOffset(0, (topBtnY + (songsBtnY - topBtnY) * collapse()).roundToInt()) }
+                    .onSizeChanged { btnGroupWidthPx = it.width },
             ) {
                 HeaderButtonGroup(
                     hasFolders = hasFolders,
                     scanning = scanning,
+                    scanFound = scanFound,
+                    nf = nf,
                     spinDegrees = spinAngle.value,
                     onRescan = {
                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -277,57 +284,9 @@ internal fun PinnedLibraryHeader(
 
         if (hasFolders) {
             Column(Modifier.fillMaxWidth()) {
-                // Resumo e contagem do scan
-                val summaryKind = if (scanning) 0 else if (trackCount == 0) 1 else 2
-                val numFont = LocalAppFonts.current.numbers
-                val summaryText = remember(summaryKind, trackCount, ttmlCount, lrcCount, colors.onSurface, numFont) {
-                    when (summaryKind) {
-                        0 -> AnnotatedString("Looking for songs in your folders…")
-                        1 -> AnnotatedString("No songs yet.")
-                        else -> buildSummary(trackCount, ttmlCount, lrcCount, colors.onSurface, nf, numFont)
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 24.dp).padding(start = 20.dp, top = 2.dp, end = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.weight(1f)) {
-                        AnimatedContent(
-                            targetState = summaryKind to summaryText,
-                            contentKey = { it.first },
-                            transitionSpec = { fadeIn(motion.defaultEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
-                            label = "summary",
-                        ) { (_, text) ->
-                            Text(
-                                text,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    AnimatedVisibility(
-                        visible = scanning && scanFound >= 0,
-                        enter = fadeIn(motion.defaultEffectsSpec()),
-                        exit = fadeOut(motion.fastEffectsSpec()),
-                    ) {
-                        val word = if (scanFound == 1) "song" else "songs"
-                        Text(
-                            "${nf.format(scanFound)} $word",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = LocalAppFonts.current.numbers,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = colors.primary,
-                            modifier = Modifier.padding(start = 12.dp),
-                        )
-                    }
-                }
-
                 // Busca e ordenação
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 0.dp),
+                    Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
@@ -440,6 +399,8 @@ internal fun PinnedLibraryHeader(
 private fun HeaderButtonGroup(
     hasFolders: Boolean,
     scanning: Boolean,
+    scanFound: Int,
+    nf: NumberFormat,
     spinDegrees: Float,
     onRescan: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -481,24 +442,47 @@ private fun HeaderButtonGroup(
     ) {
         customItem(
             buttonGroupContent = {
-                FilledTonalIconButton(
+                val leadingBtnShapes = ButtonDefaults.shapes(shape = leading.shape, pressedShape = leading.pressedShape)
+                FilledTonalButton(
                     onClick = onRescan,
                     enabled = !scanning,
-                    shapes = leading,
+                    shapes = leadingBtnShapes,
                     interactionSource = iRescan,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = rescanBg,
                         contentColor = rescanFg,
                         disabledContainerColor = rescanBg,
                         disabledContentColor = rescanFg,
                     ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                     modifier = Modifier.animateWidth(iRescan).height(48.dp).widthIn(min = 52.dp),
                 ) {
-                    Icon(
-                        painterResource(R.drawable.ic_refresh),
-                        contentDescription = "Rescan all folders",
-                        modifier = Modifier.rotate(spinDegrees),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            painterResource(R.drawable.ic_refresh),
+                            contentDescription = "Rescan all folders",
+                            modifier = Modifier.rotate(spinDegrees),
+                        )
+                        AnimatedVisibility(
+                            visible = scanning && scanFound >= 0,
+                            enter = expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Start) + fadeIn(tween(150)),
+                            exit = shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Start) + fadeOut(tween(110)),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    nf.format(scanFound),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = LocalAppFonts.current.numbers,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
             },
             menuContent = {},

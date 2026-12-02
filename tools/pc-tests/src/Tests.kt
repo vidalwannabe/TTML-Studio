@@ -863,9 +863,226 @@ private fun testMerge() {
     }
 }
 
+private fun testVoiceEdit() {
+    section("Edição de vozes (LyricsVoiceEdit)")
+    val baseTtml = std(
+        "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\">" +
+            "<head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/></metadata></head>" +
+            "<body dur=\"25.000\"><div begin=\"5.000\" end=\"20.000\">" +
+            "<p begin=\"5.000\" end=\"8.000\" ttm:agent=\"v1\"><span begin=\"5.000\" end=\"6.000\">Static</span> <span begin=\"6.000\" end=\"7.500\">fades</span></p>" +
+            "<p begin=\"9.000\" end=\"12.000\" ttm:agent=\"v1\"><span begin=\"9.000\" end=\"10.000\">Meet</span> <span begin=\"10.000\" end=\"11.500\">me</span></p>" +
+            "<p begin=\"12.500\" end=\"15.000\" ttm:agent=\"v1\"><span begin=\"12.500\" end=\"13.500\">Hold</span> <span begin=\"13.500\" end=\"14.500\">on</span></p>" +
+            "<p begin=\"15.500\" end=\"18.000\" ttm:agent=\"v1\">Keep moving</p>" +
+            "<p begin=\"18.500\" end=\"20.000\" ttm:agent=\"v1\">Translated line</p>" +
+            "</div></body></tt>"
+    )
+    test("TTML por palavra: v1 → v2, bg e gp preservam word-sync e layout") {
+        val edited = LyricsVoiceEdit.apply(
+            "x.ttml", baseTtml,
+            mapOf(
+                1 to LyricsVoiceEdit.VoiceTag.V2,
+                2 to LyricsVoiceEdit.VoiceTag.BG,
+                3 to LyricsVoiceEdit.VoiceTag.GP,
+            ),
+        )
+        val lines = LyricsTimeline.parseText("x.ttml", edited)
+        eq(lines.size, 5, "todas as linhas mantidas")
+        eq(lines[0].side, LyricsTimeline.Side.LEFT, "v1 esquerda")
+        eq(lines[1].side, LyricsTimeline.Side.RIGHT, "v2 direita")
+        eq(lines[1].words.size, 2, "word-sync mantido em v2")
+        eq(lines[2].text, "", "linha bg sem vocal principal")
+        eq(lines[2].bgText, "Hold on", "texto em bg")
+        eq(lines[2].words.count { it.background }, 2, "word-sync mantido em bg")
+        eq(lines[3].side, LyricsTimeline.Side.CENTER, "gp no meio")
+        eq(TtmlInfo.of(edited).sync, Sync.WORD, "continua word-sync")
+        yes(!LyricsFormat.ttmlUnknown(edited), "o app lê")
+        eq(
+            LyricsVoiceEdit.readTags("x.ttml", edited),
+            listOf(LyricsVoiceEdit.VoiceTag.V1, LyricsVoiceEdit.VoiceTag.V2, LyricsVoiceEdit.VoiceTag.BG, LyricsVoiceEdit.VoiceTag.GP, LyricsVoiceEdit.VoiceTag.V1),
+            "readTags bate com o editado",
+        )
+    }
+    test("TTML: desfazer bg → v2 desembrulha x-bg sem perder tempos das palavras") {
+        val withBg = LyricsVoiceEdit.apply("x.ttml", baseTtml, mapOf(1 to LyricsVoiceEdit.VoiceTag.BG))
+        val back = LyricsVoiceEdit.apply("x.ttml", withBg, mapOf(1 to LyricsVoiceEdit.VoiceTag.V2))
+        val lines = LyricsTimeline.parseText("x.ttml", back)
+        eq(lines[1].text, "Meet me", "voltou para vocal principal")
+        eq(lines[1].bgText, "", "sem bg residual")
+        eq(lines[1].side, LyricsTimeline.Side.RIGHT, "agora em v2")
+        eq(lines[1].words.count { !it.background }, 2, "word-sync intacto")
+    }
+    test("TTML sem <head> e sem xmlns:ttm: adicionar v2 e gp injeta namespace e agentes na ordem certa") {
+        val bare = "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><div><p begin=\"1.000\" end=\"2.000\">One</p><p begin=\"3.000\" end=\"4.000\">Two</p><p begin=\"5.000\" end=\"6.000\">Three</p></div></body></tt>"
+        val edited = LyricsVoiceEdit.apply("x.ttml", bare, mapOf(1 to LyricsVoiceEdit.VoiceTag.V2, 2 to LyricsVoiceEdit.VoiceTag.GP))
+        yes(edited.contains("xmlns:ttm="), "namespace ttm")
+        val lines = LyricsTimeline.parseText("x.ttml", edited)
+        eq(lines.map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT, LyricsTimeline.Side.CENTER))
+        yes(!LyricsFormat.ttmlUnknown(edited), "o app lê")
+    }
+    test("TTML com linhas fora de ordem no arquivo: edita o índice certo da timeline") {
+        val crossed = std(
+            "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\">" +
+                "<head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/></metadata></head>" +
+                "<body dur=\"30.000\"><div begin=\"10.000\" end=\"25.000\">" +
+                "<p begin=\"15.000\" end=\"18.000\" ttm:agent=\"v1\">Second in time</p>" +
+                "<p begin=\"11.000\" end=\"14.000\" ttm:agent=\"v1\">First in time</p>" +
+                "</div></body></tt>"
+        )
+        val edited = LyricsVoiceEdit.apply("x.ttml", crossed, mapOf(0 to LyricsVoiceEdit.VoiceTag.V2))
+        val lines = LyricsTimeline.parseText("x.ttml", edited)
+        eq(lines[0].text, "First in time")
+        eq(lines[0].side, LyricsTimeline.Side.RIGHT, "linha 0 da timeline virou v2")
+        eq(lines[1].text, "Second in time")
+        eq(lines[1].side, LyricsTimeline.Side.LEFT, "linha 1 continuou v1")
+    }
+    test("TTML + AppMark + LyricsShift combinados funcionam sem corromper o XML") {
+        val marked = AppMark.markTtml(baseTtml)
+        val voiced = LyricsVoiceEdit.apply("x.ttml", marked, mapOf(1 to LyricsVoiceEdit.VoiceTag.V2, 2 to LyricsVoiceEdit.VoiceTag.BG))
+        val shifted = LyricsShift.shift("x.ttml", voiced, 250L)
+        yes(AppMark.inTtml(shifted), "AppMark mantido")
+        yes(!LyricsFormat.ttmlUnknown(shifted), "XML válido")
+        val lines = LyricsTimeline.parseText("x.ttml", shifted)
+        eq(lines[0].startMs, 5250L, "tempo deslocado")
+        eq(lines[1].side, LyricsTimeline.Side.RIGHT, "voz mantida")
+        eq(lines[2].bgText, "Hold on", "bg mantido")
+    }
+    test("LRC por palavra e por linha: v1, v2, gp, bg, none e múltiplos timestamps") {
+        val lrc = "[ar:Test]\n[re:TTML Downloader]\n[00:05.00]<00:05.00>First <00:05.50>line\n[00:08.00]<00:08.00>Second <00:08.50>line\n[00:10.00]Backing part\n[00:12.00]Group part\n"
+        val edited = LyricsVoiceEdit.apply(
+            "x.lrc", lrc,
+            mapOf(
+                0 to LyricsVoiceEdit.VoiceTag.V1,
+                1 to LyricsVoiceEdit.VoiceTag.V2,
+                2 to LyricsVoiceEdit.VoiceTag.BG,
+                3 to LyricsVoiceEdit.VoiceTag.GP,
+            ),
+        )
+        yes(AppMark.inLrc(edited), "AppMark mantido")
+        val lines = LyricsTimeline.parseText("x.lrc", edited)
+        eq(lines.size, 3, "bg acoplado à linha de cima")
+        eq(lines[0].side, LyricsTimeline.Side.LEFT, "v1")
+        eq(lines[1].side, LyricsTimeline.Side.RIGHT, "v2")
+        eq(lines[1].bgText, "Backing part", "bg na linha anterior")
+        eq(lines[2].side, LyricsTimeline.Side.CENTER, "gp (D:)")
+        eq(LrcInfo.of(edited).sync, Sync.WORD, "word-sync preservado")
+
+        // Múltiplos timestamps numa mesma linha: editar só o segundo expande sem mexer no primeiro
+        val multi = "[00:10.00][00:40.00]Chorus line\n"
+        val multiEd = LyricsVoiceEdit.apply("x.lrc", multi, mapOf(1 to LyricsVoiceEdit.VoiceTag.V2))
+        val mLines = LyricsTimeline.parseText("x.lrc", multiEd)
+        eq(mLines.map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT))
+    }
+    test("TTML e LRC: promover bg embutido (x-bg / [bg:]) para voz própria sem afetar a linha de cima") {
+        val ttmlWithBg = std(
+            "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\">" +
+                "<head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/></metadata></head>" +
+                "<body dur=\"20.000\"><div begin=\"5.000\" end=\"12.000\">" +
+                "<p begin=\"5.000\" end=\"10.000\" ttm:agent=\"v1\"><span begin=\"5.000\" end=\"7.000\">Main</span> <span begin=\"7.000\" end=\"8.500\">vocal</span> <span ttm:role=\"x-bg\"><span begin=\"8.500\" end=\"9.800\">(echo)</span></span></p>" +
+                "</div></body></tt>"
+        )
+        val promotedT = LyricsVoiceEdit.apply("x.ttml", ttmlWithBg, emptyMap(), mapOf(0 to LyricsVoiceEdit.VoiceTag.V2))
+        val tLines = LyricsTimeline.parseText("x.ttml", promotedT)
+        eq(tLines.size, 2, "bg virou linha própria no TTML")
+        eq(tLines[0].text, "Main vocal", "linha principal intacta")
+        eq(tLines[0].bgText, "", "bg saiu da linha principal")
+        eq(tLines[0].side, LyricsTimeline.Side.LEFT, "principal continua v1")
+        eq(tLines[1].text, "(echo)", "bg promovido para vocal principal")
+        eq(tLines[1].side, LyricsTimeline.Side.RIGHT, "bg promovido virou v2")
+        eq(TtmlInfo.of(promotedT).sync, Sync.WORD, "word-sync mantido")
+        yes(!LyricsFormat.ttmlUnknown(promotedT), "XML válido")
+
+        val lrcWithBg = "[00:05.00]<00:05.00>Main <00:06.00>vocal\n[bg: <00:07.00>(echo)]\n"
+        val promotedL = LyricsVoiceEdit.apply("x.lrc", lrcWithBg, emptyMap(), mapOf(0 to LyricsVoiceEdit.VoiceTag.V2))
+        val lLines = LyricsTimeline.parseText("x.lrc", promotedL)
+        eq(lLines.size, 2, "bg virou linha própria no LRC")
+        eq(lLines[0].text, "Main vocal")
+        eq(lLines[0].bgText, "")
+        eq(lLines[1].text, "(echo)")
+        eq(lLines[1].side, LyricsTimeline.Side.RIGHT)
+    }
+    test("TTML: prioriza type=\"group\" (v1000) sobre type=\"other\" (v2000) ao aplicar gp") {
+        val bothGroups = std(
+            "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\">" +
+                "<head><metadata>" +
+                "<ttm:agent type=\"person\" xml:id=\"v1\"/>" +
+                "<ttm:agent type=\"other\" xml:id=\"v2000\"/>" +
+                "<ttm:agent type=\"group\" xml:id=\"v1000\"/>" +
+                "</metadata></head>" +
+                "<body dur=\"20.000\"><div begin=\"5.000\" end=\"10.000\">" +
+                "<p begin=\"5.000\" end=\"8.000\" ttm:agent=\"v1\">Chorus line</p>" +
+                "</div></body></tt>"
+        )
+        val edited = LyricsVoiceEdit.apply("x.ttml", bothGroups, mapOf(0 to LyricsVoiceEdit.VoiceTag.GP))
+        yes(edited.contains("ttm:agent=\"v1000\""), "escolheu v1000 em vez de v2000")
+    }
+    test("TTML e LRC: v4 e v5 são lidos e gravados fielmente") {
+        val t = LyricsVoiceEdit.apply("x.ttml", baseTtml, mapOf(1 to LyricsVoiceEdit.VoiceTag.V4, 2 to LyricsVoiceEdit.VoiceTag.V5))
+        eq(
+            LyricsVoiceEdit.readTags("x.ttml", t),
+            listOf(LyricsVoiceEdit.VoiceTag.V1, LyricsVoiceEdit.VoiceTag.V4, LyricsVoiceEdit.VoiceTag.V5, LyricsVoiceEdit.VoiceTag.V1, LyricsVoiceEdit.VoiceTag.V1),
+            "readTags TTML lê v4 e v5",
+        )
+        val tLines = LyricsTimeline.parseText("x.ttml", t)
+        eq(tLines[1].side, LyricsTimeline.Side.RIGHT, "v4 à direita")
+        eq(tLines[2].side, LyricsTimeline.Side.LEFT, "v5 à esquerda")
+
+        val lrc = "[00:05.00]Line one\n[00:08.00]Line two\n[00:11.00]Line three\n"
+        val lEd = LyricsVoiceEdit.apply("x.lrc", lrc, mapOf(1 to LyricsVoiceEdit.VoiceTag.V4, 2 to LyricsVoiceEdit.VoiceTag.V5))
+        eq(LyricsVoiceEdit.readTags("x.lrc", lEd), listOf(LyricsVoiceEdit.VoiceTag.NONE, LyricsVoiceEdit.VoiceTag.V4, LyricsVoiceEdit.VoiceTag.V5))
+    }
+    test("TTML relativo: promover x-bg com begin próprio preserva o tempo exato") {
+        val relBg = std(
+            "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\">" +
+                "<head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/></metadata></head>" +
+                "<body dur=\"20.000\"><div begin=\"5.000\" end=\"15.000\">" +
+                "<p begin=\"5.000\" end=\"12.000\" ttm:agent=\"v1\"><span begin=\"5.000\" end=\"7.000\">Lead</span> <span ttm:role=\"x-bg\" begin=\"8.000\" end=\"10.000\"><span begin=\"8.000\" end=\"10.000\">(reply)</span></span></p>" +
+                "</div></body></tt>"
+        )
+        val promoted = LyricsVoiceEdit.apply("x.ttml", relBg, emptyMap(), mapOf(0 to LyricsVoiceEdit.VoiceTag.V2))
+        val lines = LyricsTimeline.parseText("x.ttml", promoted)
+        eq(lines.size, 2)
+        eq(lines[0].startMs, 5000L, "linha principal em 5s")
+        eq(lines[1].startMs, 8000L, "bg promovido começa em 8s (não adiantou para 5s)")
+        eq(lines[1].words.first().startMs, 8000L, "palavra do bg promovido começa em 8s")
+    }
+    test("TTML: virar bg remove ttm:agent e separa principal + bg embutido sem fundir") {
+        val v2Line = LyricsVoiceEdit.apply("x.ttml", baseTtml, mapOf(1 to LyricsVoiceEdit.VoiceTag.V2))
+        val asBg = LyricsVoiceEdit.apply("x.ttml", v2Line, mapOf(1 to LyricsVoiceEdit.VoiceTag.BG))
+        val lines = LyricsTimeline.parseText("x.ttml", asBg)
+        eq(lines[1].side, LyricsTimeline.Side.LEFT, "bg não mantém alinhamento à direita de v2")
+        eq(lines[1].bgText, "Meet me")
+
+        val combo = std(
+            "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\">" +
+                "<head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/></metadata></head>" +
+                "<body dur=\"20.000\"><div begin=\"5.000\" end=\"12.000\">" +
+                "<p begin=\"5.000\" end=\"10.000\" ttm:agent=\"v1\">Main part <span ttm:role=\"x-bg\">(echo part)</span></p>" +
+                "</div></body></tt>"
+        )
+        val bothBg = LyricsVoiceEdit.apply("x.ttml", combo, mapOf(0 to LyricsVoiceEdit.VoiceTag.BG))
+        val cLines = LyricsTimeline.parseText("x.ttml", bothBg)
+        eq(cLines.size, 2, "principal e bg embutido ficaram em duas linhas bg separadas")
+        eq(cLines[0].bgText, "Main part")
+        eq(cLines[1].bgText, "(echo part)")
+    }
+    test("LRC: promover [bg:] sem word-sync avança +10ms e 1ª linha não vira bg") {
+        val lrcNoWord = "[00:05.00]Main line\n[bg: (echo)]\n[00:10.00]Next line\n"
+        val promoted = LyricsVoiceEdit.apply("x.lrc", lrcNoWord, emptyMap(), mapOf(0 to LyricsVoiceEdit.VoiceTag.V2))
+        val lines = LyricsTimeline.parseText("x.lrc", promoted)
+        eq(lines.size, 3, "bg promovido sem word-sync não virou tradução")
+        eq(lines[1].text, "(echo)")
+        eq(lines[1].startMs, 5010L, "avançou +10ms")
+
+        val firstBg = LyricsVoiceEdit.apply("x.lrc", "[00:05.00]First line\n[00:10.00]Second line\n", mapOf(0 to LyricsVoiceEdit.VoiceTag.BG))
+        val fLines = LyricsTimeline.parseText("x.lrc", firstBg)
+        eq(fLines.size, 2, "1ª linha do LRC não sumiu")
+        eq(fLines[0].text, "First line")
+    }
+}
+
 fun main(args: Array<String>) {
     println("Testes do TTML Downloader no computador (código do app, sem o Android)")
-    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testNewFormats(); testShift(); testAppMark(); testFormat(); testConvert(); testMerge()
+    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testNewFormats(); testShift(); testVoiceEdit(); testAppMark(); testFormat(); testConvert(); testMerge()
     if ("--online" in args) { testLrclibOnline(); testLrcRedSearchOnline() } else println("\n(sem --online: pulei os pedidos reais ao LRCLIB e ao lrc.red)")
     if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
     println("\nResultado: $pass ok, $fail com falha")

@@ -67,6 +67,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vidal.ttmldownloader.R
+import com.vidal.ttmldownloader.download.DownloadMode
 import com.vidal.ttmldownloader.download.DownloadService
 import com.vidal.ttmldownloader.download.Job
 import com.vidal.ttmldownloader.info.InfoJob
@@ -124,6 +125,7 @@ class MainActivity : ComponentActivity() {
     private var currentSort by mutableStateOf(Sort.ALBUM)
     private var sortAsc by mutableStateOf(true)
     private var byTags by mutableStateOf(false)
+    private var smartReplace by mutableStateOf(false)
     private var activeFilter by mutableStateOf(Filter.ALL)
     private var multiFilters by mutableStateOf<List<Filter>>(emptyList())
     private var filterList by mutableStateOf(Filter.FIXED)
@@ -156,7 +158,6 @@ class MainActivity : ComponentActivity() {
     private var askGroupingDialog by mutableStateOf(false)
     private var afterGroupingThen: (() -> Unit)? = null
     private var deleteDialog by mutableStateOf<DeletePrompt?>(null)
-    private var fixDialogTodo by mutableStateOf<List<Track>?>(null)
     private var sourcesOffDialog by mutableStateOf(false)
 
     private class DeletePrompt(
@@ -207,6 +208,7 @@ class MainActivity : ComponentActivity() {
         currentSort = initialSort
         sortAsc = initialAsc
         byTags = initialTags
+        smartReplace = prefs.getBoolean("smartReplace", false)
 
         handledScanDoneId = ScanJob.state.value.done?.id ?: 0L
         if (!Job.running) {
@@ -240,6 +242,7 @@ class MainActivity : ComponentActivity() {
         }
         npEnabled = prefs.getBoolean(NowPlaying.PREF, false) && NowPlaying.isGranted(this)
         npStarted = NowPlaying.start(this)
+        smartReplace = prefs.getBoolean("smartReplace", false)
         val newTags = prefs.getBoolean("byTags", false)
         if (library.updateByTags(newTags)) {
             byTags = newTags
@@ -485,15 +488,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startDownload() {
+    private fun startDownload(smart: Boolean = false) {
         if (!prefs.getBoolean("lrcred", true) && !prefs.getBoolean("lrclib", true)) {
             sourcesOffDialog = true
             return
         }
-        beginDownload()
+        beginDownload(smart)
     }
 
-    private fun beginDownload() {
+    private fun beginDownload(smart: Boolean = false) {
         val scanningNow = ScanJob.running || deleting || settling
         if (scanningNow) {
             toast("Wait for the song search to finish.")
@@ -503,7 +506,7 @@ class MainActivity : ComponentActivity() {
             toast(if (folders.isEmpty()) "Add a music folder first." else "No songs in these folders.")
             return
         }
-        val replace = prefs.getBoolean("force", false)
+        val replace = smart || prefs.getBoolean("force", false)
         val sel = library.selecting
         val shownOnly = !sel && library.narrowed
         val base = if (sel) library.selectedTracks(allTracks) else library.visibleTracks(allTracks)
@@ -521,16 +524,22 @@ class MainActivity : ComponentActivity() {
         }
         Job.skippedHasLyrics = base.size - todo.size
         Job.skippedTracks = if (replace) emptyList() else base.filter { it.hasLyrics }
-        startJob(todo, fix = false)
+        val mode = when {
+            smart -> DownloadMode.SMART_REPLACE
+            replace -> DownloadMode.FORCE_REPLACE
+            else -> DownloadMode.DIRECT
+        }
+        startJob(todo, fix = false, mode = mode)
     }
 
-    private fun startJob(todo: List<Track>, fix: Boolean) {
+    private fun startJob(todo: List<Track>, fix: Boolean, mode: DownloadMode = DownloadMode.DIRECT) {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         Job.only = todo.map { it.key }.toSet()
         Job.fixing = fix
-        Job.forceReplace = false
+        Job.mode = mode
+        Job.forceReplace = mode != DownloadMode.DIRECT
         Job.quiet = false
         if (fix) {
             Job.skippedHasLyrics = 0
@@ -538,6 +547,7 @@ class MainActivity : ComponentActivity() {
         }
         Job.roundTracks = todo
         Job.uncensoredTracks.clear()
+        Job.uncensoredPairs.clear()
         reportCat = null
         InfoJob.cancel()
         startForegroundService(Intent(this, DownloadService::class.java))
@@ -601,23 +611,6 @@ class MainActivity : ComponentActivity() {
                 rescan()
             }
         }.start()
-    }
-
-    private fun confirmFix() {
-        val scanningNow = ScanJob.running || deleting || settling
-        if (Job.running) return
-        if (scanningNow) {
-            toast("Wait for the song search to finish.")
-            return
-        }
-        val sel = library.selecting
-        val base = if (sel) library.selectedTracks(allTracks) else library.visibleTracks(allTracks)
-        val todo = base.filter { it.ttmlId != null && Filter.CENSORED.test(it) }
-        if (todo.isEmpty()) {
-            toast(if (sel) "None of the selected songs has censored TTML lyrics." else "No censored TTML lyrics here.")
-            return
-        }
-        fixDialogTodo = todo
     }
 
     // ---------------------------------------------------------------- navegação e notas da versão
@@ -826,22 +819,21 @@ class MainActivity : ComponentActivity() {
 
             DownloadDock(
                 hasFolders = folders.isNotEmpty(),
-                scanning = scanning,
-                activeKeys = activeKeys,
                 selectedCount = selectedKeys.size,
                 jobState = jobState,
                 reportCat = reportCat,
                 byTags = byTags,
                 covers = covers,
                 nf = nf,
-                onStartDownload = { startDownload() },
+                showSmart = smartReplace,
+                onStartDownload = { startDownload(smart = false) },
+                onStartSmartDownload = { startDownload(smart = true) },
                 onStopDownload = { stopDownload() },
                 onTogglePause = {
                     if (Job.paused) Job.resume() else Job.pause()
                     Job.onNotify?.invoke()
                 },
                 onDeleteLyrics = { confirmDeleteLyrics() },
-                onConfirmFix = { confirmFix() },
                 onSelectReportCat = { reportCat = it },
                 onCloseReport = {
                     reportCat = null
@@ -961,28 +953,6 @@ class MainActivity : ComponentActivity() {
                 },
                 dismissButton = {
                     TextButton(onClick = { deleteDialog = null }, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
-                },
-            )
-        }
-
-        fixDialogTodo?.let { todo ->
-            AlertDialog(
-                onDismissRequest = { fixDialogTodo = null },
-                title = { Text("Fix censored words?") },
-                text = {
-                    Text("The app looks for ${plural(todo.size, "song", "songs")} on LRCLIB and replaces the censored words in the TTML lyrics. The timing doesn't change. Lyrics that LRCLIB can't fix stay as they are.")
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            fixDialogTodo = null
-                            startJob(todo, fix = true)
-                        },
-                        shapes = ButtonDefaults.shapes(),
-                    ) { Text("Fix") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { fixDialogTodo = null }, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
                 },
             )
         }

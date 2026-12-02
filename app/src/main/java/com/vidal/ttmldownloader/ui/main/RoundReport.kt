@@ -244,47 +244,114 @@ internal fun RoundReportContent(
                 },
                 label = "report category",
             ) { cat ->
-                val items = categoryTracks(cat, combos)
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(max = maxH),
-                    contentPadding = PaddingValues(bottom = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (items.isEmpty()) {
-                        item(key = "empty") {
-                            Text(
-                                "No songs here.",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
-                            )
-                        }
-                    } else {
-                        items(items, key = { it.key }) { t ->
-                            Surface(
-                                onClick = { if (t.hasLyrics) onOpenPreview(t) },
-                                shape = RoundedCornerShape(16.dp),
-                                color = surfaces.inset,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    TrackCover(t, byTags, covers, size = 36.dp, corner = 8.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
+                if (cat == "words fixed") {
+                    val changes = remember(jobState.done, jobState.finished, jobState.counts) { wordFixSummary() }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(max = maxH),
+                        contentPadding = PaddingValues(bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (changes.isEmpty()) {
+                            item(key = "empty") {
+                                Text(
+                                    "No words fixed.",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
+                                )
+                            }
+                        } else {
+                            items(changes, key = { "${it.from}->${it.to}@${it.source}" }) { ch ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = surfaces.inset,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
                                         Text(
-                                            t.shownTitle,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                                            color = colors.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                            "${nf.format(ch.count)}x",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                            color = tones.success,
                                         )
+                                        Spacer(Modifier.width(8.dp))
                                         Text(
-                                            t.folder,
-                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                            ch.from,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
                                             color = colors.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        Text(
+                                            " to ",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                            color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                                        )
+                                        Text(
+                                            ch.to,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                                            color = colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "from ${ch.source}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                            color = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val items = categoryTracks(cat, combos)
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(max = maxH),
+                        contentPadding = PaddingValues(bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (items.isEmpty()) {
+                            item(key = "empty") {
+                                Text(
+                                    "No songs here.",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
+                                )
+                            }
+                        } else {
+                            items(items, key = { it.key }) { t ->
+                                Surface(
+                                    onClick = { if (t.hasLyrics) onOpenPreview(t) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = surfaces.inset,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        TrackCover(t, byTags, covers, size = 36.dp, corner = 8.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                t.shownTitle,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                                color = colors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                t.folder,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                color = colors.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -294,6 +361,29 @@ internal fun RoundReportContent(
             }
         }
     }
+}
+
+private data class WordFixItem(
+    val from: String,
+    val to: String,
+    val source: String,
+    val count: Int,
+)
+
+private fun wordFixSummary(): List<WordFixItem> {
+    val snapshot = synchronized(Job.uncensoredPairs) { Job.uncensoredPairs.toList() }
+    if (snapshot.isEmpty()) return emptyList()
+    fun clean(s: String) = s.trim { !it.isLetterOrDigit() && it != '*' && it != '\'' }.lowercase()
+    val counts = LinkedHashMap<Triple<String, String, String>, Int>()
+    for (rec in snapshot) {
+        val from = clean(rec.from).ifEmpty { rec.from.lowercase() }
+        val to = clean(rec.to).ifEmpty { rec.to.lowercase() }
+        val key = Triple(from, to, rec.source)
+        counts[key] = (counts[key] ?: 0) + 1
+    }
+    return counts.entries
+        .map { (k, n) -> WordFixItem(k.first, k.second, k.third, n) }
+        .sortedWith(compareByDescending<WordFixItem> { it.count }.thenBy { it.from }.thenBy { it.to }.thenBy { it.source })
 }
 
 private data class ReportCombo(

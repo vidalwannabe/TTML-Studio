@@ -25,6 +25,19 @@ data class JobState(
     val progressTick: Long = 0L,
 )
 
+/** Uma palavra censurada trocada na rodada, com a fonte usada ("LRCLIB" ou "existing lyrics"). */
+data class WordFixRecord(val from: String, val to: String, val source: String)
+
+/** Modo de download/substituição da rodada atual. */
+enum class DownloadMode {
+    /** Download direto (só letras faltando; sem uncensor/merge). */
+    DIRECT,
+    /** Download and replace direto (brute force: substitui sempre, sem checar qualidade, sem merge e sem uncensor). */
+    FORCE_REPLACE,
+    /** Smart replace (botão ✨: descensura com LRCLIB, evita downgrade de sincronia/vozes e faz merge da letra atual). */
+    SMART_REPLACE,
+}
+
 /**
  * Estado do download, guardado fora da tela. O download roda no [DownloadService] e continua
  * mesmo com o app em segundo plano; a tela só mostra este estado quando está aberta.
@@ -73,9 +86,11 @@ object Job {
     }
     /** Só estas músicas (chave = pasta mãe + id); null = todas. */
     @Volatile var only: Set<String>? = null
+    /** Modo da rodada atual ([DownloadMode.DIRECT], [DownloadMode.FORCE_REPLACE] ou [DownloadMode.SMART_REPLACE]). */
+    @Volatile var mode = DownloadMode.DIRECT
     /**
      * Esta rodada baixa de novo e troca a letra que a música já tem, mesmo com "Download and
-     * replace" desligado em Settings (o botão de download da tela de letra).
+     * replace" desligado em Settings (o botão de download da tela de letra ou o botão Smart replace).
      */
     @Volatile var forceReplace = false
     /**
@@ -85,15 +100,19 @@ object Job {
     @Volatile var quiet = false
 
     /**
-     * Baixa de novo a letra de [t] e troca a que ela tem (o botão de download da tela de letra),
-     * mesmo com "Download and replace" desligado; o backup segue a opção de Settings.
+     * Baixa de novo a letra de [t] e troca a que ela tem (botão de download ou Smart replace da tela
+     * de letra), mesmo com "Download and replace" desligado; o backup segue a opção de Settings.
      */
-    fun startReplace(ctx: android.content.Context, t: Track) {
+    fun startReplace(ctx: android.content.Context, t: Track, smart: Boolean = false) {
         only = setOf(t.key)
-        fixing = false; forceReplace = true; quiet = true
+        fixing = false
+        forceReplace = true
+        mode = if (smart) DownloadMode.SMART_REPLACE else DownloadMode.FORCE_REPLACE
+        quiet = true
         skippedHasLyrics = 0; skippedTracks = emptyList()
         roundTracks = listOf(t)
         uncensoredTracks.clear()
+        uncensoredPairs.clear()
         com.vidal.ttmldownloader.info.InfoJob.cancel() // recomeça quando o download terminar
         ctx.startForegroundService(android.content.Intent(ctx, DownloadService::class.java))
         running = true
@@ -112,6 +131,8 @@ object Job {
     @Volatile var roundTracks: List<Track> = emptyList()
     @Volatile var skippedTracks: List<Track> = emptyList()
     val uncensoredTracks: MutableSet<Track> = java.util.Collections.synchronizedSet(LinkedHashSet())
+    /** Registros (palavra censurada → palavra trocada + fonte) acumulados na rodada para a aba "words fixed". */
+    val uncensoredPairs: MutableList<WordFixRecord> = java.util.Collections.synchronizedList(ArrayList())
     /**
      * Pastas escolhidas ou letras mudaram em outra tela (Settings ou a prévia): a tela principal
      * precisa reler as pastas quando voltar.

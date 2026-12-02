@@ -17,7 +17,7 @@ public class DevCheck {
         String[] classes = {
             "com.vidal.ttmldownloader.info.TrackInfoReader", "com.vidal.ttmldownloader.lyrics.AppMark", "com.vidal.ttmldownloader.lyrics.Censor",
             "com.vidal.ttmldownloader.lyrics.LrcInfo", "com.vidal.ttmldownloader.lyrics.LyricsConvert", "com.vidal.ttmldownloader.lyrics.LyricsFormat",
-            "com.vidal.ttmldownloader.lyrics.LyricsMerge", "com.vidal.ttmldownloader.lyrics.LyricsShift",
+            "com.vidal.ttmldownloader.lyrics.LyricsMerge", "com.vidal.ttmldownloader.lyrics.LyricsShift", "com.vidal.ttmldownloader.lyrics.LyricsVoiceEdit",
             "com.vidal.ttmldownloader.lyrics.LyricsTimeline", "com.vidal.ttmldownloader.lyrics.TtmlInfo", "com.vidal.ttmldownloader.lyrics.TtmlPrep",
             "com.vidal.ttmldownloader.lyrics.TtmlStandard", "com.vidal.ttmldownloader.lyrics.Uncensor", "com.vidal.ttmldownloader.lyrics.WordLrc",
             "com.vidal.ttmldownloader.model.Track", "com.vidal.ttmldownloader.net.Lrclib", "com.vidal.ttmldownloader.net.LrcRedSearch",
@@ -37,6 +37,12 @@ public class DevCheck {
         run("decode", () -> LyricsText.INSTANCE.decode(new byte[]{(byte)0xFF,(byte)0xFE,'O',0,'i',0}));
         run("embedded", () -> EmbeddedLyrics.INSTANCE.read("a.mp3", new java.io.ByteArrayInputStream(new byte[]{'I','D','3',3,0,0,0,0,0,0})));
         run("shift ttml", () -> LyricsShift.INSTANCE.shift("a.ttml", TtmlPrep.INSTANCE.prepare(tt), 300L));
+        run("voice edit ttml/lrc", () -> {
+            java.util.Map<Integer, LyricsVoiceEdit.VoiceTag> ed = new java.util.HashMap<>();
+            ed.put(0, LyricsVoiceEdit.VoiceTag.V2);
+            LyricsVoiceEdit.INSTANCE.apply("a.ttml", TtmlPrep.INSTANCE.prepare(tt), ed);
+            LyricsVoiceEdit.INSTANCE.apply("a.lrc", lrc, ed);
+        });
         run("arquivo real do celular (Good Morning)", () -> {
             try {
                 byte[] b = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("/sdcard/Music/Albums/Kanye West/Graduation/01 - Good Morning - Kanye West.ttml"));

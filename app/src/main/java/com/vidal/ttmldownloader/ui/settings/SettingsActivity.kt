@@ -145,6 +145,7 @@ class SettingsActivity : ComponentActivity() {
     private var lrclib by mutableStateOf(true)
     private var apple by mutableStateOf(false)
     private var force by mutableStateOf(false)
+    private var smartReplace by mutableStateOf(false)
     /** Sync preference ("word", "line", "plain") e Lyrics type ("both", "ttml", "lrc"). */
     private var syncPref by mutableStateOf("word")
     private var lyricsType by mutableStateOf("both")
@@ -190,6 +191,7 @@ class SettingsActivity : ComponentActivity() {
         lrclib = prefs.getBoolean("lrclib", true)
         apple = prefs.getBoolean("apple", false)
         force = prefs.getBoolean("force", false)
+        smartReplace = prefs.getBoolean("smartReplace", false)
         syncPref = prefs.getString(Downloader.SYNC_PREF, "word") ?: "word"
         lyricsType = prefs.getString(Downloader.TYPE_PREF, "both") ?: "both"
         backup = prefs.getBoolean("backup", false)
@@ -234,6 +236,7 @@ class SettingsActivity : ComponentActivity() {
             .putBoolean("lrclib", lrclib)
             .putBoolean("apple", apple)
             .putBoolean("force", force)
+            .putBoolean("smartReplace", smartReplace)
             .putString(Downloader.SYNC_PREF, syncPref)
             .putString(Downloader.TYPE_PREF, lyricsType)
             .putBoolean("backup", backup)
@@ -340,14 +343,8 @@ class SettingsActivity : ComponentActivity() {
                 Header("Music folders")
                 FoldersCard()
 
-                // Fontes das letras: lrc.red, LRCLIB e como o app escolhe entre elas (Decision.kt)
-                Header("Sources", bottom = 2)
-                Text(
-                    "The app doesn't favor a source: the best sync wins (word synced > line synced > plain lyrics). On a tie, lrc.red is used.",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 10.dp),
-                )
+                // Fontes das letras: lrc.red e LRCLIB (Decision.kt)
+                Header("Sources")
                 Group {
                     item { SwitchRow("lrc.red", lrcred, it) { v -> lrcred = v; commit() } }
                     item { SwitchRow("LRCLIB", lrclib, it) { v -> lrclib = v; commit() } }
@@ -385,13 +382,19 @@ class SettingsActivity : ComponentActivity() {
                             lyricsType = typeValues[i]; commit()
                         }
                     }
-                    item { SwitchRow("Download and replace", force, it, AnnotatedString("Replace existing lyrics instead of skipping them.")) { v -> force = v; commit() } }
-                    // Backup só pode ser ligado com "Download and replace" ligado (sem ele, nada é substituído)
+                    item { SwitchRow("Download and replace", force, it, AnnotatedString("Replace existing lyrics in every case instead of skipping them.")) { v -> force = v; commit() } }
+                    item {
+                        SwitchRow(
+                            "Smart replace", smartReplace, it,
+                            AnnotatedString("Adds a button next to Download. Replaces lyrics without downgrading sync or voices, keeping missing voices, translations and uncensored words."),
+                        ) { v -> smartReplace = v; commit() }
+                    }
+                    // Backup vale quando "Download and replace" ou "Smart replace" está ligado
                     item {
                         SwitchRow(
                             "Backup instead of replacing", backup, it,
                             AnnotatedString("Move the lyrics being replaced to an old_lyrics folder instead of deleting them."),
-                            enabled = force,
+                            enabled = force || smartReplace,
                         ) { v -> backup = v; commit() }
                     }
                 }
@@ -648,81 +651,85 @@ class SettingsActivity : ComponentActivity() {
         val surfaces = LocalAppSurfaces.current
         val motion = MaterialTheme.motionScheme
         val insetColors = groupItemColors(surfaces.inset)
-        Card(
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = surfaces.card),
-            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        ) {
-            Column(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp)) {
-                if (folders.isEmpty()) {
-                    Text(
-                        "Choose where your music is. The app looks for .flac, .mp3, .m4a, .opus and .ogg files there and in every folder inside.",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 14.dp),
-                    )
-                }
-                val collapsible = folders.size > 2
-                if (collapsible) {
-                    val total = folders.sumOf { counts[it.docId] ?: 0 }
-                    val angle by animateFloatAsState(if (foldersExpanded) 270f else 90f, motion.defaultSpatialSpec(), label = "chevron")
-                    SegmentedListItem(
-                        onClick = { foldersExpanded = !foldersExpanded },
-                        shapes = groupItemShapes(0, 1, 18.dp, 18.dp),
-                        colors = insetColors,
-                        contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 10.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (foldersExpanded) "Hide" else "Show", style = titleStyle.copy(fontSize = 14.sp), color = MaterialTheme.colorScheme.primary)
-                                Icon(
-                                    painterResource(R.drawable.ic_chevron_right), contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp).rotate(angle),
+        Group {
+            item { shapes ->
+                Card(
+                    shape = shapes.shape,
+                    colors = CardDefaults.cardColors(containerColor = surfaces.card),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp)) {
+                        if (folders.isEmpty()) {
+                            Text(
+                                "Choose where your music is. The app looks for .flac, .mp3, .m4a, .opus and .ogg files there and in every folder inside.",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 14.dp),
+                            )
+                        }
+                        val collapsible = folders.size > 2
+                        if (collapsible) {
+                            val total = folders.sumOf { counts[it.docId] ?: 0 }
+                            val angle by animateFloatAsState(if (foldersExpanded) 270f else 90f, motion.defaultSpatialSpec(), label = "chevron")
+                            SegmentedListItem(
+                                onClick = { foldersExpanded = !foldersExpanded },
+                                shapes = groupItemShapes(0, 1, 18.dp, 18.dp),
+                                colors = insetColors,
+                                contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 10.dp, bottom = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                trailingContent = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(if (foldersExpanded) "Hide" else "Show", style = titleStyle.copy(fontSize = 14.sp), color = MaterialTheme.colorScheme.primary)
+                                        Icon(
+                                            painterResource(R.drawable.ic_chevron_right), contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp).rotate(angle),
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .padding(bottom = 8.dp)
+                                    .semantics { contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed" },
+                            ) {
+                                Text(
+                                    plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else "",
+                                    style = titleStyle.copy(fontSize = 14.5.sp),
+                                    color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
-                        },
-                        modifier = Modifier
-                            .padding(bottom = 8.dp)
-                            .semantics { contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed" },
-                    ) {
-                        Text(
-                            plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else "",
-                            style = titleStyle.copy(fontSize = 14.5.sp),
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-                // As pastas formam um grupo (cantos de 18 dp nas pontas, 4 dp entre as linhas)
-                AnimatedVisibility(
-                    visible = !collapsible || foldersExpanded,
-                    enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Top) + fadeIn(tween(160)),
-                    exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        folders.forEachIndexed { i, f ->
-                            key(f.docId) { FolderRow(f, counts[f.docId], groupItemShapes(i, folders.size, 18.dp, 4.dp), insetColors) }
+                        }
+                        // As pastas formam um grupo (cantos de 18 dp nas pontas, 4 dp entre as linhas)
+                        AnimatedVisibility(
+                            visible = !collapsible || foldersExpanded,
+                            enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Top) + fadeIn(tween(160)),
+                            exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                folders.forEachIndexed { i, f ->
+                                    key(f.docId) { FolderRow(f, counts[f.docId], groupItemShapes(i, folders.size, 18.dp, 4.dp), insetColors) }
+                                }
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { pickFolders() },
+                            shapes = pillShapes,
+                            contentPadding = PaddingValues(horizontal = 22.dp),
+                            modifier = Modifier.padding(top = 10.dp).heightIn(min = 48.dp),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("Add folders", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
                         }
                     }
                 }
-                FilledTonalButton(
-                    onClick = { pickFolders() },
-                    shapes = pillShapes,
-                    contentPadding = PaddingValues(horizontal = 22.dp),
-                    modifier = Modifier.padding(top = 10.dp).heightIn(min = 48.dp),
-                ) {
-                    Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text("Add folders", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
-                }
-                // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar.
-                // Dentro do cartão, sem fundo próprio
+            }
+            // Agrupar pelas tags de artista e álbum (MediaStore); pede a permissão de músicas ao ligar.
+            // Cartão próprio no mesmo grupo das pastas (como lrc.red e LRCLIB em Sources)
+            item { shapes ->
                 SwitchRow(
                     "Group using tags",
                     byTags,
-                    groupItemShapes(0, 1, 18.dp, 18.dp),
+                    shapes,
                     AnnotatedString("Group the list by the artist and album tags of your songs, read from Android's music index (MediaStore). Off: one group per folder."),
-                    colors = groupItemColors(Color.Transparent),
-                    padding = PaddingValues(top = 20.dp),
                 ) { on ->
                     if (on && !TagIndex.granted(this@SettingsActivity)) tagsPermission.launch(TagIndex.permission())
                     else { byTags = on; commit() }
@@ -779,7 +786,7 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    /** "Lyrics from lrc.red and LRCLIB", "Designed by vidalwannabe" e "Made by Claude Opus 5.5", com os nomes tocáveis. */
+    /** "Lyrics from lrc.red and LRCLIB", "Designed by vidalwannabe" e "Made by Opus 5.5 and Neon 4", com os nomes tocáveis. */
     private fun credits(color: Color): AnnotatedString = buildAnnotatedString {
         val style = TextLinkStyles(SpanStyle(color = color, fontWeight = FontWeight.Bold))
         fun link(label: String, url: String) = withLink(LinkAnnotation.Url(url, style)) { append(label) }
@@ -789,7 +796,7 @@ class SettingsActivity : ComponentActivity() {
         link("LRCLIB", "https://lrclib.net")
         append("\nDesigned by ")
         link("vidalwannabe", "https://github.com/vidalwannabe")
-        append("\nMade by Claude Opus 5.5")
+        append("\nMade by Opus 5.5 and Neon 4")
     }
 
     /**
