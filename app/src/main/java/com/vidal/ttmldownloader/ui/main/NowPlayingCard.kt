@@ -35,12 +35,13 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -48,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,45 +150,56 @@ internal fun NowPlayingCard(
     val desc = "Now playing: ${np.title}" + (np.artist?.let { ", $it" } ?: "") + when {
         track.hasLyrics -> ". Tap to see the lyrics"
         else -> ". No lyrics yet. Tap to open"
-    }
+    } + ". Swipe sideways to dismiss"
     val slidePx = with(LocalDensity.current) { 12.dp.roundToPx() }
+    val currentKey by rememberUpdatedState(np.key)
+    val dismissState = rememberSwipeToDismissBoxState()
+    LaunchedEffect(np.key) {
+        if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
+            dismissState.reset()
+        }
+    }
     Box(modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-        Card(
-            onClick = { onOpenLyrics(track) },
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics { contentDescription = desc },
+        SwipeToDismissBox(
+            state = dismissState,
+            onDismiss = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onDismiss(currentKey)
+            },
+            backgroundContent = {},
         ) {
-            AnimatedContent(
-                targetState = np,
-                transitionSpec = {
-                    ((slideInHorizontally(motion.defaultSpatialSpec()) { slidePx } + fadeIn(motion.defaultEffectsSpec())) togetherWith
-                        (slideOutHorizontally(motion.fastEffectsSpec()) { -slidePx } + fadeOut(motion.fastEffectsSpec())))
-                        .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
-                },
-                contentKey = { it.key },
-                label = "now playing track",
-            ) { activeNp ->
-                val currentTrack = remember(activeNp.key, np.key, track, tracks) {
-                    if (activeNp.key == np.key) track else NowPlaying.match(activeNp, tracks) ?: track
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(12.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    NowPlayingCover(activeNp, currentTrack, byTags, covers)
-                    Spacer(Modifier.width(13.dp))
-                    Column(
-                        Modifier.weight(1f).heightIn(min = 116.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
+            Card(
+                onClick = { onOpenLyrics(track) },
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = desc },
+            ) {
+                AnimatedContent(
+                    targetState = np,
+                    transitionSpec = {
+                        ((slideInHorizontally(motion.defaultSpatialSpec()) { slidePx } + fadeIn(motion.defaultEffectsSpec())) togetherWith
+                            (slideOutHorizontally(motion.fastEffectsSpec()) { -slidePx } + fadeOut(motion.fastEffectsSpec())))
+                            .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
+                    },
+                    contentKey = { it.key },
+                    label = "now playing track",
+                ) { activeNp ->
+                    val currentTrack = remember(activeNp.key, np.key, track, tracks) {
+                        if (activeNp.key == np.key) track else NowPlaying.match(activeNp, tracks) ?: track
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Top,
+                        NowPlayingCover(activeNp, currentTrack, byTags, covers)
+                        Spacer(Modifier.width(13.dp))
+                        Column(
+                            Modifier.weight(1f).heightIn(min = 110.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column(Modifier.weight(1f)) {
+                            Column(Modifier.fillMaxWidth()) {
                                 BasicText(
                                     activeNp.title,
                                     style = MaterialTheme.typography.headlineMediumEmphasized.copy(
@@ -212,24 +225,9 @@ internal fun NowPlayingCard(
                                     )
                                 }
                             }
-                            Spacer(Modifier.width(8.dp))
-                            FilledTonalIconButton(
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onDismiss(activeNp.key)
-                                },
-                                shapes = IconButtonDefaults.shapes(shape = CircleShape),
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = colors.onSecondaryContainer.copy(alpha = 0.1f),
-                                    contentColor = colors.onSecondaryContainer,
-                                ),
-                                modifier = Modifier.size(34.dp),
-                            ) {
-                                Icon(painterResource(R.drawable.ic_close), contentDescription = "Close Now playing", modifier = Modifier.size(18.dp))
+                            Box(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                                NowPlayingStatus(activeNp, currentTrack, renderTick)
                             }
-                        }
-                        Box(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                            NowPlayingStatus(activeNp, currentTrack, renderTick)
                         }
                     }
                 }
@@ -257,7 +255,7 @@ private fun NowPlayingCover(np: NowPlayingTrack, track: Track, byTags: Boolean, 
     }
     // Capa sempre em quadrado com cantos arredondados
     Box(
-        Modifier.size(116.dp).clip(RoundedCornerShape(16.dp)).background(surfaces.inset),
+        Modifier.size(110.dp).clip(RoundedCornerShape(16.dp)).background(surfaces.inset),
         contentAlignment = Alignment.Center,
     ) {
         val bmp = bitmap
@@ -415,7 +413,7 @@ internal fun LyricPillBadge(format: String, sync: String?, container: Color, con
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content, maxLines = 1)
             if (sync != null) {
-                Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 4.dp))
+                Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 3.dp))
                 Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

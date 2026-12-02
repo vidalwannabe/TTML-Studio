@@ -465,7 +465,8 @@ private fun GroupRow(
         (if (allSel) ", selected" else if (selCount > 0) ", $selCount selected" else "") + ". Long press to select"
 
     val selFg = remember(colors.primaryContainer, colors.onPrimaryContainer) { contrastOn(colors.primaryContainer, colors.onPrimaryContainer) }
-    val cardBg by animateColorAsState(if (allSel) colors.primaryContainer else surfaces.card, motion.fastEffectsSpec(), label = "group card bg")
+    val baseBg = if (row.depth > 0) surfaces.cardChild else surfaces.card
+    val cardBg by animateColorAsState(if (allSel) colors.primaryContainer else baseBg, motion.fastEffectsSpec(), label = "group card bg")
     val titleColor by animateColorAsState(if (allSel) selFg else colors.onSurface, motion.fastEffectsSpec(), label = "group title fg")
     val subColor by animateColorAsState(if (allSel) selFg.copy(alpha = 0.78f) else colors.onSurfaceVariant, motion.fastEffectsSpec(), label = "group sub fg")
     val matchColor by animateColorAsState(if (allSel) selFg else colors.primary, motion.fastEffectsSpec(), label = "group match fg")
@@ -597,12 +598,12 @@ private fun SongRow(
     renderTick
 
     val (iconRes, badgeBg, badgeFg, statusDesc) = songLook(t)
-    val hasLyrics = t.ttmlId != null || t.lrcId != null
     val instrumental = !t.hasLyrics && (t.instrumental || t.state == State.INSTRUMENTAL)
-    val desc = "${t.shownTitle}, $statusDesc" + (if (isSelected) ", selected" else "") + ". Long press to select"
+    val desc = "${t.shownTitle}, $statusDesc" + (if (isSelected) ", selected" else "") + ". Tap to open lyrics. Long press to select"
 
     val selFg = remember(colors.primaryContainer, colors.onPrimaryContainer) { contrastOn(colors.primaryContainer, colors.onPrimaryContainer) }
-    val cardBg by animateColorAsState(if (isSelected) colors.primaryContainer else surfaces.card, motion.fastEffectsSpec(), label = "song card bg")
+    val baseBg = if (depth > 0) surfaces.cardChild else surfaces.card
+    val cardBg by animateColorAsState(if (isSelected) colors.primaryContainer else baseBg, motion.fastEffectsSpec(), label = "song card bg")
     val titleColor by animateColorAsState(if (isSelected) selFg else colors.onSurface, motion.fastEffectsSpec(), label = "song title fg")
     val targetStatusFg = when {
         isSelected && t.state == State.PENDING -> selFg.copy(alpha = 0.8f)
@@ -611,17 +612,12 @@ private fun SongRow(
         else -> badgeFg
     }
     val statusColor by animateColorAsState(targetStatusFg, motion.fastEffectsSpec(), label = "song status fg")
-    val editScale by animateFloatAsState(
-        targetValue = if (hasLyrics && !selecting) 1f else 0f,
-        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
-        label = "song edit scale",
-    )
     val formattedTitle = remember(t.key, t.shownTitle, t.media?.number) { songTitle(t) }
 
     val gap by animateDpAsState(topGap, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "song top gap")
     Box(modifier.fillMaxWidth().padding(start = (10 * depth).dp, top = gap.coerceAtLeast(0.dp))) {
         SegmentedListItem(
-            onClick = { if (selecting) onToggleSong() },
+            onClick = { if (selecting) onToggleSong() else onOpenLyrics() },
             onLongClick = if (canSelect) {
                 {
                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -630,7 +626,7 @@ private fun SongRow(
             } else null,
             shapes = animatedGroupShapes(segIdx, segCount, big = 18.dp, small = 6.dp),
             colors = groupItemColors(cardBg),
-            contentPadding = PaddingValues(start = 12.dp, top = 10.dp, end = 10.dp, bottom = 10.dp),
+            contentPadding = PaddingValues(start = 12.dp, top = 10.dp, end = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.Top,
             leadingContent = {
                 val bg by animateColorAsState(if (isSelected) colors.primary else badgeBg, motion.fastEffectsSpec(), label = "song badge bg")
@@ -701,32 +697,6 @@ private fun SongRow(
                     }
                 }
             } else null,
-            trailingContent = {
-                if (hasLyrics) {
-                    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                        FilledTonalIconButton(
-                            onClick = { if (!selecting) onOpenLyrics() },
-                            enabled = !selecting,
-                            shapes = IconButtonDefaults.shapes(shape = CircleShape),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = surfaces.inset,
-                                contentColor = colors.onSurfaceVariant,
-                                disabledContainerColor = surfaces.inset,
-                                disabledContentColor = colors.onSurfaceVariant,
-                            ),
-                            modifier = Modifier
-                                .size(40.dp)
-                                .graphicsLayer {
-                                    scaleX = editScale
-                                    scaleY = editScale
-                                    alpha = editScale
-                                },
-                        ) {
-                            Icon(painterResource(R.drawable.ic_edit), contentDescription = "Open the lyrics")
-                        }
-                    }
-                }
-            },
             modifier = Modifier.semantics { contentDescription = desc },
         ) {
             Text(
@@ -799,7 +769,7 @@ private fun SongLyricPill(format: String, kind: String, facts: Track.Facts?) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg)
-            Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
+            Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 3.dp))
             AnimatedContent(
                 targetState = sync,
                 transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },

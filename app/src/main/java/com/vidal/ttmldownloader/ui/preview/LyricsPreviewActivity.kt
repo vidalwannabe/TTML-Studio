@@ -1050,7 +1050,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             Surface(shape = CircleShape, color = container, modifier = Modifier.height(pillHeight).semantics { contentDescription = "${info.format}, $sync" }) {
                 Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(info.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content, maxLines = 1)
-                    Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 4.dp))
+                    Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 3.dp))
                     Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -1588,8 +1588,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     companion object {
-        /** Capa do topo: tamanho fixo (116 dp, limitado a 45% da largura em telas muito estreitas). */
-        const val COVER_DP = 116
+        /** Capa do topo: tamanho fixo (110 dp, limitado a 45% da largura em telas muito estreitas). */
+        const val COVER_DP = 110
         /** Passo do slider e dos botões (ms). */
         private const val STEP = 50L
         /** Tamanho da linha do momento com "Animate lyrics" (zoom sutil). */

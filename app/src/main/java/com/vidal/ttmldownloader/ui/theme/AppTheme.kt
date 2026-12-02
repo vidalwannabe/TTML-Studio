@@ -68,9 +68,27 @@ private fun resolveTheme(ctx: Context, appearance: Appearance, dark: Boolean): P
     }
     if (dark && appearance.black) scheme = scheme.pureBlack()
     val surfaces = when {
-        !dark -> AppSurfaces(scheme.surfaceContainer, scheme.surfaceContainerLowest, scheme.surfaceContainerHigh, scheme.surfaceContainerLow)
-        appearance.black -> AppSurfaces(Color.Black, scheme.surfaceContainer, scheme.surfaceContainerHighest, scheme.surfaceContainerLow)
-        else -> AppSurfaces(scheme.surface, scheme.surfaceContainerHigh, scheme.surfaceContainerHighest, scheme.surfaceContainer)
+        !dark -> AppSurfaces(
+            screen = scheme.surfaceContainerHigh,
+            card = scheme.surfaceContainerLowest,
+            inset = scheme.surfaceContainerHighest,
+            dock = scheme.surfaceContainerLow,
+            cardChild = scheme.surfaceContainerLow,
+        )
+        appearance.black -> AppSurfaces(
+            screen = Color.Black,
+            card = scheme.surfaceContainerHigh,
+            inset = scheme.surfaceContainerHighest,
+            dock = scheme.surfaceContainer,
+            cardChild = scheme.surfaceContainerLow,
+        )
+        else -> AppSurfaces(
+            screen = scheme.surface,
+            card = scheme.surfaceContainerHigh,
+            inset = scheme.surfaceContainerHighest,
+            dock = scheme.surfaceContainer,
+            cardChild = scheme.surfaceContainer,
+        )
     }
     return scheme to surfaces
 }
@@ -113,7 +131,7 @@ fun AppTheme(appearance: Appearance, content: @Composable () -> Unit) {
  * destacados do fundo), [inset] (preenchimentos dentro dos cartões, como as linhas das pastas) e
  * [dock] (cartão flutuante).
  */
-data class AppSurfaces(val screen: Color, val card: Color, val inset: Color, val dock: Color = card)
+data class AppSurfaces(val screen: Color, val card: Color, val inset: Color, val dock: Color = card, val cardChild: Color = card)
 
 val LocalAppSurfaces = staticCompositionLocalOf { AppSurfaces(Color.Unspecified, Color.Unspecified, Color.Unspecified) }
 
