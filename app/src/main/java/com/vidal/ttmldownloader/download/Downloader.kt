@@ -174,16 +174,39 @@ class Downloader(private val ctx: Context) {
         }
         update(t, State.WORKING, "Checking LRCLIB…")
         val found = (lib.find(m.title, m.artist, m.album, m.durationSec) as? Lrclib.Outcome.Found)?.lyrics
-        if (found == null) { c.notFixed++; update(t, State.NOT_FIXED, "Couldn't fix: not on LRCLIB"); return }
-        val r = Uncensor.apply(text, found.plain ?: found.text)
-        if (r.replaced == 0) {
-            c.notFixed++; update(t, State.NOT_FIXED, "Couldn't fix: LRCLIB has no matching uncensored words"); return
+        val primary = found?.let { it.plain ?: it.text }
+        var anyOnLrclib = primary != null
+        var cur = text
+        var totalReplaced = 0
+        var initialCensored = 0
+        val allPairs = mutableListOf<Pair<String, String>>()
+        if (primary != null) {
+            val r = Uncensor.apply(cur, primary)
+            initialCensored = r.censored
+            if (r.replaced > 0) { cur = r.text; totalReplaced += r.replaced; allPairs += r.pairs }
         }
-        t.ttmlId = writeSafely(t, t.base + ".ttml", r.text.toByteArray(Charsets.UTF_8), id.takeIf { t.ttmlName == null })
-        t.ttmlFacts = TrackInfoReader.ttmlFacts(r.text)
+        // Se a 1ª versão do LRCLIB não descensurou tudo (ex.: edição Clean), tenta outras versões do /api/search
+        if (primary == null || totalReplaced < initialCensored) {
+            val alts = lib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = primary)
+            if (alts.isNotEmpty()) anyOnLrclib = true
+            for (src in alts) {
+                val r = Uncensor.apply(cur, src)
+                if (initialCensored == 0) initialCensored = r.censored
+                if (r.replaced > 0) {
+                    cur = r.text; totalReplaced += r.replaced; allPairs += r.pairs
+                    if (totalReplaced >= initialCensored) break
+                }
+            }
+        }
+        if (totalReplaced == 0) {
+            val msg = if (!anyOnLrclib) "Couldn't fix: not on LRCLIB" else "Couldn't fix: LRCLIB has no matching uncensored words"
+            c.notFixed++; update(t, State.NOT_FIXED, msg); return
+        }
+        t.ttmlId = writeSafely(t, t.base + ".ttml", cur.toByteArray(Charsets.UTF_8), id.takeIf { t.ttmlName == null })
+        t.ttmlFacts = TrackInfoReader.ttmlFacts(cur)
         changed += t
-        c.fixed++; c.uncensored += r.replaced; Job.uncensoredTracks += t; Job.uncensoredPairs += r.pairs.map { WordFixRecord(it.first, it.second, "LRCLIB") }
-        update(t, State.TTML, "Fixed ${r.replaced} of ${r.censored} censored words with LRCLIB")
+        c.fixed++; c.uncensored += totalReplaced; Job.uncensoredTracks += t; Job.uncensoredPairs += allPairs.map { WordFixRecord(it.first, it.second, "LRCLIB") }
+        update(t, State.TTML, "Fixed $totalReplaced of $initialCensored censored words with LRCLIB")
     }
 
     /**
@@ -369,9 +392,31 @@ class Downloader(private val ctx: Context) {
         val lib = if (lrclib != null && needsLib) lookup(t) else null
 
         var note = via
-        if (smart && info.censored > 0 && lib != null) {
-            val r = Uncensor.apply(ttml, lib.plain ?: lib.text)
-            if (r.replaced > 0) { ttml = r.text; c.uncensored += r.replaced; Job.uncensoredTracks += t; Job.uncensoredPairs += r.pairs.map { WordFixRecord(it.first, it.second, "LRCLIB") }; note += ", ${r.replaced} of ${r.censored} censored words fixed" }
+        if (smart && info.censored > 0 && lrclib != null) {
+            val primary = lib?.let { it.plain ?: it.text }
+            var replaced = 0
+            val pairs = mutableListOf<Pair<String, String>>()
+            if (primary != null) {
+                val r = Uncensor.apply(ttml, primary)
+                if (r.replaced > 0) { ttml = r.text; replaced += r.replaced; pairs += r.pairs }
+            }
+            if (replaced < info.censored) {
+                val m = meta(t)
+                if (!m.title.isNullOrBlank() && !m.artist.isNullOrBlank()) {
+                    for (src in lrclib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = primary)) {
+                        val r = Uncensor.apply(ttml, src)
+                        if (r.replaced > 0) {
+                            ttml = r.text; replaced += r.replaced; pairs += r.pairs
+                            if (replaced >= info.censored) break
+                        }
+                    }
+                }
+            }
+            if (replaced > 0) {
+                c.uncensored += replaced; Job.uncensoredTracks += t
+                Job.uncensoredPairs += pairs.map { WordFixRecord(it.first, it.second, "LRCLIB") }
+                note += ", $replaced of ${info.censored} censored words fixed"
+            }
         }
 
         // Regras 1 a 4 (Decision.kt)

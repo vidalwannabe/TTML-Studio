@@ -12,11 +12,15 @@ import kotlin.math.abs
 object WordLrc {
 
     private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]")
-    private val LRC_LINE = Regex("""^\[(\d{1,2}):(\d{2}(?:[.:]\d{1,3})?)]\s*(.*)$""", RegexOption.MULTILINE)
+    private const val T = """\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?"""
+    private val LRC_LINE = Regex("""^((?:\[$T])+)\s*(.*)$""", RegexOption.MULTILINE)
+    private val LRC_TIME = Regex("""\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?]""")
     private val ANGLE_TAG = Regex("<[^>]*>")
 
     class Word(val text: String, val startMs: Long)
     class Line(val text: String, val startMs: Long, val endMs: Long?, val words: List<Word>)
+
+    private fun msLong(v: String): Long? = v.trim().let { s -> s.toLongOrNull() ?: s.toDoubleOrNull()?.let { Math.round(it) } }
 
     /** Lê o Lyricsfile. Devolve null se não conseguir ou se não houver palavras com tempo. */
     fun parse(yaml: String): List<Line>? = try {
@@ -40,11 +44,11 @@ object WordLrc {
         }
         fun lineField(f: String) {
             val key = f.substringBefore(':').trim(); val v = f.substringAfter(':', "")
-            when (key) { "text" -> lText = scalar(v); "start_ms" -> lStart = v.trim().toLong(); "end_ms" -> lEnd = v.trim().toLongOrNull() }
+            when (key) { "text" -> lText = scalar(v); "start_ms" -> lStart = msLong(v); "end_ms" -> lEnd = msLong(v) }
         }
         fun wordField(f: String) {
             val key = f.substringBefore(':').trim(); val v = f.substringAfter(':', "")
-            when (key) { "text" -> wText = scalar(v); "start_ms" -> wStart = v.trim().toLong() }
+            when (key) { "text" -> wText = scalar(v); "start_ms" -> wStart = msLong(v) }
         }
         for (raw in yaml.lines()) {
             if (raw.isBlank()) continue
@@ -122,10 +126,24 @@ object WordLrc {
         return diffs[diffs.size / 2] <= 1.0
     }
 
-    /** Linhas de um LRC por linha: (texto, início em segundos). */
-    fun lrcLineStarts(lrc: String): List<Pair<String, Double>> =
-        LRC_LINE.scan(lrc).map {
-            it.groupValues[3].replace(ANGLE_TAG, "").trim() to
-                (it.groupValues[1].toInt() * 60 + it.groupValues[2].replace(':', '.').toDouble())
-        }.filter { it.first.isNotEmpty() }.toList()
+    private fun timeSec(m: MatchResult): Double {
+        val (a, b, c, sep, frac) = m.destructured
+        val fracSec = if (frac.isEmpty()) 0.0 else frac.padEnd(3, '0').take(3).toDouble() / 1000.0
+        return when {
+            c.isNotEmpty() && sep == "." -> a.toInt() * 3600 + b.toInt() * 60 + c.toInt() + fracSec
+            c.isNotEmpty() -> a.toInt() * 60 + b.toInt() + c.padEnd(3, '0').take(3).toDouble() / 1000.0
+            else -> a.toInt() * 60 + b.toInt() + fracSec
+        }
+    }
+
+    /** Linhas de um LRC por linha: (texto, início em segundos), aceitando horas e vários tempos por linha. */
+    fun lrcLineStarts(lrc: String): List<Pair<String, Double>> {
+        val out = mutableListOf<Pair<String, Double>>()
+        for (m in LRC_LINE.scan(lrc)) {
+            val text = m.groupValues[2].replace(ANGLE_TAG, "").trim()
+            if (text.isEmpty()) continue
+            for (t in LRC_TIME.scan(m.groupValues[1])) out += text to timeSec(t)
+        }
+        return out.sortedBy { it.second }
+    }
 }

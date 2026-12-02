@@ -144,47 +144,88 @@ object LyricsConvert {
 
     /**
      * LRC → TTML (padrão do app) na sincronia que o LRC tem: por palavra, por linha ou sem tempos.
-     * O segundo cantor (v2:) vira a voz v2. O TTML é escrito com tempos contados do início da
-     * música (como o do Apple Music) e passa pelo [TtmlStandard], que o deixa no padrão.
+     * Mantém cantores (v1/v2 e grupo D: → v1000), vocais de fundo (`[bg: …]` → `x-bg`) e traduções
+     * (`x-translation`). O TTML é escrito com tempos contados do início da música (como o do Apple
+     * Music) e passa pelo [TtmlStandard], que o deixa no padrão.
      */
     fun lrcToTtml(lrc: String): String {
         val lines = LyricsTimeline.parseText("x.lrc", lrc)
         val sync = LyricsTimeline.syncOf(lines)
         val timed = sync != Sync.NONE
+        val hasGroup = lines.any { it.side == LyricsTimeline.Side.CENTER }
         val sb = StringBuilder()
         sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
         sb.append("<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"")
         sb.append(" itunes:timing=\"").append(when (sync) { Sync.WORD -> "Word"; Sync.LINE -> "Line"; Sync.NONE -> "None" }).append("\">")
-        sb.append("<head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/><ttm:agent type=\"person\" xml:id=\"v2\"/></metadata></head>")
+        sb.append("<head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/><ttm:agent type=\"person\" xml:id=\"v2\"/>")
+        if (hasGroup) sb.append("<ttm:agent type=\"group\" xml:id=\"v1000\"/>")
+        sb.append("</metadata></head>")
         val ps = StringBuilder()
         var first: Long? = null
         var last: Long? = null
         for ((i, l) in lines.withIndex()) {
             val main = l.words.filter { !it.background }
+            val bgWords = l.words.filter { it.background }
             val text = (if (main.isNotEmpty()) joinWords(main) else l.text).trim()
-            if (text.isEmpty()) continue
-            val agent = if (l.side == LyricsTimeline.Side.RIGHT) "v2" else "v1"
+            val bgText = l.bgText.trim()
+            val trans = l.translation?.trim().orEmpty()
+            if (text.isEmpty() && bgText.isEmpty()) continue
+            val agent = when (l.side) {
+                LyricsTimeline.Side.RIGHT -> "v2"
+                LyricsTimeline.Side.CENTER -> "v1000"
+                LyricsTimeline.Side.LEFT -> "v1"
+            }
             if (!timed || l.startMs == null) {
-                ps.append("<p ttm:agent=\"").append(agent).append("\">").append(esc(text)).append("</p>")
+                ps.append("<p ttm:agent=\"").append(agent).append("\">")
+                if (text.isNotEmpty()) ps.append(esc(text))
+                if (bgText.isNotEmpty()) {
+                    if (text.isNotEmpty()) ps.append(' ')
+                    ps.append("<span ttm:role=\"x-bg\">").append(esc(bgText)).append("</span>")
+                }
+                if (trans.isNotEmpty()) ps.append("<span ttm:role=\"x-translation\">").append(esc(trans)).append("</span>")
+                ps.append("</p>")
                 continue
             }
-            val start = l.startMs
+            val bgMin = bgWords.minOfOrNull { it.startMs }
+            val start = minOf(l.startMs, bgMin ?: l.startMs)
             val nextStart = lines.drop(i + 1).firstNotNullOfOrNull { it.startMs }
-            // A linha vai pelo menos até a última palavra (no LRC, o fim marcado pode vir antes dela)
-            val wordsEnd = main.maxOfOrNull { maxOf(it.startMs, it.endMs ?: it.startMs) } ?: 0L
+            // A linha vai pelo menos até a última palavra (principal ou de fundo)
+            val wordsEnd = l.words.maxOfOrNull { maxOf(it.startMs, it.endMs ?: it.startMs) } ?: 0L
             val end = maxOf(start + 1, wordsEnd, l.endMs ?: main.lastOrNull()?.endMs ?: nextStart ?: (start + 4000))
             if (first == null) first = start
             last = maxOf(last ?: end, end)
             ps.append("<p begin=\"").append(abs(start)).append("\" end=\"").append(abs(end)).append("\" ttm:agent=\"").append(agent).append("\">")
-            if (sync == Sync.WORD && main.isNotEmpty()) {
-                for ((k, w) in main.withIndex()) {
-                    val ws = w.startMs.coerceIn(start, end)
-                    val wEnd = (w.endMs ?: main.getOrNull(k + 1)?.startMs ?: end).coerceIn(ws, end)
-                    ps.append("<span begin=\"").append(abs(ws)).append("\" end=\"").append(abs(wEnd)).append("\">")
-                        .append(esc(w.text)).append("</span>")
-                    if (w.spaceAfter && k < main.size - 1) ps.append(' ')
+            if (text.isNotEmpty()) {
+                if (sync == Sync.WORD && main.isNotEmpty()) {
+                    for ((k, w) in main.withIndex()) {
+                        val ws = w.startMs.coerceIn(start, end)
+                        val wEnd = (w.endMs ?: main.getOrNull(k + 1)?.startMs ?: end).coerceIn(ws, end)
+                        ps.append("<span begin=\"").append(abs(ws)).append("\" end=\"").append(abs(wEnd)).append("\">")
+                            .append(esc(w.text)).append("</span>")
+                        if (w.spaceAfter && k < main.size - 1) ps.append(' ')
+                    }
+                } else ps.append(esc(text))
+            }
+            if (bgText.isNotEmpty()) {
+                if (text.isNotEmpty()) ps.append(' ')
+                ps.append("<span ttm:role=\"x-bg\">")
+                if (sync == Sync.WORD && bgWords.isNotEmpty()) {
+                    for ((k, w) in bgWords.withIndex()) {
+                        val ws = w.startMs.coerceIn(start, end)
+                        val wEnd = (w.endMs ?: bgWords.getOrNull(k + 1)?.startMs ?: end).coerceIn(ws, end)
+                        ps.append("<span begin=\"").append(abs(ws)).append("\" end=\"").append(abs(wEnd)).append("\">")
+                            .append(esc(w.text)).append("</span>")
+                        if (w.spaceAfter && k < bgWords.size - 1) ps.append(' ')
+                    }
+                } else if (sync == Sync.WORD) {
+                    ps.append("<span begin=\"").append(abs(start)).append("\" end=\"").append(abs(end)).append("\">")
+                        .append(esc(bgText)).append("</span>")
+                } else {
+                    ps.append(esc(bgText))
                 }
-            } else ps.append(esc(text))
+                ps.append("</span>")
+            }
+            if (trans.isNotEmpty()) ps.append("<span ttm:role=\"x-translation\">").append(esc(trans)).append("</span>")
             ps.append("</p>")
         }
         if (timed && first != null && last != null) {

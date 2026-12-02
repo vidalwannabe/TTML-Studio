@@ -68,16 +68,21 @@ object TagIndex {
             val albumArtist = c.getColumnIndex("album_artist")
             while (c.moveToNext()) {
                 val path = c.getString(data) ?: continue
-                // Sem a tag de título, o MediaStore usa o nome do arquivo: isso não conta como tag
+                // Sem a tag de título, o MediaStore usa o nome do arquivo: só descarta se não houver outras tags
                 val fileBase = path.substringAfterLast('/').substringBeforeLast('.')
+                val artistVal = tag(c.getString(artist))
+                val albumArtistVal = if (albumArtist >= 0) tag(c.getString(albumArtist)) else null
+                val albumVal = tag(c.getString(album))
+                val trackVal = if (c.isNull(track)) null else c.getInt(track).takeIf { it > 0 }
+                val hasOtherTags = artistVal != null || albumArtistVal != null || albumVal != null || trackVal != null
                 out[path.lowercase()] = Row(
                     Track.Media(
                         c.getLong(id),
-                        tag(c.getString(title))?.takeIf { it != fileBase },
-                        tag(c.getString(artist)),
-                        if (albumArtist >= 0) tag(c.getString(albumArtist)) else null,
-                        tag(c.getString(album)),
-                        if (c.isNull(track)) null else c.getInt(track).takeIf { it > 0 },
+                        tag(c.getString(title))?.takeIf { hasOtherTags || it != fileBase },
+                        artistVal,
+                        albumArtistVal,
+                        albumVal,
+                        trackVal,
                         if (c.isNull(duration)) null else c.getLong(duration).takeIf { it > 0 },
                     ),
                     c.getLong(modified),

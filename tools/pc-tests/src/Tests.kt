@@ -232,6 +232,14 @@ private fun testWordLrc() {
         eq(WordLrc.parse("version: '1.0'\nlines:\n- text: Só a linha\n  start_ms: 1000\n"), null)
         eq(WordLrc.parse("isso não é yaml"), null)
     }
+    test("start_ms decimal no YAML e múltiplos tempos / horas em lrcLineStarts") {
+        val decYaml = lyricsfile().replace("start_ms: 10000", "start_ms: 10000.0")
+        val parsed = WordLrc.parse(decYaml)
+        yes(parsed != null && parsed[0].startMs == 10000L, "aceita start_ms decimal")
+        val multi = WordLrc.lrcLineStarts("[00:10.00][01:02:03.50]Sample chorus\n[00:05.00]Opening line\n")
+        eq(multi.map { it.first }, listOf("Opening line", "Sample chorus", "Sample chorus"))
+        eq(Math.round(multi[2].second * 1000), 3723500L, "tempo com horas")
+    }
 }
 
 private fun flac(isrcKey: String, isrc: String): ByteArray {
@@ -416,14 +424,45 @@ private fun testDecision() {
 }
 
 private fun testLrclibOffline() {
-    section("Busca no LRCLIB, sem internet (nomes)")
+    section("Busca no LRCLIB, sem internet (nomes e seleção)")
     test("título sem \"(feat. ...)\"") {
         eq(Lrclib.cleanTitle("Love The Way You Lie (feat. Rihanna)"), "Love The Way You Lie")
         eq(Lrclib.cleanTitle("Song - feat. Someone"), "Song"); eq(Lrclib.cleanTitle("Plain"), "Plain")
+        eq(Lrclib.cleanTitle("Sample Track feat. Guest"), "Sample Track")
     }
     test("artista principal") {
         eq(Lrclib.mainArtist("Eminem, Dido"), "Eminem"); eq(Lrclib.mainArtist("Kanye West feat. Dwele"), "Kanye West")
-        eq(Lrclib.mainArtist("Nas"), "Nas")
+        eq(Lrclib.mainArtist("Nas"), "Nas"); eq(Lrclib.mainArtist("AC/DC"), "AC/DC")
+    }
+    test("hasRealSync rejeita texto puro ou só 1 linha de cabeçalho no campo syncedLyrics") {
+        eq(Lrclib.hasRealSync("[00:01.00]Line one\n[00:04.00]Line two\n"), true)
+        eq(Lrclib.hasRealSync("Line one\nLine two\nLine three\n"), false, "texto puro sem tempos")
+        eq(Lrclib.hasRealSync("[00:00.00]Track - Artist\nLine one\nLine two\nLine three\n"), false, "só 1 timestamp no topo")
+    }
+    test("pickFromSearch rejeita syncedLyrics falso, ignora placeholder e prioriza word-sync / álbum limpo") {
+        val searchJson = """[
+            {"id":1,"albumName":"","duration":200.0,"instrumental":false,"syncedLyrics":"No timestamps here\nStill plain text\n","plainLyrics":"No timestamps here\nStill plain text\n"},
+            {"id":2,"albumName":"Fake","duration":200.0,"instrumental":false,"syncedLyrics":"[99:00.00]Artist: Demo\n[99:01.00]Title: Sample","plainLyrics":"Artist: Demo"},
+            {"id":3,"albumName":"","duration":200.0,"instrumental":false,"syncedLyrics":"[00:00.00]Sample - Demo\n[00:00.50]Lyrics by：Author\n[00:05.00]First line\n[00:09.00]Second line","plainLyrics":"First line\nSecond line"},
+            {"id":4,"albumName":"Target Album","duration":200.2,"instrumental":false,"syncedLyrics":"[00:05.00]First line\n[00:09.00]Second line","plainLyrics":"First line\nSecond line"}
+        ]"""
+        val picked = Lrclib.pickFromSearch(searchJson, 200.0, "Target Album")
+        eq(picked.best?.id, 4L, "álbum limpo vence scraper sem álbum e ignora fake/placeholder")
+        eq(picked.sawPlaceholder, true, "registrou placeholder ignorado")
+
+        val withWord = """[
+            {"id":10,"albumName":"Target Album","duration":200.0,"instrumental":false,"syncedLyrics":"[00:05.00]First line\n[00:09.00]Second line","hasWordSync":false},
+            {"id":11,"albumName":"Other","duration":201.0,"instrumental":false,"syncedLyrics":"[00:05.00]First line\n[00:09.00]Second line","hasWordSync":true,"lyricsfile":"version: '1.0'\nlines:\n- text: First line\n  start_ms: 5000\n"}
+        ]"""
+        eq(Lrclib.pickFromSearch(withWord, 200.0, "Target Album").best?.id, 11L, "word-sync vence line-sync dentro de ±2s")
+    }
+    test("uncensorSourcesFromSearch coloca versões sem asteriscos antes das censuradas") {
+        val body = """[
+            {"id":1,"albumName":"Album","duration":180.0,"instrumental":false,"plainLyrics":"Line with s*** word"},
+            {"id":2,"albumName":"Album","duration":180.4,"instrumental":false,"plainLyrics":"Line with real word"}
+        ]"""
+        val sources = Lrclib.uncensorSourcesFromSearch(body, 180.0, "Album")
+        eq(sources.first(), "Line with real word")
     }
 }
 
@@ -446,6 +485,16 @@ private fun testLrcRedSearchOffline() {
     test("ignora (feat. ...) e diferenças de maiúsculas, acentos e pontuação") {
         val h = LrcRedSearch.parse("""{"hits":[{"isrc":"USUM70000001","title":"São Paulo","artist":"The Weeknd, Anitta","duration":301.0}]}""")
         eq(LrcRedSearch.pick(h, "Sao Paulo (feat. Anitta)", "The Weeknd", 300.2)?.isrc, "USUM70000001")
+    }
+    test("artistas curtos não casam por substring dentro de outro nome; AC/DC e barras funcionam") {
+        val h = LrcRedSearch.parse("""{"hits":[
+            {"isrc":"USXXX0000002","title":"Sample Song","artist":"Jonas Brothers","duration":200.0},
+            {"isrc":"USXXX0000003","title":"Thunder","artist":"AC/DC","duration":210.0},
+            {"isrc":"USXXX0000004","title":"Duet Song","artist":"Alpha/Beta","duration":190.0}
+        ]}""")
+        eq(LrcRedSearch.pick(h, "Sample Song", "Nas", 200.0), null, "Nas não casa Jonas Brothers")
+        eq(LrcRedSearch.pick(h, "Thunder", "AC/DC", 210.0)?.isrc, "USXXX0000003", "AC/DC casa exato")
+        eq(LrcRedSearch.pick(h, "Duet Song", "Alpha", 190.0)?.isrc, "USXXX0000004", "barra entre dois artistas")
     }
     test("resposta sem resultados") { eq(LrcRedSearch.parse("""{"hits":[]}""").size, 0) }
 }
@@ -808,10 +857,18 @@ private fun testConvert() {
         val lrc = LyricsConvert.ttmlToLrc(std(raw), words = false).text
         eq(mainTexts(LyricsTimeline.parseText("x.lrc", lrc)), listOf("Main line", "Echo line"))
     }
-    test("Caso 4, LRC com segundo cantor (v2:): no TTML vira a voz v2") {
-        val t = LyricsConvert.lrcToTtml("[00:05.00]First singer\n[00:08.00]v2: Second singer\n")
+    test("Caso 4, LRC com segundo cantor (v2:), grupo (D:), fundo ([bg:]) e tradução: TTML preserva tudo") {
+        val src = "[00:05.00]First singer\n[00:08.00]v2: Second singer\n[bg: (echo)]\n[00:08.00]Segundo cantor\n[00:12.00]D: All together\n"
+        val t = LyricsConvert.lrcToTtml(src)
         yes(t.contains("ttm:agent=\"v2\""), "agente v2")
-        eq(LyricsTimeline.parseText("x.ttml", t).map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT))
+        yes(t.contains("ttm:agent=\"v1000\""), "agente de grupo v1000")
+        yes(t.contains("ttm:role=\"x-bg\""), "vocal de fundo x-bg")
+        yes(t.contains("ttm:role=\"x-translation\""), "tradução x-translation")
+        val back = LyricsTimeline.parseText("x.ttml", t)
+        eq(back.map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT, LyricsTimeline.Side.CENTER))
+        eq(back[1].bgText, "(echo)")
+        eq(back[1].translation, "Segundo cantor")
+        yes(!LyricsFormat.ttmlUnknown(t), "XML válido")
     }
     test("Marca de convertida: TTML e LRC, junto com a do app") {
         val t = AppMark.markTtml(word, converted = true)

@@ -31,18 +31,26 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
     }
 
     private fun request(q: String): List<Hit> {
-        pace()
-        val con = Net.open("https://lrc.red/search.json?q=" + URLEncoder.encode(q, "UTF-8"))
-        con.setRequestProperty("User-Agent", userAgent)
-        con.connectTimeout = 30000; con.readTimeout = 60000
-        try {
-            return when (val code = con.responseCode) {
-                200 -> parse(con.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
-                404 -> emptyList()
-                else -> throw IOException("lrc.red search returned HTTP $code")
+        var tries = 0
+        while (true) {
+            pace()
+            val con = Net.open("https://lrc.red/search.json?q=" + URLEncoder.encode(q, "UTF-8"))
+            con.setRequestProperty("User-Agent", userAgent)
+            con.connectTimeout = 30000; con.readTimeout = 60000
+            try {
+                when (val code = con.responseCode) {
+                    200 -> return parse(con.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
+                    404 -> return emptyList()
+                    429 -> {
+                        if (++tries > 3) throw IOException("lrc.red search rate limit")
+                        val s = (con.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 60L).coerceIn(1L, 120L)
+                        Thread.sleep(s * 1000L)
+                    }
+                    else -> throw IOException("lrc.red search returned HTTP $code")
+                }
+            } finally {
+                Net.release(con)
             }
-        } finally {
-            Net.release(con)
         }
     }
 
@@ -50,6 +58,7 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
         const val MAX_DIFF = 2.0
         private val MARKS = Regex("\\p{M}")
         private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]")
+        private val ARTIST_TOKENS = Regex("""\s*(?:,|;|&|\bfeat\.?|\bft\.?|\bwith\b)\s*""", RegexOption.IGNORE_CASE)
 
         fun parse(body: String): List<Hit> {
             val o = JSONObject(body)
@@ -64,16 +73,45 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
         private fun norm(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
             .replace(MARKS, "").replace("&", "and").replace(NON_ALNUM, "")
 
+        private fun artistParts(s: String): Set<String> {
+            val out = mutableSetOf<String>()
+            val full = norm(s)
+            if (full.isNotEmpty()) out += full
+            for (raw in ARTIST_TOKENS.split(s)) {
+                val n = norm(raw)
+                if (n.isNotEmpty()) out += n
+                // Separa "Artista A/Artista B" sem quebrar nomes como "AC/DC"
+                if ('/' in raw) {
+                    val slashParts = raw.split('/').map { it.trim() }
+                    if (slashParts.size >= 2 && slashParts.all { norm(it).length >= 3 }) {
+                        slashParts.map { norm(it) }.filter { it.isNotEmpty() }.forEach { out += it }
+                    }
+                }
+            }
+            return out
+        }
+
+        private fun sameArtist(hitArtist: String, wantArtist: String): Boolean {
+            val hitFull = norm(hitArtist)
+            val wantFull = norm(wantArtist)
+            val wantMain = norm(Lrclib.mainArtist(wantArtist))
+            if (hitFull.isEmpty() || wantMain.isEmpty()) return false
+            if (hitFull == wantFull || hitFull == wantMain) return true
+            val hitParts = artistParts(hitArtist)
+            if (wantMain in hitParts || wantFull in hitParts) return true
+            val wantParts = artistParts(wantArtist)
+            if (hitParts.any { it in wantParts }) return true
+            return false
+        }
+
         /** O melhor resultado: mesmo título, mesmo artista e duração até [MAX_DIFF] s; o de duração mais perto. */
         fun pick(hits: List<Hit>, title: String, artist: String, durationSec: Double): Hit? {
             val wantTitle = norm(Lrclib.cleanTitle(title))
-            val wantArtist = norm(Lrclib.mainArtist(artist))
-            if (wantTitle.isEmpty() || wantArtist.isEmpty()) return null
+            if (wantTitle.isEmpty() || norm(Lrclib.mainArtist(artist)).isEmpty()) return null
             return hits.filter { h ->
                 val d = h.duration ?: return@filter false
-                val ha = norm(h.artist)
                 norm(Lrclib.cleanTitle(h.title)) == wantTitle &&
-                    (ha.contains(wantArtist) || wantArtist.contains(ha.ifEmpty { "\u0000" })) &&
+                    sameArtist(h.artist, artist) &&
                     abs(d - durationSec) <= MAX_DIFF
             }.minByOrNull { abs(it.duration!! - durationSec) }
         }
