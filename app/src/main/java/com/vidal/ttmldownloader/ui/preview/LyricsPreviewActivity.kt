@@ -33,6 +33,8 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
@@ -42,8 +44,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.awaitEachPointerEventScope
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -64,6 +66,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -73,7 +76,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -132,6 +140,7 @@ import com.vidal.ttmldownloader.util.SafeWrite
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -231,7 +240,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var saveProgress by mutableFloatStateOf(0f)
     private var saveWaving by mutableStateOf(false)
     private var voiceEditorOpen by mutableStateOf(false)
-    private var voiceEditorFollow by mutableStateOf(false)
+    /** Acompanhamento automático da rolagem: true por padrão; desliga ao rolar com o dedo e volta ao tocar em Follow. */
+    private var following by mutableStateOf(true)
     private var minVoicesInSong by mutableIntStateOf(2)
     private var visibleVoices by mutableIntStateOf(2)
     private var origTags by mutableStateOf<List<LyricsVoiceEdit.VoiceTag>>(emptyList())
@@ -267,7 +277,6 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var askDelete by mutableStateOf(false)
     private var askReplace by mutableStateOf(false)
     private var askReplaceSmart by mutableStateOf(false)
-    private var askDiscardOnBack by mutableStateOf(false)
     private var showTitle by mutableStateOf(false)
     private var smartReplaceEnabled by mutableStateOf(false)
 
@@ -282,9 +291,9 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     private val tick = object : Runnable {
         override fun run() {
-            update()
-            // Com a animação das letras, a cor que corre nas palavras precisa de passos menores
-            handler.postDelayed(this, if (animate) 25 else 50)
+            // Quando animate && playing && !dragging, o preenchimento roda sincronizado no VSync (withFrameNanos)
+            if (!(animate && playing && !dragging)) update()
+            handler.postDelayed(this, 50)
         }
     }
 
@@ -320,10 +329,16 @@ class LyricsPreviewActivity : ComponentActivity() {
 
         playback = if (follow) RemotePlayback(followed!!.controller!!) else try {
             LocalPlayback(MediaPlayer().apply {
+                setAudioAttributes(LocalPlayback.MEDIA_AUDIO_ATTRIBUTES)
                 setDataSource(this@LyricsPreviewActivity, audio)
-                setOnCompletionListener { playing = false }
+                setOnCompletionListener {
+                    (playback as? LocalPlayback)?.onCompleted()
+                    playing = false
+                }
                 prepare()
-            })
+            }, this) { isPlayingNow ->
+                runOnUiThread { if (!isDestroyed) playing = isPlayingNow }
+            }
         } catch (_: Exception) { null }
         duration = playback?.duration() ?: 0L
         // Reaberta com a letra nova ([reopenWith]): a música continua do mesmo ponto
@@ -588,13 +603,10 @@ class LyricsPreviewActivity : ComponentActivity() {
         // Mantém a seleção ativa para o usuário poder testar outras tags sem selecionar de novo
     }
 
-    /** Desfaz todas as alterações pendentes (vozes e timing) e sai do Voice editor. */
-    private fun exitVoiceEditorWithoutSaving() {
+    /** Descarta todas as alterações pendentes (vozes e timing) sem sair da tela nem limpar seleção. */
+    private fun discardEdits() {
         voiceEdits = emptyMap()
         bgVoiceEdits = emptyMap()
-        selectedTargets = emptySet()
-        voiceEditorOpen = false
-        voiceEditorFollow = false
         models = buildModels(lines)
         if (offsetMs != 0L) setOffset(0L)
         flushPendingPlayerChange()
@@ -609,11 +621,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     private fun handleBack() {
-        when {
-            selectedTargets.isNotEmpty() -> selectedTargets = emptySet()
-            hasPendingEdits -> askDiscardOnBack = true
-            else -> finish()
-        }
+        // Fora do editor: volta imediatamente para a home (sem diálogo); dentro do editor: fecha o editor
+        if (voiceEditorOpen) voiceEditorOpen = false else finish()
     }
 
     private fun effectiveEndMs(l: LyricsTimeline.Line): Long? {
@@ -723,7 +732,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val pb = playback ?: return
         val was = pb.isPlaying()
         pb.toggle()
-        playing = !was
+        playing = if (follow) !was else pb.isPlaying()
         if (haptic) window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
@@ -731,7 +740,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         val start = l.startMs ?: return
         playback?.seekTo(maxOf(0L, start + offsetMs))
         update()
-        settleRequest++
+        if (!voiceEditorOpen) following = true
+        if (following) settleRequest++
     }
 
     // ---------------------------------------------------------------- ajuste de tempo
@@ -748,16 +758,20 @@ class LyricsPreviewActivity : ComponentActivity() {
      * Grava as alterações pendentes (edição de vozes e/ou ajuste de tempo) no arquivo aberto,
      * gravando em ".part" e renomeando por cima ([SafeWrite]).
      */
-    private fun saveChanges(closeAfter: Boolean = false) {
+    private fun saveChanges() {
         val ms = offsetMs
         val edits = voiceEdits
         val bgEdits = bgVoiceEdits
         val text = rawText
         val dir = dirId
         val format = shiftName
+        val fileName = lyricsName
+        val curLyricsId = lyricsId
         if ((ms == 0L && edits.isEmpty() && bgEdits.isEmpty()) || saving) return
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
         if (text == null || dir == null || format == null) { toast("Can't save these lyrics."); return }
+        val appCtx = applicationContext
+        val appResolver = appCtx.contentResolver
         saving = true
         saveProgress = 0.15f
         saveWaving = true
@@ -777,36 +791,40 @@ class LyricsPreviewActivity : ComponentActivity() {
                         if (format == "x.ttml") LyricsShift.shift(format, com.vidal.ttmldownloader.lyrics.TtmlPrep.prepare(out), ms) else throw e
                     }
                 }
-                runOnUiThread { if (!isDestroyed) saveProgress = 0.55f }
-                newId = SafeWrite.write(contentResolver, tree, dir, lyricsName, out.toByteArray(Charsets.UTF_8), lyricsId)
+                handler.post { if (!isDestroyed) saveProgress = 0.55f }
+                newId = SafeWrite.write(appResolver, tree, dir, fileName, out.toByteArray(Charsets.UTF_8), curLyricsId)
                 saved = out
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName
             }
-            runOnUiThread {
-                if (isDestroyed) { saving = false; return@runOnUiThread }
+            handler.post {
                 val out = saved
                 val id = newId
                 if (out == null || id == null) {
                     saving = false
                     saveWaving = false
-                    toast("Not saved: $error")
-                    return@runOnUiThread
+                    Toast.makeText(appCtx, "Not saved: $error", Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                // Atualiza a lista mesmo se o usuário já tiver voltado para a home
+                updateTrackId(id)
+                Toast.makeText(appCtx, if (edits.isNotEmpty() || bgEdits.isNotEmpty()) "Lyrics saved" else "Timing saved", Toast.LENGTH_SHORT).show()
+                if (isDestroyed) {
+                    saving = false
+                    saveWaving = false
+                    return@post
                 }
                 saveProgress = 1f
                 saveWaving = false
-                updateTrackId(id)
                 lyricsId = id
                 rawText = out
-                showLines(try { LyricsTimeline.parseText(lyricsName, out) } catch (_: Exception) { lines })
+                showLines(try { LyricsTimeline.parseText(fileName, out) } catch (_: Exception) { lines })
                 // Atualiza destaque imediatamente no mesmo frame para evitar flick (linhas piscando cinza)
                 offsetMs = 0L
                 update()
-                Toast.makeText(this, if (edits.isNotEmpty() || bgEdits.isNotEmpty()) "Lyrics saved" else "Timing saved", Toast.LENGTH_SHORT).show()
                 handler.postDelayed({
                     if (isDestroyed) return@postDelayed
                     saving = false
-                    if (closeAfter) { finish(); return@postDelayed }
                     flushPendingPlayerChange()
                 }, 300)
             }
@@ -840,14 +858,13 @@ class LyricsPreviewActivity : ComponentActivity() {
                 }
                 Job.needsRescan = true
                 Toast.makeText(this, "Lyrics deleted", Toast.LENGTH_SHORT).show()
-                // Permanece na tela com transição suave para o estado sem letra (cartão de download embaixo)
+                // Permanece na tela sem interromper o áudio, com transição suave para o cartão de download embaixo
                 lyricsId = ""
                 lyricsName = ""
                 rawText = null
                 shiftName = null
                 voiceEditorOpen = false
-                voiceEditorFollow = false
-                askDiscardOnBack = false
+                following = true
                 voiceEdits = emptyMap()
                 bgVoiceEdits = emptyMap()
                 selectedTargets = emptySet()
@@ -941,11 +958,17 @@ class LyricsPreviewActivity : ComponentActivity() {
             // A barra chega ao fim, aplica a letra nova (se baixou) e abre o relatório embaixo
             handler.postDelayed({
                 if (isDestroyed) return@postDelayed
+                val wasTopDownload = downloading
                 if (t.state == State.TTML || t.state == State.LRC) applyNew(t)
-                downloading = false
                 dockDownloading = false
                 dockReportCat = null
                 dockReport = true
+                if (wasTopDownload) {
+                    // Espera o fadeOut do TopBar (120 ms) antes de soltar downloading, evitando encolher a barra enquanto some
+                    handler.postDelayed({ if (!isDestroyed) downloading = false }, 150)
+                } else {
+                    downloading = false
+                }
             }, 350)
         }
     }
@@ -970,11 +993,10 @@ class LyricsPreviewActivity : ComponentActivity() {
         hasTiming = info.synced && !info.unreadable
         smartReplaceEnabled = prefs.getBoolean("smartReplace", false)
         voiceEditorOpen = false
-        voiceEditorFollow = false
+        following = true
         voiceEdits = emptyMap()
         bgVoiceEdits = emptyMap()
         selectedTargets = emptySet()
-        askDiscardOnBack = false
         offsetMs = 0
         pendingLines = info.lines
         swapRequest++
@@ -1027,13 +1049,22 @@ class LyricsPreviewActivity : ComponentActivity() {
     @Composable
     private fun Screen() {
         val surfaces = LocalAppSurfaces.current
+        // Preenchimento por palavra sincronizado no VSync da tela (60/120 Hz) enquanto toca
+        LaunchedEffect(animate, playing, dragging) {
+            if (animate && playing && !dragging) {
+                while (isActive) {
+                    withFrameNanos { update() }
+                }
+            }
+        }
         val editProgress by animateFloatAsState(
             targetValue = if (voiceEditorOpen) 1f else 0f,
             animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
             label = "voice editor progress",
         )
         val p = editProgress.coerceIn(0f, 1f)
-        BackHandler(enabled = selectedTargets.isNotEmpty() || hasPendingEdits) {
+        // Fora do editor, o botão Voltar sempre sai direto para a tela inicial (sem diálogo)
+        BackHandler(enabled = voiceEditorOpen) {
             handleBack()
         }
         Box(Modifier.fillMaxSize().background(surfaces.screen)) {
@@ -1074,23 +1105,6 @@ class LyricsPreviewActivity : ComponentActivity() {
                 onDismiss = { askReplace = false; askReplaceSmart = false },
             )
         }
-        if (askDiscardOnBack) AlertDialog(
-            onDismissRequest = { askDiscardOnBack = false },
-            title = { Text("Unsaved changes") },
-            text = { Text("You have unsaved changes to these lyrics. Save them before leaving?") },
-            confirmButton = {
-                TextButton(
-                    onClick = { askDiscardOnBack = false; saveChanges(closeAfter = true) },
-                    shapes = ButtonDefaults.shapes(),
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { askDiscardOnBack = false; finish() },
-                    shapes = ButtonDefaults.shapes(),
-                ) { Text("Discard") }
-            },
-        )
         if (showTitle) AlertDialog(
             onDismissRequest = { showTitle = false },
             text = { Text(title) },
@@ -1145,12 +1159,16 @@ class LyricsPreviewActivity : ComponentActivity() {
                 buttonAlpha.animateTo(1f, fx)
             }
         }
-        /** Largura do botão Download/Save no tamanho dele (px), medida uma vez. */
-        var buttonPx by remember { mutableIntStateOf(0) }
+        /** Larguras medidas separadamente para Download e Save (evita salto horizontal ao encolher a barra ondulada). */
+        var dlBtnPx by remember { mutableIntStateOf(0) }
+        var saveBtnPx by remember { mutableIntStateOf(0) }
         BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 6.dp)) {
             // Até o voltar: a linha toda menos o voltar e a folga de 8 dp
             val full = maxWidth - 48.dp - 8.dp
-            val button = if (buttonPx > 0) with(density) { buttonPx.toDp() } else 104.dp
+            val showSave = hasPendingEdits && shiftName != null
+            val targetPx = if (showSave) saveBtnPx else dlBtnPx
+            val fallback = if (showSave) 96.dp else if (smartReplaceEnabled) 174.dp else 124.dp
+            val button = if (targetPx > 0) with(density) { targetPx.toDp() } else fallback
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalIconButton(onClick = { handleBack() }, shapes = IconButtonDefaults.shapes(shape = CircleShape), modifier = Modifier.size(48.dp)) {
                     Icon(painterResource(R.drawable.ic_back), contentDescription = "Back")
@@ -1163,8 +1181,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // A caixa vai do tamanho do botão até o voltar; o botão fica encostado à direita, e a
-                        // caixa cresce para a esquerda. No Voice editor, Download (+ Smart) some com escala+fade sem corte.
-                        val showSave = hasPendingEdits && shiftName != null
+                        // caixa cresce para a esquerda. No editor sem edições, Download (+ Smart) some com escala+fade.
                         val showPrimary = working || showSave || !voiceEditorOpen
                         val primaryVis by animateFloatAsState(
                             if (showPrimary) 1f else 0f,
@@ -1212,7 +1229,11 @@ class LyricsPreviewActivity : ComponentActivity() {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
-                                            .onSizeChanged { if (it.width > 0 && grow == 0f) buttonPx = it.width }
+                                            .onSizeChanged {
+                                                if (it.width > 0 && grow == 0f && buttonAlpha.value > 0.9f) {
+                                                    if (showSave) saveBtnPx = it.width else dlBtnPx = it.width
+                                                }
+                                            }
                                             .alpha(buttonAlpha.value),
                                     ) {
                                         Button(
@@ -1256,19 +1277,25 @@ class LyricsPreviewActivity : ComponentActivity() {
                                                 }
                                             }
                                         }
-                                        if (showSmartTop) {
-                                            Spacer(Modifier.width(2.dp))
-                                            SmartReplaceButton(
-                                                onClick = {
-                                                    if (working || !showPrimary) Unit
-                                                    else if (Job.running) toast("Wait until the download finishes, or tap Stop.")
-                                                    else { askReplaceSmart = true; askReplace = true }
-                                                },
-                                                height = 48.dp,
-                                                width = 48.dp,
-                                                iconSize = 20.dp,
-                                                contentDescription = "Smart replace lyrics",
-                                            )
+                                        AnimatedVisibility(
+                                            visible = showSmartTop,
+                                            enter = expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
+                                            exit = shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
+                                        ) {
+                                            Row {
+                                                Spacer(Modifier.width(2.dp))
+                                                SmartReplaceButton(
+                                                    onClick = {
+                                                        if (working || !showPrimary) Unit
+                                                        else if (Job.running) toast("Wait until the download finishes, or tap Stop.")
+                                                        else { askReplaceSmart = true; askReplace = true }
+                                                    },
+                                                    height = 48.dp,
+                                                    width = 48.dp,
+                                                    iconSize = 20.dp,
+                                                    contentDescription = "Smart replace lyrics",
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1276,7 +1303,11 @@ class LyricsPreviewActivity : ComponentActivity() {
                         }
                         // Folga + apagar, num espaço que encolhe enquanto a caixa cresce (o apagar fica encostado
                         // à direita e some com fade antes de o espaço acabar)
-                        if (hasFileNow) {
+                        AnimatedVisibility(
+                            visible = hasFileNow,
+                            enter = expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.End, clip = true) + fadeIn(tween(160)),
+                            exit = shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.End, clip = true) + fadeOut(tween(100)),
+                        ) {
                             Box(Modifier.width((48.dp + delGap) * (1f - grow)).height(48.dp).clipToBounds(), contentAlignment = Alignment.CenterEnd) {
                                 FilledTonalIconButton(
                                     onClick = { if (working) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askDelete = true },
@@ -1328,19 +1359,24 @@ class LyricsPreviewActivity : ComponentActivity() {
             }
             Spacer(Modifier.width(13.dp))
             Column(
-                Modifier.weight(1f).heightIn(min = side),
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = side)
+                    .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column {
+                    val compactText = editProgress > 0.5f
+                    val titleMaxSp = (26f - 4f * editProgress).sp
                     Crossfade(title, animationSpec = if (shown) tween(180) else snap(), label = "title") { t ->
                         BasicText(
                             t,
                             style = MaterialTheme.typography.headlineMediumEmphasized.copy(
                                 color = colors.onSurface, fontFamily = LocalAppFonts.current.display, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.01).em, lineHeight = 1.05.em,
                             ),
-                            maxLines = if (voiceEditorOpen) 1 else 2,
+                            maxLines = if (compactText) 1 else 2,
                             overflow = TextOverflow.Ellipsis,
-                            autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = if (voiceEditorOpen) 22.sp else 26.sp, stepSize = 1.sp),
+                            autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = titleMaxSp, stepSize = 1.sp),
                             modifier = Modifier.combinedClickable(
                                 interactionSource = null, indication = null,
                                 onLongClick = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); showTitle = true },
@@ -1354,7 +1390,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         album,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 14.sp),
                         color = colors.onSurfaceVariant,
-                        maxLines = if (voiceEditorOpen) 1 else 2,
+                        maxLines = if (compactText) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
                     )
@@ -1431,7 +1467,6 @@ class LyricsPreviewActivity : ComponentActivity() {
         val list = rememberLazyListState()
         val density = LocalDensity.current
         val view = LocalView.current
-        val scope = rememberCoroutineScope()
         val gap = with(density) { 8.dp.toPx() }
         val fadePx = with(density) { 28.dp.toPx() }
         val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
@@ -1442,15 +1477,32 @@ class LyricsPreviewActivity : ComponentActivity() {
         var listHeight by remember { mutableFloatStateOf(0f) }
         var draggingSelect by remember { mutableStateOf(false) }
 
-        // A linha da tela mudou (ou o slider foi solto): a letra desliza até ela (no Voice editor, só com Follow ligado)
-        LaunchedEffect(scrollLine, settleRequest, voiceEditorFollow) {
+        // Detecta rolagem manual do usuário (ignora rolagem automática da letra) para desligar Follow
+        val userScrollDetector = remember {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput && abs(available.y) > 0.5f && following) {
+                        following = false
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
+
+        // A linha da tela mudou (ou Follow/slider): acompanha direto no drag do slider e com mola no resto
+        LaunchedEffect(scrollLine, settleRequest, following, dragging) {
             val idx = scrollLine
-            if (idx < 0 || swapping || (voiceEditorOpen && !voiceEditorFollow)) return@LaunchedEffect
+            if (idx < 0 || swapping) return@LaunchedEffect
+            if (dragging) {
+                list.scrollToItem(idx, -gap.roundToInt())
+                return@LaunchedEffect
+            }
+            if (!following) return@LaunchedEffect
             val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
             if (item != null) list.animateScrollBy(item.offset - gap, spatial)
             else list.animateScrollToItem(idx, -gap.roundToInt())
         }
-        // Letra nova ([applyNew]): sai com fade, é trocada e volta já na linha do momento (sem rolar)
+        // Letra nova ([applyNew]): sai com fade, é trocada e volta já na linha do momento em 1 passo
         LaunchedEffect(swapRequest) {
             if (swapRequest == 0) return@LaunchedEffect
             listAlpha.animateTo(0f, tween(150))
@@ -1458,7 +1510,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             pendingLines = null
             setOffset(0)
             val idx = scrollLine
-            if (idx >= 0) { list.scrollToItem(idx); list.scrollBy(-gap) } else list.scrollToItem(0)
+            if (idx >= 0) list.scrollToItem(idx, -gap.roundToInt()) else list.scrollToItem(0)
             listAlpha.animateTo(1f, tween(220))
         }
 
@@ -1486,45 +1538,114 @@ class LyricsPreviewActivity : ComponentActivity() {
             return if (bestDist < with(density) { 28.dp.toPx() }) best else null
         }
 
+        // Multitoque no editor: segurar com o dedo 1 seleciona/arrasta faixa; dedo 2 rola a lista ao mesmo tempo
         val dragSelectMod = if (voiceEditorOpen) {
             Modifier.pointerInput(Unit) {
-                var allTargets: List<LineTarget> = emptyList()
-                var baseSelection: Set<LineTarget> = emptySet()
-                var startPos = -1
-                var lastPos = -1
-                var selectMode = true
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { offset ->
-                        allTargets = orderedTargets()
-                        val hit = targetAtRootY(listRootTop + offset.y) ?: return@detectDragGesturesAfterLongPress
-                        startPos = allTargets.indexOf(hit)
-                        if (startPos < 0) return@detectDragGesturesAfterLongPress
+                val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                val touchSlop = viewConfiguration.touchSlop
+                val edgePx = with(density) { 56.dp.toPx() }
+                awaitEachPointerEventScope {
+                    while (true) {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val primaryId = down.id
+                        val downPos = down.position
+                        var longPressed = false
+                        var cancelled = false
+                        val deadline = SystemClock.uptimeMillis() + longPressTimeout
+                        while (!cancelled && !longPressed) {
+                            val remaining = deadline - SystemClock.uptimeMillis()
+                            if (remaining <= 0L) {
+                                longPressed = true
+                                break
+                            }
+                            val event = withTimeoutOrNull(remaining) {
+                                awaitPointerEvent(PointerEventPass.Main)
+                            }
+                            if (event == null) {
+                                longPressed = true
+                                break
+                            }
+                            val p = event.changes.firstOrNull { it.id == primaryId }
+                            if (p == null || !p.pressed || (p.position - downPos).getDistance() > touchSlop) {
+                                cancelled = true
+                            }
+                        }
+                        if (!longPressed) continue
+
+                        val allTargets = orderedTargets()
+                        val initialHit = targetAtRootY(listRootTop + downPos.y) ?: continue
+                        val startPos = allTargets.indexOf(initialHit)
+                        if (startPos < 0) continue
+
                         draggingSelect = true
-                        lastPos = startPos
-                        baseSelection = selectedTargets
-                        selectMode = hit !in baseSelection
+                        var lastPos = startPos
+                        var primaryY = downPos.y
+                        val baseSelection = selectedTargets
+                        val selectMode = initialHit !in baseSelection
                         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        selectedTargets = if (selectMode) baseSelection + hit else baseSelection - hit
-                    },
-                    onDrag = { change, _ ->
-                        if (startPos < 0) return@detectDragGesturesAfterLongPress
-                        change.consume()
-                        val y = change.position.y
-                        val edge = with(density) { 56.dp.toPx() }
-                        if (y < edge) scope.launch { list.scrollBy(-18f) }
-                        else if (listHeight > 0f && y > listHeight - edge) scope.launch { list.scrollBy(18f) }
-                        val hit = targetAtRootY(listRootTop + y) ?: return@detectDragGesturesAfterLongPress
-                        val curPos = allTargets.indexOf(hit)
-                        if (curPos < 0 || curPos == lastPos) return@detectDragGesturesAfterLongPress
-                        lastPos = curPos
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        val range = minOf(startPos, curPos)..maxOf(startPos, curPos)
-                        val span = range.map { allTargets[it] }
-                        selectedTargets = if (selectMode) baseSelection + span else baseSelection - span.toSet()
-                    },
-                    onDragEnd = { draggingSelect = false; startPos = -1; lastPos = -1 },
-                    onDragCancel = { draggingSelect = false; startPos = -1; lastPos = -1 },
-                )
+                        selectedTargets = if (selectMode) baseSelection + initialHit else baseSelection - initialHit
+
+                        fun updateSelectionAt(y: Float) {
+                            val hit = targetAtRootY(listRootTop + y) ?: return
+                            val curPos = allTargets.indexOf(hit)
+                            if (curPos < 0 || curPos == lastPos) return
+                            lastPos = curPos
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            val range = minOf(startPos, curPos)..maxOf(startPos, curPos)
+                            val span = range.map { allTargets[it] }
+                            selectedTargets = if (selectMode) baseSelection + span else baseSelection - span.toSet()
+                        }
+
+                        try {
+                            while (true) {
+                                val nearTop = primaryY < edgePx
+                                val nearBottom = listHeight > 0f && primaryY > listHeight - edgePx
+                                // Pass Initial garante que soltar o dedo 1 após segurar não dispare o clickable (seek) da linha
+                                val event = if (nearTop || nearBottom) {
+                                    withTimeoutOrNull(16L) { awaitPointerEvent(PointerEventPass.Initial) }
+                                } else {
+                                    awaitPointerEvent(PointerEventPass.Initial)
+                                }
+                                if (event == null) {
+                                    // Mantém auto-scroll suave nas bordas mesmo com o dedo 1 parado
+                                    following = false
+                                    list.dispatchRawDelta(if (nearTop) -14f else 14f)
+                                    updateSelectionAt(primaryY)
+                                    continue
+                                }
+                                val primary = event.changes.firstOrNull { it.id == primaryId } ?: break
+                                primary.consume()
+                                if (!primary.pressed) break
+                                primaryY = primary.position.y
+
+                                // 2º dedo: rola a lista livremente enquanto o dedo 1 continua selecionando
+                                var secondFingerScrolled = false
+                                for (other in event.changes) {
+                                    if (other.id == primaryId || !other.pressed) continue
+                                    val dy = other.positionChange().y
+                                    if (abs(dy) > 0.5f) {
+                                        other.consume()
+                                        following = false
+                                        list.dispatchRawDelta(-dy)
+                                        secondFingerScrolled = true
+                                    }
+                                }
+                                if (!secondFingerScrolled) {
+                                    if (primaryY < edgePx) {
+                                        following = false
+                                        list.dispatchRawDelta(-16f)
+                                    } else if (listHeight > 0f && primaryY > listHeight - edgePx) {
+                                        following = false
+                                        list.dispatchRawDelta(16f)
+                                    }
+                                }
+                                updateSelectionAt(primaryY)
+                            }
+                        } finally {
+                            draggingSelect = false
+                        }
+                    }
+                }
             }
         } else Modifier
 
@@ -1535,6 +1656,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             contentPadding = PaddingValues(start = 8.dp, top = 16.dp, end = 8.dp, bottom = 360.dp),
             modifier = modifier
                 .fillMaxWidth()
+                .nestedScroll(userScrollDetector)
                 .onGloballyPositioned { coords ->
                     listRootTop = coords.positionInRoot().y
                     listHeight = coords.size.height.toFloat()
@@ -1652,7 +1774,29 @@ class LyricsPreviewActivity : ComponentActivity() {
             i < now -> colors.primary.copy(alpha = 0.6f)
             else -> upcoming
         }
-        val base by animateColorAsState(target, if (near && !dragging) tween(180) else snap(), label = "line color")
+        val baseAnim = remember { androidx.compose.animation.Animatable(target) }
+        var prevFillNow by remember { mutableStateOf(fillNow) }
+        LaunchedEffect(target, fillNow, near, dragging) {
+            val leavingFillToPast = prevFillNow && !fillNow && i < now
+            val enteringFill = !prevFillNow && fillNow
+            prevFillNow = fillNow
+            when {
+                !near || dragging -> baseAnim.snapTo(target)
+                // Saiu do preenchimento word-sync para linha já cantada: parte de primary 100% sem piscar cinza
+                leavingFillToPast -> {
+                    baseAnim.snapTo(colors.primary)
+                    baseAnim.animateTo(target, tween(180))
+                }
+                // Entrando no preenchimento word-sync: base vai direto para cinza para o preenchimento correr limpo
+                enteringFill -> baseAnim.snapTo(target)
+                else -> baseAnim.animateTo(target, tween(180))
+            }
+        }
+        val base = when {
+            prevFillNow && !fillNow && i < now -> colors.primary
+            !prevFillNow && fillNow -> upcoming
+            else -> baseAnim.value
+        }
         // Por palavra, sem a animação: as cantadas na cor de destaque, as outras em cinza
         val lineWordPos = wordPositions[i]
         val wordColor: ((Int) -> Color)? = if (isNow && !animate && l.words.isNotEmpty() && lineWordPos != null) {
@@ -1691,12 +1835,8 @@ class LyricsPreviewActivity : ComponentActivity() {
             )
             // Constante dentro e fora do Voice editor: evita salto em linhas gp (CENTER) ao cruzar editProgress == 0.01f
             val fillWidth = side != LyricsTimeline.Side.CENTER
-            val clickMod = if (voiceEditorOpen) {
-                Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    toggleSelectTarget(lineTarget)
-                }
-            } else if (l.startMs != null) {
+            // Toque simples na linha sempre faz seek (inclusive dentro do editor); seleção é por toque longo ou na bolinha da tag
+            val clickMod = if (l.startMs != null) {
                 Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                     seekToLine(l)
                 }
@@ -1730,7 +1870,10 @@ class LyricsPreviewActivity : ComponentActivity() {
                         ) {
                             VoiceTagCircle(
                                 tag,
-                                onClick = { toggleSelectTarget(lineTarget) },
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    toggleSelectTarget(lineTarget)
+                                },
                                 modifier = Modifier
                                     .requiredSize(26.dp)
                                     .graphicsLayer {
@@ -1834,7 +1977,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     @Composable
     private fun KaraokeText(lineIndex: Int, part: Part, style: TextStyle, base: Color, wordColor: ((Int) -> Color)?, wordKey: Long?, fill: Color?, dim: Boolean, fillWidth: Boolean = true) {
         val fade = if (dim) 0.6f else 1f
-        val text = remember(part, base, wordKey) {
+        val text = remember(part, base, wordKey, dim) {
             buildAnnotatedString {
                 append(part.text)
                 if (wordColor != null) for ((k, r) in part.ranges) addStyle(SpanStyle(color = wordColor(k).let { it.copy(alpha = it.alpha * fade) }), r[0], r[1])
@@ -1900,40 +2043,39 @@ class LyricsPreviewActivity : ComponentActivity() {
         val bottomSlot = when {
             dockReport -> BottomSlot.REPORT
             !hasLyricsNow || dockDownloading -> BottomSlot.DOWNLOAD
-            hasTiming -> BottomSlot.TIMING
+            voiceEditorOpen && (hasTiming || shiftName != null) -> BottomSlot.TIMING
             else -> BottomSlot.NONE
         }
+        var lastSlot by remember { mutableStateOf(BottomSlot.TIMING) }
+        if (bottomSlot != BottomSlot.NONE) lastSlot = bottomSlot
+        val showTopCard = bottomSlot != BottomSlot.NONE
+
         val view = LocalView.current
-        val count = if (bottomSlot != BottomSlot.NONE) 2 else 1
-        Column(modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            if (editProgress > 0.01f) {
-                val followAlpha by animateFloatAsState(if (voiceEditorFollow) 1f else 0.62f, tween(140), label = "follow alpha")
-                val clearVis by animateFloatAsState(
-                    if (selectedTargets.isNotEmpty()) 1f else 0f,
-                    spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
-                    label = "clear sel vis",
-                )
-                val cVis = clearVis.coerceIn(0f, 1f)
-                Box(
-                    Modifier
-                        .align(Alignment.End)
-                        .height(38.dp * editProgress)
-                        .padding(bottom = 6.dp * editProgress),
-                    contentAlignment = Alignment.BottomEnd,
+        val pillAnim = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+        val showClear = voiceEditorOpen && selectedTargets.isNotEmpty() && !dockReport && !dockDownloading
+        val showFollow = hasTiming && !following && !dockReport && !dockDownloading
+        val showEdit = (hasTiming || shiftName != null) && hasLyricsNow && !dockReport && !dockDownloading
+        val showDiscard = hasPendingEdits && !dockReport && !dockDownloading
+        val anyPill = showClear || showFollow || showEdit || showDiscard
+
+        Column(modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 20.dp)) {
+            // Pílulas flutuantes alinhadas à direita: [Clear selection] [Follow] [Edit lyrics / Close editor] [↺ Discard]
+            AnimatedVisibility(
+                visible = anyPill,
+                enter = expandVertically(pillAnim, expandFrom = Alignment.Bottom) + fadeIn(tween(150)),
+                exit = shrinkVertically(pillAnim, shrinkTowards = Alignment.Bottom) + fadeOut(tween(100)),
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Row(
+                    Modifier.padding(bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        Modifier
-                            .requiredHeight(32.dp)
-                            .graphicsLayer {
-                                alpha = editProgress
-                                scaleX = 0.85f + 0.15f * editProgress
-                                scaleY = 0.85f + 0.15f * editProgress
-                                transformOrigin = TransformOrigin(1f, 1f)
-                            },
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    AnimatedVisibility(
+                        visible = showClear,
+                        enter = expandHorizontally(pillAnim, expandFrom = Alignment.End, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                        exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
                     ) {
-                        if (cVis > 0.01f) {
+                        Box(Modifier.padding(end = if (showFollow || showEdit || showDiscard) 6.dp else 0.dp)) {
                             Surface(
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -1942,14 +2084,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                 shape = CircleShape,
                                 color = surfaces.card,
                                 shadowElevation = 4.dp,
-                                modifier = Modifier
-                                    .height(32.dp)
-                                    .graphicsLayer {
-                                        alpha = cVis
-                                        scaleX = 0.85f + 0.15f * cVis
-                                        scaleY = 0.85f + 0.15f * cVis
-                                        transformOrigin = TransformOrigin(1f, 0.5f)
-                                    },
+                                modifier = Modifier.height(32.dp),
                             ) {
                                 Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
                                     Text(
@@ -1961,32 +2096,116 @@ class LyricsPreviewActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+                    AnimatedVisibility(
+                        visible = showFollow,
+                        enter = expandHorizontally(pillAnim, expandFrom = Alignment.End, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                        exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                    ) {
+                        Box(Modifier.padding(end = if (showEdit || showDiscard) 6.dp else 0.dp)) {
+                            Surface(
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    following = true
+                                    settleRequest++
+                                },
+                                shape = CircleShape,
+                                color = colors.primaryContainer,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier.height(32.dp),
+                            ) {
+                                Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "Follow",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                        color = colors.onPrimaryContainer,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = showEdit,
+                        enter = expandHorizontally(pillAnim, expandFrom = Alignment.End, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                        exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                    ) {
+                        val editBg by animateColorAsState(
+                            if (voiceEditorOpen) colors.primaryContainer else surfaces.card,
+                            tween(160),
+                            label = "edit pill bg",
+                        )
+                        val editFg by animateColorAsState(
+                            if (voiceEditorOpen) colors.onPrimaryContainer else colors.onSurface,
+                            tween(160),
+                            label = "edit pill fg",
+                        )
+                        Box(Modifier.padding(end = if (showDiscard) 6.dp else 0.dp)) {
+                            Surface(
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    voiceEditorOpen = !voiceEditorOpen
+                                },
+                                shape = CircleShape,
+                                color = editBg,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier.height(32.dp),
+                            ) {
+                                Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                    AnimatedContent(
+                                        targetState = voiceEditorOpen,
+                                        transitionSpec = {
+                                            (fadeIn(tween(130, delayMillis = 40)) togetherWith fadeOut(tween(70)))
+                                                .using(SizeTransform(clip = false) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
+                                        },
+                                        contentAlignment = Alignment.Center,
+                                        label = "edit pill label",
+                                    ) { open ->
+                                        Text(
+                                            if (open) "Close editor" else "Edit lyrics",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                            color = editFg,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = showDiscard,
+                        enter = expandHorizontally(pillAnim, expandFrom = Alignment.Start, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.85f, transformOrigin = TransformOrigin(0f, 0.5f)),
+                        exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.Start, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.85f, transformOrigin = TransformOrigin(0f, 0.5f)),
+                    ) {
                         Surface(
                             onClick = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                voiceEditorFollow = !voiceEditorFollow
-                                if (voiceEditorFollow) settleRequest++
+                                discardEdits()
                             },
                             shape = CircleShape,
-                            color = if (voiceEditorFollow) colors.primaryContainer else surfaces.card,
+                            color = colors.errorContainer,
                             shadowElevation = 4.dp,
-                            modifier = Modifier.height(32.dp).alpha(followAlpha),
+                            modifier = Modifier.size(32.dp).semantics { contentDescription = "Discard changes" },
                         ) {
-                            Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    "Follow",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
-                                    color = if (voiceEditorFollow) colors.onPrimaryContainer else colors.onSurface,
-                                    maxLines = 1,
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painterResource(R.drawable.ic_undo),
+                                    contentDescription = null,
+                                    tint = colors.error,
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
                     }
                 }
             }
-            if (bottomSlot != BottomSlot.NONE) {
+            AnimatedVisibility(
+                visible = showTopCard,
+                enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Bottom) + fadeIn(tween(160)),
+                exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Bottom) + fadeOut(tween(100)),
+            ) {
                 val cardBg by animateColorAsState(
-                    targetValue = when (bottomSlot) {
+                    targetValue = when (lastSlot) {
                         BottomSlot.DOWNLOAD -> colors.primaryContainer
                         BottomSlot.REPORT -> surfaces.dock
                         BottomSlot.TIMING, BottomSlot.NONE -> surfaces.card
@@ -1994,26 +2213,37 @@ class LyricsPreviewActivity : ComponentActivity() {
                     animationSpec = tween(180),
                     label = "bottom card bg",
                 )
-                Surface(shape = groupItemShapes(0, count).shape, color = cardBg, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth()) {
-                    AnimatedContent(
-                        targetState = bottomSlot,
-                        transitionSpec = {
-                            (fadeIn(tween(160, delayMillis = 40)) togetherWith fadeOut(tween(90)))
-                                .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
-                        },
-                        contentAlignment = Alignment.TopCenter,
-                        label = "bottom card switch",
-                    ) { slot ->
-                        when (slot) {
-                            BottomSlot.TIMING -> Timing(editProgress)
-                            BottomSlot.DOWNLOAD -> BottomDownloadContent()
-                            BottomSlot.REPORT -> BottomReportContent()
-                            BottomSlot.NONE -> Spacer(Modifier.fillMaxWidth().height(0.dp))
+                Box(Modifier.fillMaxWidth().padding(bottom = 3.dp)) {
+                    Surface(shape = groupItemShapes(0, 2).shape, color = cardBg, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth()) {
+                        AnimatedContent(
+                            targetState = lastSlot,
+                            transitionSpec = {
+                                (fadeIn(tween(160, delayMillis = 40)) togetherWith fadeOut(tween(90)))
+                                    .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
+                            },
+                            contentAlignment = Alignment.TopCenter,
+                            label = "bottom card switch",
+                        ) { slot ->
+                            when (slot) {
+                                BottomSlot.TIMING -> Timing()
+                                BottomSlot.DOWNLOAD -> BottomDownloadContent()
+                                BottomSlot.REPORT -> BottomReportContent()
+                                BottomSlot.NONE -> Spacer(Modifier.fillMaxWidth().height(0.dp))
+                            }
                         }
                     }
                 }
             }
-            Surface(shape = groupItemShapes(if (bottomSlot != BottomSlot.NONE) 1 else 0, count).shape, color = surfaces.card, shadowElevation = 6.dp) { Player(editProgress) }
+            val playerTopRadius by animateDpAsState(
+                if (showTopCard) 6.dp else 24.dp,
+                spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+                label = "player top radius",
+            )
+            Surface(
+                shape = RoundedCornerShape(topStart = playerTopRadius, topEnd = playerTopRadius, bottomStart = 24.dp, bottomEnd = 24.dp),
+                color = surfaces.card,
+                shadowElevation = 6.dp,
+            ) { Player(editProgress) }
         }
     }
 
@@ -2142,7 +2372,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
     }
 
-    /** Controles de player (anterior, tocar/pausar, próximo) à esquerda e slider arrastável + tempo à direita. */
+    /** Slider arrastável + tempo à esquerda e controles de player (anterior, tocar/pausar, próximo) à direita. */
     @Composable
     private fun Player(editProgress: Float) {
         val colors = MaterialTheme.colorScheme
@@ -2159,6 +2389,33 @@ class LyricsPreviewActivity : ComponentActivity() {
             Modifier.padding(horizontal = 12.dp, vertical = lerp(10.dp, 5.dp, editProgress)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Column(Modifier.weight(1f)) {
+                Slider(
+                    value = (if (dragging) dragPos else sliderPos).toFloat(),
+                    onValueChange = { v ->
+                        if (!dragging) dragging = true
+                        dragPos = v.toLong()
+                        timeText = fmt(dragPos) + " / " + fmt(duration)
+                        update()
+                    },
+                    onValueChangeFinished = {
+                        dragging = false
+                        playback?.seekTo(dragPos); update()
+                        // A letra assenta na nova posição e volta a seguir
+                        following = true
+                        settleRequest++
+                    },
+                    valueRange = 0f..maxOf(1L, duration).toFloat(),
+                    modifier = Modifier.semantics { contentDescription = "Song position" },
+                )
+                Text(
+                    timeText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, fontFeatureSettings = "tnum"),
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.Start).padding(start = 6.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
             FilledTonalIconButton(
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -2166,6 +2423,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     else {
                         playback?.seekTo(0L)
                         update()
+                        following = true
                         settleRequest++
                     }
                 },
@@ -2204,38 +2462,12 @@ class LyricsPreviewActivity : ComponentActivity() {
                     Icon(painterResource(R.drawable.ic_skip), contentDescription = "Next song")
                 }
             }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Slider(
-                    value = (if (dragging) dragPos else sliderPos).toFloat(),
-                    onValueChange = { v ->
-                        if (!dragging) dragging = true
-                        dragPos = v.toLong()
-                        timeText = fmt(dragPos) + " / " + fmt(duration)
-                        update()
-                    },
-                    onValueChangeFinished = {
-                        dragging = false
-                        playback?.seekTo(dragPos); update()
-                        // A letra já está perto: só assenta na linha do momento
-                        settleRequest++
-                    },
-                    valueRange = 0f..maxOf(1L, duration).toFloat(),
-                    modifier = Modifier.semantics { contentDescription = "Song position" },
-                )
-                Text(
-                    timeText,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, fontFeatureSettings = "tnum"),
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.End).padding(end = 6.dp),
-                )
-            }
         }
     }
 
-    /** Ajuste de tempo + botão Voice editor (que abre o row de tags de voz acima em sincronia). */
+    /** Card unificado de edição: barra de vozes (v1–v5, gp, bg, none) + ajuste fino de Lyrics timing. */
     @Composable
-    private fun Timing(editProgress: Float) {
+    private fun Timing() {
         val colors = MaterialTheme.colorScheme
         val surfaces = LocalAppSurfaces.current
         val view = LocalView.current
@@ -2264,174 +2496,133 @@ class LyricsPreviewActivity : ComponentActivity() {
                 snapToEnd = false
             }
         }
-        Column(Modifier.padding(start = 16.dp, top = lerp(10.dp, 14.dp, editProgress), end = 8.dp, bottom = 10.dp)) {
-            // Altura e escala crescem juntas pelo mesmo editProgress: as pills nunca ficam cortadas durante a animação
-            if (editProgress > 0.01f) {
+        Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 8.dp, bottom = 10.dp)) {
+            if (shiftName != null) {
                 val hasSel = selectedTargets.isNotEmpty()
                 val rowAlpha by animateFloatAsState(if (hasSel) 1f else 0.62f, tween(140), label = "voice row alpha")
-                Box(
+                val btnAnim = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+                Row(
                     Modifier
                         .fillMaxWidth()
-                        .height(36.dp * editProgress)
-                        .padding(end = 8.dp, bottom = 10.dp * editProgress),
-                    contentAlignment = Alignment.CenterStart,
+                        .padding(end = 8.dp, bottom = if (hasTiming) 10.dp else 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
                         Modifier
-                            .fillMaxWidth()
-                            .requiredHeight(26.dp)
-                            .graphicsLayer {
-                                alpha = editProgress
-                                scaleX = editProgress
-                                scaleY = editProgress
-                                transformOrigin = TransformOrigin(0f, 0.5f)
-                            },
+                            .weight(1f)
+                            .horizontalScroll(tagScroll),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .horizontalScroll(tagScroll),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            for (tag in tagOrder) {
-                                val (bg, fg) = voiceTagColors(tag)
-                                Surface(
-                                    onClick = {
-                                        if (hasSel) {
-                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                            applyVoiceTag(tag)
-                                        }
-                                    },
-                                    enabled = hasSel,
-                                    shape = CircleShape,
-                                    color = bg,
-                                    modifier = Modifier.size(26.dp).alpha(rowAlpha),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            voiceBarLabel(tag),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                            color = fg,
-                                            maxLines = 1,
-                                        )
+                        for (tag in tagOrder) {
+                            val (bg, fg) = voiceTagColors(tag)
+                            Surface(
+                                onClick = {
+                                    if (hasSel) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        applyVoiceTag(tag)
                                     }
-                                }
-                            }
-                        }
-                        if (visibleVoices < 5 || visibleVoices > minVoicesInSong) {
-                            Spacer(Modifier.width(8.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                },
+                                enabled = hasSel,
+                                shape = CircleShape,
+                                color = bg,
+                                modifier = Modifier.size(26.dp).alpha(rowAlpha),
                             ) {
-                                if (visibleVoices > minVoicesInSong) {
-                                    Surface(
-                                        onClick = {
-                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                            visibleVoices = (visibleVoices - 1).coerceAtLeast(minVoicesInSong)
-                                        },
-                                        shape = CircleShape,
-                                        color = surfaces.inset,
-                                        modifier = Modifier.size(26.dp).semantics { contentDescription = "Remove voice v$visibleVoices" },
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                "−",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
-                                                color = colors.onSurfaceVariant,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        voiceBarLabel(tag),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                        color = fg,
+                                        maxLines = 1,
+                                    )
                                 }
-                                if (visibleVoices < 5) {
-                                    Surface(
-                                        onClick = {
-                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                            visibleVoices = (visibleVoices + 1).coerceAtMost(5)
-                                            snapToEnd = true
-                                        },
-                                        shape = CircleShape,
-                                        color = surfaces.inset,
-                                        modifier = Modifier.size(26.dp).semantics { contentDescription = "Add voice v${visibleVoices + 1}" },
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                "+",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
-                                                color = colors.onSurfaceVariant,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
+                            }
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = visibleVoices > minVoicesInSong,
+                        enter = expandHorizontally(btnAnim, expandFrom = Alignment.End, clip = false) + fadeIn(tween(130)),
+                        exit = shrinkHorizontally(btnAnim, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)),
+                    ) {
+                        Box(Modifier.padding(start = 8.dp)) {
+                            Surface(
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    visibleVoices = (visibleVoices - 1).coerceAtLeast(minVoicesInSong)
+                                },
+                                shape = CircleShape,
+                                color = surfaces.inset,
+                                modifier = Modifier.size(26.dp).semantics { contentDescription = "Remove voice v$visibleVoices" },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "−",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = visibleVoices < 5,
+                        enter = expandHorizontally(btnAnim, expandFrom = Alignment.End, clip = false) + fadeIn(tween(130)),
+                        exit = shrinkHorizontally(btnAnim, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)),
+                    ) {
+                        Box(Modifier.padding(start = if (visibleVoices > minVoicesInSong) 6.dp else 8.dp)) {
+                            Surface(
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    visibleVoices = (visibleVoices + 1).coerceAtMost(5)
+                                    snapToEnd = true
+                                },
+                                shape = CircleShape,
+                                color = surfaces.inset,
+                                modifier = Modifier.size(26.dp).semantics { contentDescription = "Add voice v${visibleVoices + 1}" },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "+",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
                                 }
                             }
                         }
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Lyrics timing", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp), color = colors.onSurfaceVariant)
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    value,
-                    style = MaterialTheme.typography.titleLargeEmphasized.copy(fontFamily = LocalAppFonts.current.numbers, fontSize = 20.sp, fontFeatureSettings = "tnum"),
-                    color = colors.onSurface,
-                    modifier = Modifier.weight(1f).semantics { contentDescription = "Lyrics timing, $offsetMs milliseconds" },
-                )
-                // Formatos que o app sabe regravar (TTML e LRC): Voice editor / Close / Exit without save
-                if (shiftName != null) {
-                    val showDiscard = voiceEditorOpen && hasPendingEdits
-                    val btnLabel = when {
-                        !voiceEditorOpen -> "Voice editor"
-                        showDiscard -> "Exit without save"
-                        else -> "Close"
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            if (voiceEditorOpen) exitVoiceEditorWithoutSaving()
-                            else voiceEditorOpen = true
-                        },
-                        shapes = ButtonDefaults.shapes(shape = CircleShape),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = if (showDiscard) colors.errorContainer else surfaces.inset,
-                            contentColor = if (showDiscard) colors.error else colors.onSurfaceVariant,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.padding(end = 8.dp).height(34.dp).semantics {
-                            contentDescription = btnLabel
-                        },
-                    ) {
-                        Text(
-                            btnLabel,
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                            maxLines = 1,
-                        )
-                    }
-                } else Spacer(Modifier.height(34.dp))
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val tonal = IconButtonDefaults.filledTonalIconButtonColors(containerColor = surfaces.inset, contentColor = colors.onSurfaceVariant)
-                val nudgeBtnSize = lerp(40.dp, 32.dp, editProgress)
-                val sliderHeight = lerp(44.dp, 32.dp, editProgress)
-                FilledTonalIconButton(onClick = { nudge(-STEP) }, shapes = IconButtonDefaults.shapes(shape = CircleShape), colors = tonal, modifier = Modifier.size(nudgeBtnSize)) {
-                    Icon(painterResource(R.drawable.ic_remove), contentDescription = "50 ms earlier")
+            if (hasTiming) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Lyrics timing", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp), color = colors.onSurfaceVariant)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        value,
+                        style = MaterialTheme.typography.titleLargeEmphasized.copy(fontFamily = LocalAppFonts.current.numbers, fontSize = 20.sp, fontFeatureSettings = "tnum"),
+                        color = colors.onSurface,
+                        modifier = Modifier.weight(1f).semantics { contentDescription = "Lyrics timing, $offsetMs milliseconds" },
+                    )
                 }
-                // Slider do M3 Expressive em passos de 50 ms: o meio é "sem ajuste"
-                Slider(
-                    value = offsetMs.toFloat(),
-                    onValueChange = { v -> setOffset(Math.round(v / STEP) * STEP) },
-                    valueRange = (-maxOffset).toFloat()..maxOffset.toFloat(),
-                    modifier = Modifier.weight(1f).height(sliderHeight).padding(horizontal = 4.dp).semantics { contentDescription = "Lyrics timing" },
-                )
-                FilledTonalIconButton(onClick = { nudge(STEP) }, shapes = IconButtonDefaults.shapes(shape = CircleShape), colors = tonal, modifier = Modifier.size(nudgeBtnSize)) {
-                    Icon(painterResource(R.drawable.ic_add), contentDescription = "50 ms later")
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val tonal = IconButtonDefaults.filledTonalIconButtonColors(containerColor = surfaces.inset, contentColor = colors.onSurfaceVariant)
+                    FilledTonalIconButton(onClick = { nudge(-STEP) }, shapes = IconButtonDefaults.shapes(shape = CircleShape), colors = tonal, modifier = Modifier.size(34.dp)) {
+                        Icon(painterResource(R.drawable.ic_remove), contentDescription = "50 ms earlier")
+                    }
+                    // Slider do M3 Expressive em passos de 50 ms: o meio é "sem ajuste"
+                    Slider(
+                        value = offsetMs.toFloat(),
+                        onValueChange = { v -> setOffset(Math.round(v / STEP) * STEP) },
+                        valueRange = (-maxOffset).toFloat()..maxOffset.toFloat(),
+                        modifier = Modifier.weight(1f).height(34.dp).padding(horizontal = 4.dp).semantics { contentDescription = "Lyrics timing" },
+                    )
+                    FilledTonalIconButton(onClick = { nudge(STEP) }, shapes = IconButtonDefaults.shapes(shape = CircleShape), colors = tonal, modifier = Modifier.size(34.dp)) {
+                        Icon(painterResource(R.drawable.ic_add), contentDescription = "50 ms later")
+                    }
+                    Spacer(Modifier.width(8.dp))
                 }
-                Spacer(Modifier.width(8.dp))
             }
         }
     }

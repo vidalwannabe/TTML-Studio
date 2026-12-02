@@ -1,5 +1,9 @@
 package com.vidal.ttmldownloader.nowplaying
 
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.session.MediaController
 import android.media.session.PlaybackState
@@ -21,10 +25,42 @@ interface Playback {
 }
 
 /**
- * O player do app. Depois de um pulo, a posição é a de destino até o pulo terminar (antes, o
- * player ainda devolvia a posição antiga por alguns instantes e a letra ia, voltava e ia de novo).
+ * O player do app. Pede AudioFocus ao sistema antes de tocar (pausando players externos) e pausa se
+ * outro player assumir o áudio. Depois de um pulo, a posição é a de destino até o pulo terminar.
  */
-class LocalPlayback(private val mp: MediaPlayer) : Playback {
+class LocalPlayback(
+    private val mp: MediaPlayer,
+    context: Context,
+    private val onPlayingChanged: (Boolean) -> Unit = {},
+) : Playback {
+    companion object {
+        val MEDIA_AUDIO_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+    }
+
+    private val audioManager = context.applicationContext.getSystemService(AudioManager::class.java)
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                try {
+                    if (mp.isPlaying) {
+                        mp.pause()
+                        onPlayingChanged(false)
+                    }
+                } catch (_: IllegalStateException) { }
+                if (change == AudioManager.AUDIOFOCUS_LOSS) abandonFocus()
+            }
+        }
+    }
+    private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(MEDIA_AUDIO_ATTRIBUTES)
+        .setOnAudioFocusChangeListener(focusListener)
+        .build()
+    @Volatile private var hasFocus = false
     private var pending: Long? = null
     private var pendingAt = 0L
     private var seekDone = false
@@ -34,6 +70,22 @@ class LocalPlayback(private val mp: MediaPlayer) : Playback {
             pendingAt = SystemClock.elapsedRealtime()
         }
     }
+
+    private fun requestFocus(): Boolean {
+        val am = audioManager ?: return true
+        val ok = am.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        hasFocus = ok
+        return ok
+    }
+
+    private fun abandonFocus() {
+        if (!hasFocus) return
+        hasFocus = false
+        try { audioManager?.abandonAudioFocusRequest(focusRequest) } catch (_: Exception) { }
+    }
+
+    fun onCompleted() = abandonFocus()
+
     override fun position(): Long {
         val live = mp.currentPosition.toLong()
         val target = pending ?: return live
@@ -56,21 +108,36 @@ class LocalPlayback(private val mp: MediaPlayer) : Playback {
         return live
     }
     override fun duration() = mp.duration.toLong().coerceAtLeast(0)
-    override fun isPlaying() = mp.isPlaying
+    override fun isPlaying() = try { mp.isPlaying } catch (_: IllegalStateException) { false }
     override fun toggle() {
-        if (mp.isPlaying) mp.pause() else {
+        if (isPlaying()) {
+            mp.pause()
+            abandonFocus()
+            onPlayingChanged(false)
+        } else {
+            if (!requestFocus()) {
+                onPlayingChanged(false)
+                return
+            }
             if (pending != null) pendingAt = SystemClock.elapsedRealtime()
             mp.start()
+            onPlayingChanged(true)
         }
     }
-    override fun pause() { if (mp.isPlaying) mp.pause() }
+    override fun pause() {
+        try { if (mp.isPlaying) mp.pause() } catch (_: IllegalStateException) { }
+        abandonFocus()
+    }
     override fun seekTo(ms: Long) {
         pending = ms
         pendingAt = SystemClock.elapsedRealtime()
         seekDone = false
         mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST)
     }
-    override fun release() = mp.release()
+    override fun release() {
+        abandonFocus()
+        mp.release()
+    }
 }
 
 /**
