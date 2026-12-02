@@ -44,7 +44,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.awaitEachPointerEventScope
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -1544,7 +1543,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                 val touchSlop = viewConfiguration.touchSlop
                 val edgePx = with(density) { 56.dp.toPx() }
-                awaitEachPointerEventScope {
+                awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val primaryId = down.id
