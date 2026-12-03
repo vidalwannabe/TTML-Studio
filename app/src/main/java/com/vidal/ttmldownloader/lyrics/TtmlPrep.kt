@@ -129,6 +129,7 @@ object TtmlPrep {
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")
     private val BEGIN_END = Regex("""\b(begin|end)="([^"]+)"""")
+    private val TT_PREFIX = Regex("<tt\\b")
 
     /**
      * Contagem misturada: para cada elemento, o tempo que cabe dentro do intervalo do elemento de
@@ -160,7 +161,7 @@ object TtmlPrep {
         out.append(text, last, text.length)
         var result = out.toString()
         // Marca de tempos absolutos (como o Apple Music), para o leitor converter sem dúvida
-        if (!result.contains("music.apple.com/lyric-ttml-internal")) result = result.replaceFirst(Regex("<tt\\b"), "<tt xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\"")
+        if (!result.contains("music.apple.com/lyric-ttml-internal")) result = result.replaceFirst(TT_PREFIX, "<tt xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\"")
         return result
     }
 }

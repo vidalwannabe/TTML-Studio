@@ -301,9 +301,16 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     private val tick = object : Runnable {
         override fun run() {
-            // Quando animate && playing && !dragging, o preenchimento roda sincronizado no VSync (withFrameNanos)
-            if (!(animate && playing && !dragging)) update()
+            if ((animate && playing && !dragging) || (!follow && !playing && !dragging)) return
+            update()
             handler.postDelayed(this, 50)
+        }
+    }
+
+    private fun syncTick() {
+        handler.removeCallbacks(tick)
+        if (resumedNow && playback != null && !(animate && playing && !dragging) && !(!follow && !playing && !dragging)) {
+            handler.post(tick)
         }
     }
 
@@ -388,10 +395,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     if (localPb == null) timeText = "Can't play this file"
                 }
                 update()
-                if (resumedNow && playback != null) {
-                    handler.removeCallbacks(tick)
-                    handler.post(tick)
-                }
+                syncTick()
             }
         }.start()
 
@@ -431,7 +435,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         // Com alterações pendentes para salvar (vozes ou timing), segura a troca até salvar ou descartar
         if (hasPendingEdits) { pendingPlayerChange = np; return }
         pendingPlayerChange = null
-        val t = NowPlaying.match(np, Job.tracks.toList())
+        val t = NowPlaying.match(np, Job.tracksSnapshot())
         // Mesmo arquivo (ex.: o player só completou duração/álbum): atualiza a referência sem reabrir
         if (t != null && t.docId == audioId) { followed = np; return }
         NowPlaying.removeListener(npListener)
@@ -781,6 +785,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val was = pb.isPlaying()
         pb.toggle()
         playing = if (follow) !was else pb.isPlaying()
+        syncTick()
         if (haptic) window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
@@ -788,6 +793,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val start = l.startMs ?: return
         playback?.seekTo(maxOf(0L, start + offsetMs))
         update()
+        syncTick()
         if (!voiceEditorOpen) following = true
         if (following) settleRequest++
     }
@@ -881,7 +887,7 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     /** O arquivo pode ganhar outro id ao ser renomeado: atualiza a música na lista, sem perder a sincronia já lida nem o nome. */
     private fun updateTrackId(id: String) {
-        val t = Job.tracks.firstOrNull { it.tree == tree && it.docId == audioId } ?: return
+        val t = Job.tracksSnapshot().firstOrNull { it.tree == tree && it.docId == audioId } ?: return
         if (lyricsName == t.ttmlFile) {
             if (t.ttmlId != id) { val f = t.ttmlFacts; val n = t.ttmlName; t.ttmlId = id; t.ttmlFacts = f; t.ttmlName = n }
         } else if (lyricsName == t.lrcFile) {
@@ -901,7 +907,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 // A música na lista esquece o arquivo apagado na hora (antes, o id ficava até o
                 // Rescan, e baixar de novo dava "Failed to determine if … is child of …")
                 val key = (intent.getStringExtra("tree") ?: "") + "|" + audioId
-                Job.tracks.firstOrNull { it.key == key }?.let { t ->
+                Job.tracksSnapshot().firstOrNull { it.key == key }?.let { t ->
                     if (t.ttmlId == lyricsId) t.ttmlId = null else if (t.lrcId == lyricsId) t.lrcId = null
                 }
                 Job.needsRescan = true
@@ -942,7 +948,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             toast("lrc.red and LRCLIB are both off. Turn on at least one of them in Settings."); return null
         }
         val key = (intent.getStringExtra("tree") ?: "") + "|" + audioId
-        return Job.tracks.firstOrNull { it.key == key } ?: run {
+        return Job.tracksSnapshot().firstOrNull { it.key == key } ?: run {
             toast("Couldn't find this song. Go back, tap Rescan and try again.")
             null
         }
@@ -1069,7 +1075,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         resumedNow = true
         smartReplaceEnabled = prefs.getBoolean("smartReplace", false)
         // Sem player (arquivo que não toca), nada muda na tela: o relógio não roda
-        if (playback != null) handler.post(tick)
+        syncTick()
         if (follow) {
             val cur = NowPlaying.current
             if (playerChangedWhileAway || (cur != null && cur.key != followed?.key)) {
@@ -1130,7 +1136,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun Screen() {
         val surfaces = LocalAppSurfaces.current
         // Preenchimento por palavra sincronizado no VSync da tela (60/120 Hz) enquanto toca
-        LaunchedEffect(animate, playing, dragging) {
+        LaunchedEffect(animate, playing, dragging, follow) {
+            syncTick()
             if (animate && playing && !dragging) {
                 while (isActive) {
                     withFrameNanos { update() }
@@ -1553,6 +1560,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val listAlpha = remember { Animatable(1f) }
         // Limites verticais (rootY -> bottomRootY) de cada alvo visível para drag-to-select (sem State = zero recomposição)
         val targetBounds = remember { HashMap<LineTarget, Pair<Float, Float>>() }
+        LaunchedEffect(models) { targetBounds.clear() }
         var listRootTop by remember { mutableFloatStateOf(0f) }
         var listHeight by remember { mutableFloatStateOf(0f) }
         var draggingSelect by remember { mutableStateOf(false) }
@@ -1914,8 +1922,8 @@ class LyricsPreviewActivity : ComponentActivity() {
             !prevFillNow && fillNow -> upcoming
             else -> baseAnim.value
         }
-        // Por palavra, sem a animação: as cantadas na cor de destaque, as outras em cinza
-        val lineWordPos = wordPositions[i]
+        // Por palavra, sem a animação: só lê wordPositions quando esta linha está ativa (evita recompor todas as linhas)
+        val lineWordPos = if (isNow && !animate && l.words.isNotEmpty()) wordPositions[i] else null
         val wordColor: ((Int) -> Color)? = if (isNow && !animate && l.words.isNotEmpty() && lineWordPos != null) {
             { k -> if (l.words[k].startMs <= lineWordPos) colors.primary else upcoming }
         } else null
@@ -2169,7 +2177,10 @@ class LyricsPreviewActivity : ComponentActivity() {
             else -> BottomSlot.NONE
         }
         var lastSlot by remember { mutableStateOf(BottomSlot.TIMING) }
-        if (bottomSlot != BottomSlot.NONE) lastSlot = bottomSlot
+        SideEffect {
+            if (bottomSlot != BottomSlot.NONE) lastSlot = bottomSlot
+        }
+        val shownSlot = if (bottomSlot != BottomSlot.NONE) bottomSlot else lastSlot
         val showTopCard = bottomSlot != BottomSlot.NONE
 
         val view = LocalView.current
@@ -2327,7 +2338,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Bottom) + fadeOut(tween(100)),
             ) {
                 val cardBg by animateColorAsState(
-                    targetValue = when (lastSlot) {
+                    targetValue = when (shownSlot) {
                         BottomSlot.DOWNLOAD -> colors.primaryContainer
                         BottomSlot.REPORT -> surfaces.dock
                         BottomSlot.TIMING, BottomSlot.NONE -> surfaces.card
@@ -2338,7 +2349,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 Box(Modifier.fillMaxWidth().padding(bottom = 3.dp)) {
                     Surface(shape = groupItemShapes(0, 2).shape, color = cardBg, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth()) {
                         AnimatedContent(
-                            targetState = lastSlot,
+                            targetState = shownSlot,
                             transitionSpec = {
                                 (fadeIn(tween(160, delayMillis = 40)) togetherWith fadeOut(tween(90)))
                                     .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
@@ -2494,6 +2505,39 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
     }
 
+    /** Área do slider e relógio isolada para [Player] não recompor a cada frame de áudio. */
+    @Composable
+    private fun PlayerPosition(modifier: Modifier = Modifier) {
+        val colors = MaterialTheme.colorScheme
+        Column(modifier) {
+            Slider(
+                value = (if (dragging) dragPos else sliderPos).toFloat(),
+                onValueChange = { v ->
+                    if (!dragging) dragging = true
+                    dragPos = v.toLong()
+                    timeText = fmt(dragPos) + " / " + fmt(duration)
+                    update()
+                },
+                onValueChangeFinished = {
+                    dragging = false
+                    playback?.seekTo(dragPos); update()
+                    syncTick()
+                    // A letra assenta na nova posição e volta a seguir
+                    following = true
+                    settleRequest++
+                },
+                valueRange = 0f..maxOf(1L, duration).toFloat(),
+                modifier = Modifier.semantics { contentDescription = "Song position" },
+            )
+            Text(
+                timeText,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, fontFeatureSettings = "tnum"),
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.Start).padding(start = 6.dp),
+            )
+        }
+    }
+
     /** Slider arrastável + tempo à esquerda e controles de player (anterior, tocar/pausar, próximo) à direita. */
     @Composable
     private fun Player(editProgress: Float) {
@@ -2511,32 +2555,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             Modifier.padding(horizontal = 12.dp, vertical = lerp(10.dp, 5.dp, editProgress)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
-                Slider(
-                    value = (if (dragging) dragPos else sliderPos).toFloat(),
-                    onValueChange = { v ->
-                        if (!dragging) dragging = true
-                        dragPos = v.toLong()
-                        timeText = fmt(dragPos) + " / " + fmt(duration)
-                        update()
-                    },
-                    onValueChangeFinished = {
-                        dragging = false
-                        playback?.seekTo(dragPos); update()
-                        // A letra assenta na nova posição e volta a seguir
-                        following = true
-                        settleRequest++
-                    },
-                    valueRange = 0f..maxOf(1L, duration).toFloat(),
-                    modifier = Modifier.semantics { contentDescription = "Song position" },
-                )
-                Text(
-                    timeText,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, fontFeatureSettings = "tnum"),
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.Start).padding(start = 6.dp),
-                )
-            }
+            PlayerPosition(Modifier.weight(1f))
             Spacer(Modifier.width(10.dp))
             FilledTonalIconButton(
                 onClick = {

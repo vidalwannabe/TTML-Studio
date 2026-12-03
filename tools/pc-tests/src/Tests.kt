@@ -1191,9 +1191,116 @@ private fun testVoiceEdit() {
     }
 }
 
+fun testEdgeCasesMedium() {
+    section("Edge cases de parsers, tags e LRC/TTML")
+    test("Lrclib.placeholder aceita [HH:MM:SS.xx] além da duração") {
+        val ph = "[01:00:05.00]Instrumental sample line\n"
+        yes(Lrclib.placeholder(ph, 200.0), "1h no placeholder detectada como > 200s")
+        yes(!Lrclib.placeholder("[00:01:05.00]Actual vocal line\n", 200.0), "1m05s dentro de 200s")
+    }
+    test("EmbeddedLyrics SYLT word-sync vs line-sync e ID3v2 Extended Header + frame len 0") {
+        fun id3v24WithExtAndSylt(syltPairs: List<Pair<String, Int>>): ByteArray {
+            val payload = ByteArrayOutputStream().apply {
+                write(0); write('e'.code); write('n'.code); write('g'.code); write(2); write(1); write(0)
+                for ((txt, ms) in syltPairs) {
+                    write(txt.toByteArray(Charsets.ISO_8859_1)); write(0)
+                    write((ms ushr 24) and 0xFF); write((ms ushr 16) and 0xFF); write((ms ushr 8) and 0xFF); write(ms and 0xFF)
+                }
+            }.toByteArray()
+            val body = ByteArrayOutputStream().apply {
+                // Extended Header synchsafe size = 6 (inclui os 4 bytes de tamanho)
+                write(0); write(0); write(0); write(6); write(0); write(0)
+                // Frame vazio TIT2 (len = 0) antes do SYLT
+                write("TIT2".toByteArray()); write(0); write(0); write(0); write(0); write(0); write(0)
+                // SYLT frame (ver 2.4 synchsafe)
+                val sz = payload.size
+                write("SYLT".toByteArray())
+                write((sz ushr 21) and 0x7F); write((sz ushr 14) and 0x7F); write((sz ushr 7) and 0x7F); write(sz and 0x7F)
+                write(0); write(0)
+                write(payload)
+            }.toByteArray()
+            val total = body.size
+            return ByteArrayOutputStream().apply {
+                write("ID3".toByteArray()); write(4); write(0); write(0x40) // v2.4 + Extended Header flag
+                write((total ushr 21) and 0x7F); write((total ushr 14) and 0x7F); write((total ushr 7) and 0x7F); write(total and 0x7F)
+                write(body)
+            }.toByteArray()
+        }
+        val wordMp3 = id3v24WithExtAndSylt(listOf("One " to 1000, "two" to 1500, "\nThree " to 2000, "four" to 2500))
+        val wordOut = EmbeddedLyrics.read("a.mp3", ByteArrayInputStream(wordMp3)) ?: ""
+        yes(wordOut.contains("<00:01.00>One "), "SYLT word-sync lido com Extended Header e len=0")
+        yes(wordOut.contains("<00:01.50>two"), "SYLT segunda sílaba mantida")
+
+        val lineMp3 = id3v24WithExtAndSylt(listOf("\nFirst line" to 1000, "\nSecond line" to 2000, "\nThird line" to 3000))
+        val lineOut = EmbeddedLyrics.read("b.mp3", ByteArrayInputStream(lineMp3)) ?: ""
+        yes(!lineOut.contains("<00:01.00>"), "SYLT todo quebrado por linha fica line-sync")
+        yes(lineOut.contains("[00:02.00]Second line"), "SYLT segunda linha lida")
+    }
+    test("LyricsConvert: lrc:timing atualizado, bgMin < first, BOM em lrcToPlain e div aninhado") {
+        val tt = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/ns" lrc:timing="Word"><body><div begin="00:00:02.000"><div><p begin="00:00:08.000" end="00:00:10.000"><span begin="00:00:00.000" end="00:00:01.000">Later</span></p><p begin="00:00:01.000" end="00:00:02.000">Earlier</p></div></div></body></tt>"""
+        val lineTt = LyricsConvert.ttmlToLine(tt)
+        yes(lineTt.contains("""lrc:timing="Line""""), "ttmlToLine atualiza lrc:timing")
+        val plainTt = LyricsConvert.ttmlToPlain(tt)
+        yes(plainTt.contains("""lrc:timing="None""""), "ttmlToPlain atualiza lrc:timing")
+        yes(plainTt.indexOf("Earlier") < plainTt.indexOf("Later"), "div aninhado preserva ordem de tempo")
+
+        val plainLrc = LyricsConvert.lrcToPlain("\uFEFF[ar:Sample Artist]\n[00:05.00]Hello line\n")
+        yes(!plainLrc.contains("Sample Artist"), "BOM na linha 1 não quebra filtro de cabeçalho")
+        eq(plainLrc.trim(), "Hello line")
+
+        val lrcWithBgBefore = "[00:08.00]<00:08.00>Main\n[bg: <00:06.00>(early bg)]\n"
+        val convTtml = LyricsConvert.lrcToTtml(lrcWithBgBefore)
+        val parsed = LyricsTimeline.parseText("x.ttml", convTtml)
+        eq(parsed[0].words.minOf { it.startMs }, 6000L, "bg antes da linha principal preserva 6s")
+    }
+    test("LyricsMerge: <metadata> com atributo, colisão v1000 e <p/> self-closing") {
+        val newTtml = std("""<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><head><metadata xml:lang="en"><ttm:agent type="person" xml:id="v1000"/></metadata></head><body><div><p begin="1.000" end="3.000" ttm:agent="v1000">Solo part</p><p begin="3.000" end="4.000"/><p begin="4.000" end="6.000" ttm:agent="v1000">Together now</p></div></body></tt>""")
+        val oldLrc = "[00:01.00]Solo part\n[00:04.00]D: Together now\n"
+        val merged = LyricsMerge.merge(newTtml, newTtml = true, "old.lrc", oldLrc)
+        val lines = LyricsTimeline.parseText("x.ttml", merged.text)
+        eq(lines.size, 2, "<p/> self-closing ignorado sem engolir linhas")
+        eq(lines[0].side, LyricsTimeline.Side.LEFT)
+        eq(lines[1].side, LyricsTimeline.Side.CENTER, "groupId diferente de v1000 aplicado")
+    }
+    test("TtmlInfo / LyricsTimeline: <p/> self-closing, x-translation fora de lineStarts e YRC com (") {
+        val tt = std("""<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div><p begin="1.000" end="2.000"/><p begin="3.000" end="5.000">Hello world <span ttm:role="x-translation">Ola mundo</span></p></div></body></tt>""")
+        val info = TtmlInfo.of(tt)
+        eq(info.lineStarts.size, 1, "<p/> self-closing não engole <p> seguinte")
+        eq(info.lineStarts[0].first, "Hello world", "x-translation não entra em lineStarts")
+        val tLines = LyricsTimeline.parseText("x.ttml", tt)
+        eq(tLines.size, 1)
+
+        val yrc = "[1000,2000](1000,1000,0)(ooh) (2000,1000,0)yeah\n"
+        val yLines = LyricsTimeline.parseText("x.yrc", yrc)
+        eq(yLines.size, 1)
+        eq(yLines[0].words.map { it.text }, listOf("(ooh)", "yeah"), "parênteses em YRC preservado")
+    }
+    test("WordLrc: [offset:], agrees com refrão repetido, e LrcInfo/AppMark com BOM") {
+        val lrcOffset = "[offset:1000]\n[00:10.00]First line\n[00:20.00]Second line\n"
+        val starts = WordLrc.lrcLineStarts(lrcOffset)
+        eq(starts[0].second, 9.0, "[offset:1000] adianta em 1s como LyricsTimeline")
+
+        val ref = listOf("Chorus line" to 10.0, "Verse line" to 14.0, "Bridge line" to 18.0, "Chorus line" to 22.0)
+        val wl = listOf(
+            WordLrc.Line("Chorus line", 10_000L, 12_000L, listOf(WordLrc.Word("Chorus ", 10_000L))),
+            WordLrc.Line("Verse line", 14_000L, 16_000L, listOf(WordLrc.Word("Verse ", 14_000L))),
+            WordLrc.Line("Bridge line", 18_000L, 20_000L, listOf(WordLrc.Word("Bridge ", 18_000L))),
+            WordLrc.Line("Chorus line", 22_000L, 24_000L, listOf(WordLrc.Word("Chorus ", 22_000L))),
+        )
+        yes(WordLrc.agrees(wl, ref), "agrees casa refrão repetido por LCS")
+
+        val bomLrc = "\uFEFF[re:TTML Downloader]\n[#:Converted from TTML]\n[00:05.00]v2:Sample\n"
+        yes(AppMark.inLrc(bomLrc), "AppMark.inLrc com BOM na linha 1")
+        yes(AppMark.convertedLrc(bomLrc), "AppMark.convertedLrc com BOM")
+        val lInfo = LrcInfo.of(bomLrc)
+        eq(lInfo.sync, Sync.LINE, "LrcInfo lê BOM na linha 1")
+        eq(lInfo.voices, setOf("v2"))
+    }
+}
+
 fun main(args: Array<String>) {
     println("Testes do TTML Downloader no computador (código do app, sem o Android)")
-    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testNewFormats(); testShift(); testVoiceEdit(); testAppMark(); testFormat(); testConvert(); testMerge()
+    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testNewFormats(); testShift(); testVoiceEdit(); testAppMark(); testFormat(); testConvert(); testMerge(); testEdgeCasesMedium()
     if ("--online" in args) { testLrclibOnline(); testLrcRedSearchOnline() } else println("\n(sem --online: pulei os pedidos reais ao LRCLIB e ao lrc.red)")
     if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
     println("\nResultado: $pass ok, $fail com falha")

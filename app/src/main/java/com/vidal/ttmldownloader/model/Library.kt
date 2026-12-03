@@ -37,6 +37,7 @@ class Library {
         private set
     var multi: List<Filter> = emptyList()
         private set
+    private var multiGrouped: List<List<Filter>> = emptyList()
     var query: String = ""
         private set
     private var normQuery: String = ""
@@ -47,6 +48,8 @@ class Library {
         private set
     var byTags: Boolean = false
         private set
+
+    private val lock = Any()
 
     /**
      * Ordem usada de fato: com a lista por artista, a opção Artist some do menu e, se era a
@@ -68,59 +71,62 @@ class Library {
     private var artistGroups: List<Pair<Map.Entry<String, List<Track>>, List<Map.Entry<String, List<Track>>>>> = emptyList()
     private var version = 0
 
-    fun invalidate() {
+    fun invalidate() = synchronized(lock) {
         version++
     }
 
-    fun isOpen(key: String): Boolean = if (query.isNotEmpty()) key !in searchClosed else key in expanded
+    fun isOpen(key: String): Boolean = synchronized(lock) {
+        if (query.isNotEmpty()) key !in searchClosed else key in expanded
+    }
 
     /** Abre ou fecha o grupo [key]; devolve true se abriu. */
-    fun toggleOpen(key: String): Boolean {
+    fun toggleOpen(key: String): Boolean = synchronized(lock) {
         val opening = !isOpen(key)
         if (query.isNotEmpty()) {
             if (opening) searchClosed.remove(key) else searchClosed += key
         } else {
             if (opening) expanded += key else expanded.remove(key)
         }
-        return opening
+        opening
     }
 
-    fun updateQuery(v: String): Boolean {
+    fun updateQuery(v: String): Boolean = synchronized(lock) {
         val t = v.trim()
-        if (t == query) return false
+        if (t == query) return@synchronized false
         query = t
         normQuery = Track.norm(t)
         // Pesquisa nova: todos os grupos abrem de novo
         searchClosed.clear()
-        return true
+        true
     }
 
-    fun setFilters(f: Filter, m: List<Filter>): Boolean {
-        if (f.key == filter.key && m.map { it.key } == multi.map { it.key }) return false
+    fun setFilters(f: Filter, m: List<Filter>): Boolean = synchronized(lock) {
+        if (f.key == filter.key && m.map { it.key } == multi.map { it.key }) return@synchronized false
         filter = f
         multi = m
-        return true
+        multiGrouped = if (m.isEmpty()) emptyList() else m.groupBy { it.group }.values.map { it.toList() }
+        true
     }
 
-    fun setSort(s: Sort, asc: Boolean): Boolean {
-        if (s == sort && asc == ascending) return false
+    fun setSort(s: Sort, asc: Boolean): Boolean = synchronized(lock) {
+        if (s == sort && asc == ascending) return@synchronized false
         sort = s
         ascending = asc
-        return true
+        true
     }
 
-    fun updateByTags(v: Boolean): Boolean {
-        if (v == byTags) return false
+    fun updateByTags(v: Boolean): Boolean = synchronized(lock) {
+        if (v == byTags) return@synchronized false
         byTags = v
         Track.useTags = v
-        invalidate()
-        return true
+        version++
+        true
     }
 
-    fun syncByTags(v: Boolean) {
+    fun syncByTags(v: Boolean) = synchronized(lock) {
         byTags = v
         Track.useTags = v
-        invalidate()
+        version++
     }
 
     fun keyOf(t: Track) = t.key
@@ -160,20 +166,27 @@ class Library {
         else shown.forEach { selected += it.key }
     }
 
-    fun matchesQuery(t: Track) = normQuery.isEmpty() || t.searchText.contains(normQuery)
-    fun matches(t: Track) = matchesQuery(t) && matchesFilter(t)
+    fun matchesQuery(t: Track): Boolean = synchronized(lock) { matchesQueryLocked(t) }
+    fun matches(t: Track): Boolean = synchronized(lock) { matchesLocked(t) }
 
-    private fun matchesFilter(t: Track): Boolean {
-        val m = multi
-        if (m.isEmpty()) return filter.test(t)
-        return m.groupBy { it.group }.values.all { g -> g.any { it.test(t) } }
+    private fun matchesQueryLocked(t: Track) = normQuery.isEmpty() || t.searchText.contains(normQuery)
+    private fun matchesLocked(t: Track) = matchesQueryLocked(t) && matchesFilterLocked(t)
+
+    private fun matchesFilterLocked(t: Track): Boolean {
+        val g = multiGrouped
+        if (g.isEmpty()) return filter.test(t)
+        return g.all { group -> group.any { it.test(t) } }
     }
 
     /** O número de cada filtro de [filters], numa passada só pela lista (a busca é conferida uma vez por música). */
-    fun counts(all: List<Track>, filters: List<Filter>): IntArray {
+    fun counts(all: List<Track>, filters: List<Filter>): IntArray = synchronized(lock) {
+        countsLocked(all, filters)
+    }
+
+    private fun countsLocked(all: List<Track>, filters: List<Filter>): IntArray {
         val out = IntArray(filters.size)
         for (t in all) {
-            if (!matchesQuery(t)) continue
+            if (!matchesQueryLocked(t)) continue
             for (i in filters.indices) if (filters[i].test(t)) out[i]++
         }
         return out
@@ -213,7 +226,7 @@ class Library {
 
     private fun regroup(all: List<Track>) {
         val key = listOf(version, all.size, all.firstOrNull()?.let { System.identityHashCode(it) }, all.lastOrNull()?.let { System.identityHashCode(it) }, effectiveSort, ascending, byTags)
-        if (key == groupsKey && effectiveSort != Sort.MISSING) return
+        if (key == groupsKey) return
         groupsKey = key
         if (byTags) {
             artistGroups = sorted(all.groupBy { "artist:" + it.artistSort }) { it.first().artistSort }.map { it to albumsOf(it.value) }
@@ -228,10 +241,10 @@ class Library {
      * Primeira música de cada um dos [n] primeiros grupos, na ordem que a lista vai mostrar: as
      * capas das linhas que aparecem primeiro (no artista, a do primeiro álbum).
      */
-    fun leadTracks(all: List<Track>, n: Int): List<Track> {
+    fun leadTracks(all: List<Track>, n: Int): List<Track> = synchronized(lock) {
         regroup(all)
         val groups = if (byTags) artistGroups.map { it.first.value } else albumGroups.map { it.value }
-        return groups.asSequence().filter { g -> g.any { matches(it) } }.take(n).map { it.first() }.toList()
+        groups.asSequence().filter { g -> g.any { matchesLocked(it) } }.take(n).map { it.first() }.toList()
     }
 
     /**
@@ -253,12 +266,18 @@ class Library {
         val songs: List<Track>,
     )
 
-    fun buildTree(all: List<Track>): List<GroupNode> {
+    fun buildTree(all: List<Track>): List<GroupNode> = synchronized(lock) { buildTreeLocked(all) }
+
+    fun buildTreeAndCounts(all: List<Track>, filters: List<Filter>): Pair<List<GroupNode>, IntArray> = synchronized(lock) {
+        buildTreeLocked(all) to countsLocked(all, filters)
+    }
+
+    private fun buildTreeLocked(all: List<Track>): List<GroupNode> {
         regroup(all)
         fun albumNodes(groups: List<Map.Entry<String, List<Track>>>, depth: Int, parent: String?): List<GroupNode> {
             val out = ArrayList<GroupNode>(groups.size)
             for ((key, group) in groups) {
-                val shown = group.filter { matches(it) }
+                val shown = group.filter { matchesLocked(it) }
                 if (shown.isEmpty()) continue
                 val row = Row.Group(key, group, depth, false, parent, shown, isOpen(key))
                 out += GroupNode(row, emptyList(), shown)
@@ -269,7 +288,7 @@ class Library {
         val out = ArrayList<GroupNode>(artistGroups.size)
         for ((artist, albumsInside) in searchRanked()) {
             val (key, group) = artist
-            val shown = group.filter { matches(it) }
+            val shown = group.filter { matchesLocked(it) }
             if (shown.isEmpty()) continue
             val row = Row.Group(key, group, 0, true, null, shown, isOpen(key))
             out += GroupNode(row, albumNodes(albumRanked(albumsInside), 1, key), emptyList())
@@ -281,12 +300,12 @@ class Library {
     private fun albumRanked(albums: List<Map.Entry<String, List<Track>>>) =
         if (normQuery.isEmpty()) albums else albums.sortedBy { if (it.value.first().albumSort.contains(normQuery)) 0 else 1 }
 
-    fun buildRows(all: List<Track>): List<Row> {
+    fun buildRows(all: List<Track>): List<Row> = synchronized(lock) {
         regroup(all)
         val out = mutableListOf<Row>()
         fun albums(groups: List<Map.Entry<String, List<Track>>>, depth: Int, parent: String?) {
             for ((key, group) in groups) {
-                val shown = group.filter { matches(it) }
+                val shown = group.filter { matchesLocked(it) }
                 if (shown.isEmpty()) continue
                 val open = isOpen(key)
                 out += Row.Group(key, group, depth, false, parent, shown, open)
@@ -296,14 +315,14 @@ class Library {
         if (byTags) {
             for ((artist, albumsInside) in searchRanked()) {
                 val (key, group) = artist
-                val shown = group.filter { matches(it) }
+                val shown = group.filter { matchesLocked(it) }
                 if (shown.isEmpty()) continue
                 val open = isOpen(key)
                 out += Row.Group(key, group, 0, true, null, shown, open)
                 if (open) albums(albumRanked(albumsInside), 1, key)
             }
         } else albums(albumGroups, 0, null)
-        return out
+        out
     }
 
     /**

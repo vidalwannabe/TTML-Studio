@@ -13,12 +13,13 @@ class LrcInfo(val sync: Sync, val voices: Set<String>) {
         private val VOICE = Regex("""^(?:\[[^\]]*])*\s*(v\d+):""", RegexOption.MULTILINE)
 
         fun of(text: String): LrcInfo {
+            val clean = text.removePrefix("\uFEFF")
             val sync = when {
-                WORD.containsMatchIn(text) -> Sync.WORD
-                LINE.containsMatchIn(text) -> Sync.LINE
+                WORD.containsMatchIn(clean) -> Sync.WORD
+                LINE.containsMatchIn(clean) -> Sync.LINE
                 else -> Sync.NONE
             }
-            return LrcInfo(sync, VOICE.scan(text).map { it.groupValues[1] }.toSet())
+            return LrcInfo(sync, VOICE.scan(clean).map { it.groupValues[1] }.toSet())
         }
     }
 }

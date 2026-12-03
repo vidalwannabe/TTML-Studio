@@ -75,6 +75,7 @@ object Updater {
 
     /** A última procura ([check]) falhou (sem internet, GitHub fora do ar): não dá para dizer que não há versão nova. */
     @Volatile var failed = false
+    private val downloading = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** O último release, se for mais novo que [current] e tiver um APK anexado. Null em qualquer falha ([failed]). */
     fun check(current: String): Release? = try {
@@ -84,8 +85,10 @@ object Updater {
         con.setRequestProperty("Accept", "application/vnd.github+json")
         con.connectTimeout = 10000; con.readTimeout = 15000
         try {
-            if (con.responseCode != 200) null
-            else {
+            if (con.responseCode != 200) {
+                failed = true
+                null
+            } else {
                 val o = JSONObject(con.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
                 val tag = o.optString("tag_name", "")
                 val assets = o.optJSONArray("assets")
@@ -145,10 +148,11 @@ object Updater {
     }
 
     private fun downloadAndInstall(a: Activity, r: Release) {
+        if (!downloading.compareAndSet(false, true)) return
         android.widget.Toast.makeText(a, "Downloading version ${r.version}…", android.widget.Toast.LENGTH_LONG).show()
         val app = a.applicationContext
         Thread {
-            val file = try { download(app, r) { } } catch (_: Exception) { null }
+            val file = try { download(app, r) { } } catch (_: Exception) { null } finally { downloading.set(false) }
             a.runOnUiThread {
                 if (file == null) { android.widget.Toast.makeText(app, "Couldn't download the update.", android.widget.Toast.LENGTH_LONG).show(); return@runOnUiThread }
                 if (!a.isDestroyed) install(a, file)
@@ -163,22 +167,28 @@ object Updater {
         val file = File(dir, "ttml_downloader_${r.version}.apk")
         val part = File(file.path + ".part")
         var url = URL(r.apkUrl)
-        var con = url.openConnection() as HttpURLConnection
+        var con = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 30000
+        }
         // O GitHub redireciona o download para outro endereço
         var hops = 0
         while (con.responseCode in 301..308 && hops++ < 5) {
             val next = con.getHeaderField("Location") ?: break
             con.disconnect()
             url = URL(url, next)
-            con = url.openConnection() as HttpURLConnection
+            con = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 30000
+            }
         }
         try {
             if (con.responseCode != 200) error("HTTP ${con.responseCode}")
             val total = con.contentLengthLong
+            var done = 0L
             con.inputStream.use { input ->
                 part.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
-                    var done = 0L
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
@@ -187,6 +197,10 @@ object Updater {
                     }
                 }
             }
+            if (total > 0 && done != total) error("incomplete download ($done of $total)")
+        } catch (e: Exception) {
+            part.delete()
+            throw e
         } finally { con.disconnect() }
         if (!part.renameTo(file)) error("could not save the update")
         return file

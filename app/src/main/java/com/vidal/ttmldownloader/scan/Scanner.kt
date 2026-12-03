@@ -170,8 +170,8 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
     private fun alternate(files: List<Entry>, base: String, audioBases: Set<String>, exts: List<String>, near: List<String>): Entry? {
         for (ext in exts) files.firstOrNull { it.name.equals(base + ext, ignoreCase = true) }?.let { return it }
         return files.filter { f ->
-            f.name.startsWith("$base.") && near.any { f.name.endsWith(it, ignoreCase = true) } &&
-                f.name.substringBeforeLast('.') !in audioBases && f.name.length > base.length + 1
+            f.name.startsWith("$base.", ignoreCase = true) && near.any { f.name.endsWith(it, ignoreCase = true) } &&
+                f.name.substringBeforeLast('.').lowercase() !in audioBases && f.name.length > base.length + 1
         }.minByOrNull { it.name.length }
     }
 
@@ -201,7 +201,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         fun byExt(ext: String) = files.filter { it.name.endsWith(ext, true) }.associateBy { it.name.substringBeforeLast('.').lowercase() }
         val ttml = byExt(".ttml")
         val lrc = byExt(".lrc")
-        val audioBases = files.filter { Tags.isAudio(it.name) }.map { it.name.substringBeforeLast('.') }.toSet()
+        val audioBases = files.filter { Tags.isAudio(it.name) }.map { it.name.substringBeforeLast('.').lowercase() }.toSet()
         val folder = path.takeLast(2).joinToString("  ·  ")
         // Capa do álbum: uma imagem comum na pasta (as capas animadas .webp ficam de fora, são pesadas)
         val names = files.associateBy { it.name.lowercase() }

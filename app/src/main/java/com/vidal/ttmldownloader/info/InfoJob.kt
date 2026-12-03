@@ -61,7 +61,7 @@ object InfoJob {
      */
     fun request(ctx: Context, ignoreCache: Boolean = false) {
         if (Job.running || ScanJob.running) return
-        val list = Job.tracks.toList()
+        val list = Job.tracksSnapshot()
         val pending = list.count { !it.lyricsRead }
         val toRead = if (ignoreCache) list.size else pending
         if (toRead == 0) { reader = null; publish(); return }

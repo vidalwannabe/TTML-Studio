@@ -18,8 +18,8 @@ class Track(
     /** Data de modificação do arquivo de música (ms), para ordenar por data. */
     val mtime: Long = 0,
     /** Data de modificação do .ttml e do .lrc quando a pasta foi lida (0 = desconhecida). */
-    var ttmlMtime: Long = 0,
-    var lrcMtime: Long = 0,
+    @Volatile var ttmlMtime: Long = 0,
+    @Volatile var lrcMtime: Long = 0,
 ) {
     /**
      * Trocar a letra (download ou exclusão) apaga o que se sabia só daquele arquivo: o outro tipo
@@ -124,21 +124,25 @@ class Track(
     private val tagged get() = useTags && (tagArtist != null || tagAlbum != null)
 
     /** Nomes e chaves do grupo, calculados uma vez para cada modo (pasta ou tags). */
-    private class Group(val tagged: Boolean, val albumName: String, val artistName: String, val albumKey: String, val albumSort: String, val artistSort: String)
+    private class Group(val tagged: Boolean, val mediaRef: Media?, val albumName: String, val artistName: String, val albumKey: String, val albumSort: String, val artistSort: String)
     @Volatile private var group: Group? = null
 
     private fun group(): Group {
-        val t = tagged
-        group?.takeIf { it.tagged == t }?.let { return it }
+        val m = media
+        val u = useTags
+        val tagArt = m?.let { it.albumArtist ?: it.artist }
+        val tagAlb = m?.album
+        val t = u && (tagArt != null || tagAlb != null)
+        group?.takeIf { it.tagged == t && it.mediaRef === m }?.let { return it }
         val folderAlbum = folder.substringAfterLast("  ·  ")
         val folderArtist = if ("  ·  " in folder) folder.substringBefore("  ·  ") else ""
         val g = if (t) {
-            val artist = tagArtist ?: folderArtist
-            val album = tagAlbum ?: folderAlbum
+            val artist = tagArt ?: folderArtist
+            val album = tagAlb ?: folderAlbum
             // Mesmo artista e álbum nas tags = um grupo só, em qualquer pasta
-            Group(true, album, artist, "tags|" + norm(artist) + "|" + norm(album), norm(album), norm(artist.ifEmpty { "Unknown artist" }))
+            Group(true, m, album, artist, "tags|" + norm(artist) + "|" + norm(album), norm(album), norm(artist.ifEmpty { "Unknown artist" }))
         } else {
-            Group(false, folderAlbum, folderArtist, "$tree|$dirId", norm(folderAlbum), norm(folderArtist.ifEmpty { "Unknown artist" }))
+            Group(false, m, folderAlbum, folderArtist, "$tree|$dirId", norm(folderAlbum), norm(folderArtist.ifEmpty { "Unknown artist" }))
         }
         group = g
         return g

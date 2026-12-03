@@ -26,7 +26,7 @@ object LyricsMerge {
     )
 
     private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*"[^"]*")*)\s*(/?)>""")
-    private val P = Regex("""(<p\b[^>]*>)(.*?)(</p>)""", RegexOption.DOT_MATCHES_ALL)
+    private val P = Regex("""(<p\b[^>]*?(?<!/)>)(.*?)(</p>)""", RegexOption.DOT_MATCHES_ALL)
     private val ROLE = Regex("""\bttm:role="([^"]+)"""")
     private val AGENT = Regex("""\bttm:agent="([^"]+)"""")
     private val AGENT_DECL_ANY = Regex("""<ttm:agent\b[^>]*/>|<ttm:agent\b[^>]*>.*?</ttm:agent>""", RegexOption.DOT_MATCHES_ALL)
@@ -34,6 +34,10 @@ object LyricsMerge {
     /** Agente de grupo declarado: type="group" ou "other" (o do Apple Music), como em [LyricsTimeline]. */
     private val GROUP_DECL = Regex("""<ttm:agent\b[^>]*\btype="(?:group|other)"[^>]*>""")
     private val TT_OPEN = Regex("""<tt\b[^>]*>""")
+    private val META_OPEN = Regex("""<metadata\b[^>]*?(?<!/)>""")
+    private val META_EMPTY = Regex("""<metadata\b[^>]*/>""")
+    private val HEAD_OPEN = Regex("""<head\b[^>]*?(?<!/)>""")
+    private val HEAD_EMPTY = Regex("""<head\b[^>]*/>""")
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")
     private val SPACES = Regex("\\s+")
@@ -95,7 +99,7 @@ object LyricsMerge {
         // O primeiro cantor fica com o id que a letra nova já usava (e o nome dele, se tiver)
         val leftId = agents.firstOrNull() ?: "v1"
         val rightId = listOf("v2", "v3", "v4").first { it != leftId }
-        val groupId = "v1000"
+        val groupId = listOf("v1000", "v2000", "g1").first { it != leftId && it != rightId }
         val edits = mutableListOf<Pair<IntRange, String>>()
         for ((pi, m) in ps.withIndex()) {
             val o = oldOf[pi]
@@ -188,13 +192,12 @@ object LyricsMerge {
         }
         val ids = first.mapNotNull { idOf(it) }.toSet()
         val decl = (first + existing.filter { idOf(it) !in ids }).joinToString("")
-        out = when {
-            out.contains("<metadata>") -> out.replaceFirst("<metadata>", "<metadata>$decl")
-            out.contains("<metadata/>") -> out.replaceFirst("<metadata/>", "<metadata>$decl</metadata>")
-            out.contains("<head>") -> out.replaceFirst("<head>", "<head><metadata>$decl</metadata>")
-            out.contains("<head/>") -> out.replaceFirst("<head/>", "<head><metadata>$decl</metadata></head>")
-            else -> TT_OPEN.find(out)?.let { tt -> out.replaceRange(tt.range, tt.value + "<head><metadata>$decl</metadata></head>") } ?: out
-        }
+        out = META_OPEN.find(out)?.let { out.replaceRange(it.range, it.value + decl) }
+            ?: META_EMPTY.find(out)?.let { out.replaceRange(it.range, it.value.dropLast(2) + ">$decl</metadata>") }
+            ?: HEAD_OPEN.find(out)?.let { out.replaceRange(it.range, it.value + "<metadata>$decl</metadata>") }
+            ?: HEAD_EMPTY.find(out)?.let { out.replaceRange(it.range, it.value.dropLast(2) + "><metadata>$decl</metadata></head>") }
+            ?: TT_OPEN.find(out)?.let { tt -> out.replaceRange(tt.range, tt.value + "<head><metadata>$decl</metadata></head>") }
+            ?: out
         return out
     }
 
@@ -279,11 +282,20 @@ object LyricsMerge {
     private fun sameLine(a: List<String>, b: List<String>): Boolean {
         if (a.isEmpty() || b.isEmpty()) return false
         if (a.size == b.size && a.indices.all { sameWord(a[it], b[it]) }) return true
-        if (maxOf(a.size, b.size) <= 5) return false
-        val dp = Array(a.size + 1) { IntArray(b.size + 1) }
-        for (i in a.indices.reversed()) for (j in b.indices.reversed())
-            dp[i][j] = if (sameWord(a[i], b[j])) dp[i + 1][j + 1] + 1 else maxOf(dp[i + 1][j], dp[i][j + 1])
-        return dp[0][0] >= 0.85 * maxOf(a.size, b.size)
+        val maxLen = maxOf(a.size, b.size)
+        if (maxLen <= 5) return false
+        val need = kotlin.math.ceil(0.85 * maxLen).toInt()
+        if (minOf(a.size, b.size) < need) return false
+        var prev = IntArray(b.size + 1)
+        var curr = IntArray(b.size + 1)
+        for (i in a.indices.reversed()) {
+            curr[b.size] = 0
+            for (j in b.indices.reversed()) {
+                curr[j] = if (sameWord(a[i], b[j])) prev[j + 1] + 1 else maxOf(prev[j], curr[j + 1])
+            }
+            val tmp = prev; prev = curr; curr = tmp
+        }
+        return prev[0] >= 0.85 * maxLen
     }
 
     /** Pares (linha nova, linha atual) da maior sequência de linhas iguais, na ordem. */

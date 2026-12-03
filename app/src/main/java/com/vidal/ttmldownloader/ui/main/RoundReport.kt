@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -169,57 +170,59 @@ internal fun RoundReportContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (pill in pills) {
-                    val open = clickablePills && reportCat == pill.label
-                    val bg by animateColorAsState(if (open) pill.fg else pill.bg, motion.fastEffectsSpec(), label = "pill bg")
-                    val fg by animateColorAsState(if (open) pill.bg else pill.fg, motion.fastEffectsSpec(), label = "pill fg")
-                    val desc = "${pill.label}, ${nf.format(pill.count)}" + if (open) ", list open" else ""
-                    val content: @Composable () -> Unit = {
-                        val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
-                        Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (pill.format != null) {
-                                Text(pill.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg, maxLines = 1)
-                                if (pill.syncText != null) {
-                                    Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
-                                    Text(pill.syncText, style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.88f), maxLines = 1)
+                    key(pill.label) {
+                        val open = clickablePills && reportCat == pill.label
+                        val bg by animateColorAsState(if (open) pill.fg else pill.bg, motion.fastEffectsSpec(), label = "pill bg")
+                        val fg by animateColorAsState(if (open) pill.bg else pill.fg, motion.fastEffectsSpec(), label = "pill fg")
+                        val desc = "${pill.label}, ${nf.format(pill.count)}" + if (open) ", list open" else ""
+                        val content: @Composable () -> Unit = {
+                            val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
+                            Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (pill.format != null) {
+                                    Text(pill.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg, maxLines = 1)
+                                    if (pill.syncText != null) {
+                                        Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 5.dp))
+                                        Text(pill.syncText, style = pillText.copy(fontWeight = FontWeight.Normal), color = fg.copy(alpha = 0.88f), maxLines = 1)
+                                    }
+                                    Text(
+                                        "  ${nf.format(pill.count)}",
+                                        style = pillText.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                        color = fg,
+                                        maxLines = 1,
+                                    )
+                                } else {
+                                    Text(pill.label, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg, maxLines = 1)
+                                    Text(
+                                        "  ${nf.format(pill.count)}",
+                                        style = pillText.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                                        color = fg,
+                                        maxLines = 1,
+                                    )
                                 }
-                                Text(
-                                    "  ${nf.format(pill.count)}",
-                                    style = pillText.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
-                                    color = fg,
-                                    maxLines = 1,
-                                )
-                            } else {
-                                Text(pill.label, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg, maxLines = 1)
-                                Text(
-                                    "  ${nf.format(pill.count)}",
-                                    style = pillText.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
-                                    color = fg,
-                                    maxLines = 1,
-                                )
                             }
                         }
-                    }
-                    if (clickablePills) {
-                        Surface(
-                            onClick = {
-                                if (pill.count > 0) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onSelectCat(if (open) null else pill.label)
-                                }
-                            },
-                            enabled = pill.count > 0,
-                            shape = CircleShape,
-                            color = bg,
-                            modifier = Modifier.semantics { contentDescription = desc },
-                            content = content,
-                        )
-                    } else {
-                        Surface(
-                            shape = CircleShape,
-                            color = bg,
-                            modifier = Modifier.semantics { contentDescription = desc },
-                            content = content,
-                        )
+                        if (clickablePills) {
+                            Surface(
+                                onClick = {
+                                    if (pill.count > 0) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        onSelectCat(if (open) null else pill.label)
+                                    }
+                                },
+                                enabled = pill.count > 0,
+                                shape = CircleShape,
+                                color = bg,
+                                modifier = Modifier.semantics { contentDescription = desc },
+                                content = content,
+                            )
+                        } else {
+                            Surface(
+                                shape = CircleShape,
+                                color = bg,
+                                modifier = Modifier.semantics { contentDescription = desc },
+                                content = content,
+                            )
+                        }
                     }
                 }
             }
@@ -310,7 +313,7 @@ internal fun RoundReportContent(
                         }
                     }
                 } else {
-                    val items = categoryTracks(cat, combos)
+                    val items = remember(cat, combos) { categoryTracks(cat, combos) }
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(max = maxH),
                         contentPadding = PaddingValues(bottom = 18.dp),
@@ -328,7 +331,8 @@ internal fun RoundReportContent(
                         } else {
                             items(items, key = { it.key }) { t ->
                                 Surface(
-                                    onClick = { if (t.hasLyrics) onOpenPreview(t) },
+                                    onClick = { onOpenPreview(t) },
+                                    enabled = t.hasLyrics,
                                     shape = RoundedCornerShape(16.dp),
                                     color = surfaces.inset,
                                     modifier = Modifier.fillMaxWidth(),

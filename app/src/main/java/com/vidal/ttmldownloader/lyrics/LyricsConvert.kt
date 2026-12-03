@@ -19,41 +19,69 @@ object LyricsConvert {
     private val SPAN_OPEN = Regex("""<span\b[^>]*>""")
     private val ANY_OPEN = Regex("""<(?!/)(?![?!])[A-Za-z_][\w:.-]*\b[^>]*>""")
     private val TIME_ATTR = Regex("""\s+(?:begin|end|dur)="[^"]*"""")
+    private val TT_OPEN = Regex("""<(?:[\w.-]+:)?tt\b[^>]*>""")
+    private val TIMING_ATTR = Regex("""\b(lrc|itunes):timing="[^"]*"""")
     private val LRC_WORD = Regex("""<\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?>""")
-    private val LRC_STAMP = Regex("""\[\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?]""")
-    private val HEADER = Regex("""^\[[A-Za-z#][\w#]*:.*]$""")
+    private val LRC_STAMP = Regex("""\[\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?\]""")
+    private val HEADER = Regex("""^\[[A-Za-z#][\w#]*:.*\]$""")
     private val SPACES = Regex("""[ \t]{2,}""")
     private val BLANKS = Regex("""\n{3,}""")
 
     // ------------------------------------------------------------------ sincronia, no mesmo formato
 
+    private fun withTiming(ttml: String, timing: String): String {
+        val tt = TT_OPEN.find(ttml) ?: return ttml
+        if (!TIMING_ATTR.containsMatchIn(tt.value)) return ttml
+        val updated = TIMING_ATTR.replaceEach(tt.value) { "${it.groupValues[1]}:timing=\"$timing\"" }
+        return ttml.replaceRange(tt.range, updated)
+    }
+
     /** TTML por palavra → por linha: os tempos das palavras saem, os das linhas e as vozes ficam. */
-    fun ttmlToLine(ttml: String): String = SPAN_OPEN.replaceEach(ttml) { it.value.replace(TIME_ATTR, "") }
+    fun ttmlToLine(ttml: String): String =
+        withTiming(SPAN_OPEN.replaceEach(ttml) { it.value.replace(TIME_ATTR, "") }, "Line")
 
     /**
      * TTML → sem tempos: todos os tempos saem; o texto e as vozes ficam. Antes, as linhas vão para a
      * ordem de tempo (a mesma da letra sincronizada): sem tempos, a ordem é a do arquivo, e linhas
      * que se cruzam (duetos, vozes de fundo em linha própria) às vezes vêm fora de ordem nele.
      */
-    fun ttmlToPlain(ttml: String): String = ANY_OPEN.replaceEach(inTimeOrder(ttml)) { it.value.replace(TIME_ATTR, "") }
+    fun ttmlToPlain(ttml: String): String =
+        withTiming(ANY_OPEN.replaceEach(inTimeOrder(ttml)) { it.value.replace(TIME_ATTR, "") }, "None")
 
-    private val DIV = Regex("""<div\b([^>]*)>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
-    private val P = Regex("""<p\b([^>]*)>.*?</p>""", RegexOption.DOT_MATCHES_ALL)
+    private val DIV_AND_P = Regex("""<(/?)div\b([^>]*)>|<p\b([^>]*?(?<!/))>.*?</p>""", RegexOption.DOT_MATCHES_ALL)
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
 
     /** As linhas (<p>) de todos os <div> num <div> só, na ordem de tempo (padrão: p conta do div). */
     private fun inTimeOrder(ttml: String): String {
-        val divs = DIV.scan(ttml).toList()
-        if (divs.isEmpty()) return ttml
+        val stack = ArrayDeque<Double>().apply { addLast(0.0) }
         val ps = ArrayList<Pair<Double, String>>()
-        for (d in divs) {
-            val db = BEGIN.find(d.groupValues[1])?.let { secs(it.groupValues[1]) } ?: 0.0
-            for (p in P.scan(d.groupValues[2])) ps += (db + (BEGIN.find(p.groupValues[1])?.let { secs(it.groupValues[1]) } ?: 0.0)) to p.value
+        var firstDivStart = -1
+        var lastDivEnd = -1
+        var firstDivOpen = "<div>"
+        for (m in DIV_AND_P.scan(ttml)) {
+            val (closing, divAttrs, pAttrs) = m.destructured
+            if (m.value.startsWith("<p", ignoreCase = true) && closing.isEmpty()) {
+                val pStart = stack.last() + (BEGIN.find(pAttrs)?.let { secs(it.groupValues[1]) } ?: 0.0)
+                ps += pStart to m.value
+            } else if (closing.isNotEmpty()) {
+                if (stack.size > 1) stack.removeLast()
+                if (firstDivStart >= 0) lastDivEnd = m.range.last + 1
+            } else {
+                if (firstDivStart < 0) {
+                    firstDivStart = m.range.first
+                    firstDivOpen = m.value
+                }
+                if (!m.value.endsWith("/>")) {
+                    val dStart = stack.last() + (BEGIN.find(divAttrs)?.let { secs(it.groupValues[1]) } ?: 0.0)
+                    stack.addLast(dStart)
+                }
+                lastDivEnd = m.range.last + 1
+            }
         }
+        if (ps.isEmpty() || firstDivStart < 0 || lastDivEnd <= firstDivStart) return ttml
         val sorted = ps.sortedBy { it.first } // estável: o que começa junto fica na ordem do arquivo
-        if (sorted.map { it.second } == ps.map { it.second }) return ttml
-        val first = divs.first(); val last = divs.last()
-        return ttml.substring(0, first.range.first) + "<div" + first.groupValues[1] + ">" + sorted.joinToString("") { it.second } + "</div>" + ttml.substring(last.range.last + 1)
+        if (sorted.indices.all { sorted[it].second == ps[it].second }) return ttml
+        return ttml.substring(0, firstDivStart) + firstDivOpen + sorted.joinToString("") { it.second } + "</div>" + ttml.substring(lastDivEnd)
     }
 
     /** Segundos de um tempo do padrão (hh:mm:ss.fff) ou parecido (mm:ss.fff, ss.fff). */
@@ -66,7 +94,7 @@ object LyricsConvert {
 
     /** LRC → letra sem tempos: tira os tempos e as etiquetas ([ar:], [offset:]…); mantém as estrofes. */
     fun lrcToPlain(lrc: String): String {
-        val out = lrc.lines().mapNotNull { raw ->
+        val out = lrc.removePrefix("\uFEFF").lines().mapNotNull { raw ->
             val line = raw.trim()
             if (HEADER.matches(line) && !LRC_STAMP.containsMatchIn(line)) return@mapNotNull null
             line.replace(LRC_STAMP, "").replace(LRC_WORD, "").replace(SPACES, " ").trim()
@@ -191,11 +219,15 @@ object LyricsConvert {
             }
             val bgMin = bgWords.minOfOrNull { it.startMs }
             val start = minOf(l.startMs, bgMin ?: l.startMs)
-            val nextStart = lines.drop(i + 1).firstNotNullOfOrNull { it.startMs }
+            var nextStart: Long? = null
+            for (j in i + 1 until lines.size) {
+                val ns = lines[j].startMs
+                if (ns != null) { nextStart = ns; break }
+            }
             // A linha vai pelo menos até a última palavra (principal ou de fundo)
             val wordsEnd = l.words.maxOfOrNull { maxOf(it.startMs, it.endMs ?: it.startMs) } ?: 0L
             val end = maxOf(start + 1, wordsEnd, l.endMs ?: main.lastOrNull()?.endMs ?: nextStart ?: (start + 4000))
-            if (first == null) first = start
+            if (first == null || start < first) first = start
             last = maxOf(last ?: end, end)
             ps.append("<p begin=\"").append(abs(start)).append("\" end=\"").append(abs(end)).append("\" ttm:agent=\"").append(agent).append("\">")
             if (text.isNotEmpty()) {

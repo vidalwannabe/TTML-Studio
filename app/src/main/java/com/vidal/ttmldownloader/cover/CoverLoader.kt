@@ -28,7 +28,9 @@ import java.util.concurrent.Executors
  * cache na memória de todo o app e também no disco (`cacheDir/covers/<hash>.jpg`), e não é lida
  * de novo nem depois de reabrir o app.
  */
-class CoverLoader(private val ctx: Context, private val sizePx: Int) {
+class CoverLoader(context: Context, private val sizePx: Int) {
+
+    private val ctx = context.applicationContext
 
     companion object {
         /** Cache na memória de todo o app (sobrevive à tela recriada). */
@@ -154,18 +156,22 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
 
     private fun fromFile(tree: Uri, id: String?): Bitmap? {
         if (id == null) return null
-        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
-        // Miniatura pronta do Android, quando houver; senão, decodifica reduzindo
-        try {
-            DocumentsContract.getDocumentThumbnail(ctx.contentResolver, uri, Point(sizePx, sizePx), null)?.let { return it }
-        } catch (_: Exception) { }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        // Tamanho desconhecido: não decodifica a imagem inteira (podia ocupar centenas de MB)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= sizePx && bounds.outHeight / (sample * 2) >= sizePx) sample *= 2
-        return ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
+        return try {
+            val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+            // Miniatura pronta do Android, quando houver; senão, decodifica reduzindo
+            try {
+                DocumentsContract.getDocumentThumbnail(ctx.contentResolver, uri, Point(sizePx, sizePx), null)?.let { return it }
+            } catch (_: Exception) { }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            // Tamanho desconhecido: não decodifica a imagem inteira (podia ocupar centenas de MB)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= sizePx && bounds.outHeight / (sample * 2) >= sizePx) sample *= 2
+            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Miniatura da capa guardada pelo Android (MediaStore, Android 10+), sem abrir a música. */

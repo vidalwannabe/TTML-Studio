@@ -98,6 +98,8 @@ import com.vidal.ttmldownloader.util.CrashLog
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * Tela inicial em Compose com os componentes do Material 3 Expressive: cabeçalho que encolhe ao
@@ -122,6 +124,7 @@ class MainActivity : ComponentActivity() {
     private var tree by mutableStateOf<List<Library.GroupNode>>(emptyList())
     private var selectedKeys by mutableStateOf<Set<String>>(emptySet())
     private var query by mutableStateOf("")
+    private var searching by mutableStateOf(false)
     private var currentSort by mutableStateOf(Sort.ALBUM)
     private var sortAsc by mutableStateOf(true)
     private var byTags by mutableStateOf(false)
@@ -148,7 +151,6 @@ class MainActivity : ComponentActivity() {
     private var listStateRef: LazyListState? = null
     private var npStarted by mutableStateOf(false)
     private var npEnabled by mutableStateOf(false)
-    private var npHeightPxRef = 0
     private var focusManagerRef: FocusManager? = null
     private var searchBounds = Rect.Zero
     private var searchFocused = false
@@ -331,13 +333,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun syncTracksFromJob() {
-        allTracks = Job.tracks.toList()
+        allTracks = Job.tracksSnapshot()
         rebuildList()
         recountChips()
     }
 
     private fun rebuildList() {
         tree = library.buildTree(allTracks)
+        searching = library.query.isNotEmpty()
         renderTick++
     }
 
@@ -378,7 +381,7 @@ class MainActivity : ComponentActivity() {
         loadTags(refresh = full) {
             if (settleToken === token) {
                 library.invalidate()
-                val snapshot = Job.tracks.toList()
+                val snapshot = Job.tracksSnapshot()
                 covers.preload(library.leadTracks(snapshot, LEAD_ROWS)) {
                     if (settleToken === token) finishSettle()
                 }
@@ -402,7 +405,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadTags(refresh: Boolean, done: () -> Unit = {}) {
-        val current = Job.tracks.toList()
+        val current = Job.tracksSnapshot()
         if (!library.byTags || current.isEmpty()) {
             done()
             return
@@ -419,9 +422,12 @@ class MainActivity : ComponentActivity() {
                 syncTracksFromJob()
             }
             done()
-            val all = Job.tracks.toList()
+            val all = synchronized(Job.tracks) { Job.tracks.toList() }
             val app = applicationContext
-            Thread { try { CoverLoader.prefetch(app, all) } catch (_: Throwable) { } }.apply { priority = Thread.MIN_PRIORITY }.start()
+            Thread {
+                for (t in all) t.searchText
+                try { CoverLoader.prefetch(app, all) } catch (_: Throwable) { }
+            }.apply { priority = Thread.MIN_PRIORITY }.start()
         }
     }
 
@@ -696,6 +702,28 @@ class MainActivity : ComponentActivity() {
         }
 
         BackHandler(enabled = selectedKeys.isNotEmpty()) { clearSelection() }
+        BackHandler(enabled = reportCat != null) { reportCat = null }
+
+        LaunchedEffect(query) {
+            if (query.isNotBlank()) delay(80)
+            if (query.trim() == library.query) return@LaunchedEffect
+            var snapTracks = allTracks
+            var snapFilters = filterList
+            var result = withContext(Dispatchers.Default) {
+                library.updateQuery(query)
+                library.buildTreeAndCounts(snapTracks, snapFilters)
+            }
+            if (allTracks !== snapTracks || filterList !== snapFilters) {
+                snapTracks = allTracks
+                snapFilters = filterList
+                result = withContext(Dispatchers.Default) {
+                    library.buildTreeAndCounts(snapTracks, snapFilters)
+                }
+            }
+            tree = result.first
+            filterCounts = result.second
+            searching = library.query.isNotEmpty()
+        }
 
         LaunchedEffect(scanState.done?.id) {
             val done = scanState.done ?: return@LaunchedEffect
@@ -710,12 +738,14 @@ class MainActivity : ComponentActivity() {
             val now = SystemClock.uptimeMillis()
             if (infoState.reading && now - lastInfoRender < 1000) return@LaunchedEffect
             lastInfoRender = now
-            if (library.slowFilter) rebuildList() else renderTick++
+            if (library.effectiveSort == Sort.MISSING) library.invalidate()
+            if (library.slowFilter || library.effectiveSort == Sort.MISSING) rebuildList() else renderTick++
             recountChips()
         }
 
         LaunchedEffect(jobState.trackTick) {
             if (jobState.trackTick == 0L) return@LaunchedEffect
+            if (library.effectiveSort == Sort.MISSING) library.invalidate()
             if (library.narrowed || library.effectiveSort == Sort.MISSING) rebuildList() else renderTick++
             if (jobState.running) scheduleChipRecount() else recountChips()
         }
@@ -723,7 +753,6 @@ class MainActivity : ComponentActivity() {
         var headerHeightPx by remember { mutableIntStateOf(0) }
         var collapseLimitPx by remember { mutableIntStateOf(0) }
         var npHeightPx by remember { mutableIntStateOf(0) }
-        var firstRowHeightPx by remember { mutableIntStateOf(0) }
         var dockHeightPx by remember { mutableIntStateOf(0) }
 
         LaunchedEffect(pinTopRequest, tree.size, nowPlaying?.key, headerHeightPx) {
@@ -745,8 +774,6 @@ class MainActivity : ComponentActivity() {
 
         val scanning = scanState.running || deleting || settling
         val lyricsDone = remember(allTracks, renderTick) { allTracks.all { it.lyricsRead } }
-        val ttmlCount = remember(allTracks, renderTick) { allTracks.count { it.ttmlId != null } }
-        val lrcCount = remember(allTracks, renderTick) { allTracks.count { it.lrcId != null } }
         val activeKeys = remember(activeFilter, multiFilters) {
             if (multiFilters.isEmpty()) setOf(activeFilter.key) else multiFilters.map { it.key }.toSet()
         }
@@ -772,16 +799,13 @@ class MainActivity : ComponentActivity() {
                 library = library,
                 selectedKeys = selectedKeys,
                 filtered = library.narrowed,
+                searching = searching,
                 byTags = byTags,
                 canSelect = !jobState.running,
                 renderTick = renderTick,
                 nowPlaying = if (npEnabled) nowPlaying else null,
                 covers = covers,
-                onNowPlayingHeightChanged = { h ->
-                    npHeightPx = h
-                    npHeightPxRef = h
-                },
-                onFirstRowHeightChanged = { firstRowHeightPx = it },
+                onNowPlayingHeightChanged = { h -> npHeightPx = h },
                 onToggleOpen = { key -> toggleGroupOpen(key) },
                 onToggleSong = { toggleSongSelection(it) },
                 onToggleGroup = { toggleGroupSelection(it) },
@@ -794,9 +818,6 @@ class MainActivity : ComponentActivity() {
                 hasFolders = folders.isNotEmpty(),
                 scanning = scanning,
                 scanFound = scanState.found,
-                trackCount = allTracks.size,
-                ttmlCount = ttmlCount,
-                lrcCount = lrcCount,
                 query = query,
                 sort = library.effectiveSort,
                 ascending = sortAsc,
@@ -812,13 +833,7 @@ class MainActivity : ComponentActivity() {
                 nf = nf,
                 onRescan = { rescan(full = true) },
                 onOpenSettings = { openSettings() },
-                onQueryChange = { next ->
-                    query = next
-                    if (library.updateQuery(next)) {
-                        rebuildList()
-                        recountChips()
-                    }
-                },
+                onQueryChange = { query = it },
                 onSearchBoundsChanged = { searchBounds = it },
                 onSearchFocusChanged = { searchFocused = it },
                 onPickSort = { s, asc ->

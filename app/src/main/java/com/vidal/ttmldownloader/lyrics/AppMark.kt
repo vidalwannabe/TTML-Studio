@@ -26,7 +26,7 @@ object AppMark {
 
     fun convertedTtml(text: String) = text.contains(TTML_CONVERTED)
 
-    fun convertedLrc(text: String) = LRC_CONVERTED_LINE.containsMatchIn(text)
+    fun convertedLrc(text: String) = LRC_CONVERTED_LINE.containsMatchIn(text.removePrefix("\uFEFF"))
 
     /** Marca do app e, se a letra veio de um .lrc convertido, a marca da conversão. */
     fun markTtml(text: String, converted: Boolean): String {
@@ -42,7 +42,7 @@ object AppMark {
         return marked.replaceFirst(LRC_TAG, LRC_TAG + "\n" + LRC_CONVERTED)
     }
 
-    fun inLrc(text: String) = LRC_LINE.containsMatchIn(text)
+    fun inLrc(text: String) = LRC_LINE.containsMatchIn(text.removePrefix("\uFEFF"))
 
     fun markTtml(text: String): String {
         if (inTtml(text)) return text

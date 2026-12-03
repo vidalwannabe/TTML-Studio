@@ -74,12 +74,18 @@ object EmbeddedLyrics {
         var synced: String? = null
         var plain: String? = null
         var p = 0
+        if (ver >= 3 && (h[5].toInt() and 0x40) != 0) {
+            if (tag.size < 4) return null
+            p = if (ver == 4) synchsafe(tag, 0) else 4 + be32(tag, 0)
+            if (p < 4 || p > tag.size) return null
+        }
         val head = if (ver == 2) 6 else 10
         while (p + head <= tag.size) {
             val id = String(tag, p, if (ver == 2) 3 else 4, Charsets.ISO_8859_1)
             if (id[0] == '\u0000') break
             val len = when (ver) { 2 -> be24(tag, p + 3); 4 -> synchsafe(tag, p + 4); else -> be32(tag, p + 4) }
-            if (len <= 0 || p + head + len > tag.size) break
+            if (len < 0 || p + head + len > tag.size) break
+            if (len == 0) { p += head; continue }
             val from = p + head; val to = from + len
             when (id) {
                 "USLT", "ULT" -> if (plain == null) plain = uslt(tag, from, to)
@@ -121,8 +127,9 @@ object EmbeddedLyrics {
         }
         if (items.isEmpty()) return null
         val breaks = items.count { it.first.startsWith("\n") || it.first.startsWith("\r") }
+        val hasWordPieces = breaks in 1 until items.size && items.drop(1).any { !it.first.startsWith("\n") && !it.first.startsWith("\r") }
         val out = StringBuilder()
-        if (breaks * 2 > items.size) {
+        if (hasWordPieces) {
             // Texto corrido com quebras: cada quebra começa uma linha; os pedaços ganham <tempo>
             for ((text, time) in items) {
                 val t = text.trimStart('\n', '\r')

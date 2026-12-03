@@ -33,7 +33,15 @@ class ApkProvider : ContentProvider() {
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
         val f = fileOf(uri)
-        return MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply { addRow(arrayOf<Any>(f.name, f.length())) }
+        val cols = projection?.takeIf { it.isNotEmpty() } ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val row = Array<Any?>(cols.size) { i ->
+            when (cols[i]) {
+                OpenableColumns.DISPLAY_NAME -> f.name
+                OpenableColumns.SIZE -> f.length()
+                else -> null
+            }
+        }
+        return MatrixCursor(cols).apply { addRow(row) }
     }
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null

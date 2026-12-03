@@ -171,12 +171,12 @@ class Lrclib(private val userAgent: String) {
                     200 -> return con.inputStream.use { String(it.readBytes(), Charsets.UTF_8) }
                     404 -> return null
                     429 -> {
-                        if (++tries > 3) throw IOException("LRCLIB rate limit")
+                        if (++tries > 3) throw HttpStatusException(429, "LRCLIB rate limit")
                         // No máximo 2 minutos (um Retry-After de uma hora deixava o download parado)
                         val s = (con.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 60L).coerceIn(1L, 120L)
                         Thread.sleep((s * 1000 * (1 + Random.nextDouble(0.3))).toLong())
                     }
-                    else -> throw IOException("LRCLIB returned HTTP $code")
+                    else -> throw HttpStatusException(code, "LRCLIB returned HTTP $code")
                 }
             } finally {
                 Net.release(con)
@@ -197,7 +197,7 @@ class Lrclib(private val userAgent: String) {
         /** Tempo de uma linha LRC, aceitando horas e minutos com até 3 dígitos. */
         private val SYNC_TIME = Regex("""^\s*\[\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?]""")
         /** Tempo de uma linha LRC para conferir se passa do fim da música. */
-        private val TIME = Regex("""^\s*\[(\d{1,3}):(\d{2})""")
+        private val TIME = Regex("""^\s*\[(\d{1,3}):(\d{2})(?::(\d{2}))?""")
         /** Créditos típicos de letras raspadas de serviços chineses (QQ Music/NetEase) no topo. */
         private val SCRAPER_CREDIT = Regex("""(?i)\b(?:lyrics|composed|arranged|written|produced)\s+by\s*[:：]|(?:作词|作曲|编曲)\s*[:：]""")
         private val MARKS = Regex("\\p{M}")
@@ -333,7 +333,14 @@ class Lrclib(private val userAgent: String) {
             if (bodies.isEmpty()) return false
             if (bodies.all { INFO.matches(it) }) return true
             if (durationSec != null && durationSec > 0) {
-                val times = lines.mapNotNull { l -> TIME.find(l)?.let { it.groupValues[1].toInt() * 60 + it.groupValues[2].toInt() } }
+                val times = lines.mapNotNull { l ->
+                    TIME.find(l)?.let { m ->
+                        val a = m.groupValues[1].toInt()
+                        val b = m.groupValues[2].toInt()
+                        val c = m.groupValues[3]
+                        if (c.isNotEmpty()) a * 3600 + b * 60 + c.toInt() else a * 60 + b
+                    }
+                }
                 if (times.isNotEmpty() && times.all { it > durationSec + 5 }) return true
             }
             return false

@@ -44,7 +44,9 @@ enum class DownloadMode {
  */
 object Job {
     /** As músicas encontradas nas pastas (a tela e o download usam a mesma lista). */
-    val tracks = mutableListOf<Track>()
+    val tracks: MutableList<Track> = java.util.Collections.synchronizedList(mutableListOf())
+
+    fun tracksSnapshot(): List<Track> = synchronized(tracks) { tracks.toList() }
 
     @Volatile var running = false
     @Volatile var stop = false
@@ -143,7 +145,11 @@ object Job {
     @Volatile var done = 0
     @Volatile var total = 0
     @Volatile var current: Track? = null
-    var counts = Counts()
+    @Volatile var counts = Counts()
+
+    private val countsLock = Any()
+
+    inline fun <T> updateCounts(block: (Counts) -> T): T = synchronized(countsLock) { block(counts) }
 
     private val trackSeq = AtomicLong(0L)
     private val progressSeq = AtomicLong(0L)
@@ -167,7 +173,7 @@ object Job {
         done = done,
         total = total,
         current = current,
-        counts = counts,
+        counts = synchronized(countsLock) { counts.copy() },
         trackTick = trackTick,
         progressTick = progressTick,
     )

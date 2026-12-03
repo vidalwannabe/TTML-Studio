@@ -42,11 +42,11 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
                     200 -> return parse(con.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
                     404 -> return emptyList()
                     429 -> {
-                        if (++tries > 3) throw IOException("lrc.red search rate limit")
+                        if (++tries > 3) throw HttpStatusException(429, "lrc.red search rate limit")
                         val s = (con.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 60L).coerceIn(1L, 120L)
                         Thread.sleep(s * 1000L)
                     }
-                    else -> throw IOException("lrc.red search returned HTTP $code")
+                    else -> throw HttpStatusException(code, "lrc.red search returned HTTP $code")
                 }
             } finally {
                 Net.release(con)

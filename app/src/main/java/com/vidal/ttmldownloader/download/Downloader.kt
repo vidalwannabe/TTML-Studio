@@ -21,6 +21,7 @@ import com.vidal.ttmldownloader.lyrics.Uncensor
 import com.vidal.ttmldownloader.lyrics.WordLrc
 import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.model.Track
+import com.vidal.ttmldownloader.net.HttpStatusException
 import com.vidal.ttmldownloader.net.LrcRedSearch
 import com.vidal.ttmldownloader.net.Lrclib
 import com.vidal.ttmldownloader.net.Net
@@ -78,7 +79,7 @@ class Downloader(private val ctx: Context) {
 
     fun run() {
         val only = Job.only
-        val list = Job.tracks.filter { only == null || it.key in only }
+        val list = Job.tracksSnapshot().filter { only == null || it.key in only }
         eachPausable(list) { processWithRetry(it) }
         Job.current = null
         refreshCache()
@@ -143,13 +144,17 @@ class Downloader(private val ctx: Context) {
      */
     fun runFix() {
         val only = Job.only
-        val list = Job.tracks.filter { only == null || it.key in only }
+        val list = Job.tracksSnapshot().filter { only == null || it.key in only }
         // O Fix é pedido de propósito: usa o LRCLIB mesmo com o toggle dele desligado
         val lib = lrclib ?: Lrclib(LRCLIB_UA)
         eachPausable(list) { t ->
             var attempt = 0
             while (true) {
-                try { fix(t, lib); break } catch (e: IOException) {
+                try { fix(t, lib); break } catch (e: HttpStatusException) {
+                    if (Job.stop) throw Stopped()
+                    if (Job.paused) throw Paused()
+                    c.errors++; update(t, State.ERROR, "Server error: ${e.message}"); break
+                } catch (e: IOException) {
                     if (Job.stop) throw Stopped()
                     if (Job.paused) throw Paused()
                     if (Job.stop || ++attempt > 3) { c.errors++; update(t, State.ERROR, "Network error: ${e.message}"); break }
@@ -169,7 +174,7 @@ class Downloader(private val ctx: Context) {
 
     private fun fix(t: Track, lib: Lrclib) {
         val id = t.ttmlId ?: run { c.notFixed++; update(t, State.NOT_FIXED, "Couldn't fix: no TTML lyrics"); return }
-        val text = readText(t, id) ?: error("can't read the TTML file")
+        val text = readDecoded(t, id) ?: error("can't read the TTML file")
         val m = meta(t)
         if (m.title.isNullOrBlank() || m.artist.isNullOrBlank()) {
             c.notFixed++; update(t, State.NOT_FIXED, "Couldn't fix: no title or artist in tags to search LRCLIB"); return
@@ -204,10 +209,25 @@ class Downloader(private val ctx: Context) {
             val msg = if (!anyOnLrclib) "Couldn't fix: not on LRCLIB" else "Couldn't fix: LRCLIB has no matching uncensored words"
             c.notFixed++; update(t, State.NOT_FIXED, msg); return
         }
-        t.ttmlId = writeSafely(t, t.base + ".ttml", cur.toByteArray(Charsets.UTF_8), id.takeIf { t.ttmlName == null })
+        val oldTtmlName = t.ttmlFile
+        val prevAltTtmlId = t.ttmlId.takeIf { t.ttmlName != null }
+        val backed = backupOld(t, includeLrc = false)
+        val newId = try {
+            writeSafely(t, t.base + ".ttml", cur.toByteArray(Charsets.UTF_8), t.ttmlId.takeIf { t.ttmlName == null })
+        } catch (e: Exception) {
+            restoreBackup(t, backed)
+            throw e
+        }
+        t.ttmlId = newId
+        deleteOld(t, prevAltTtmlId, oldTtmlName)
         t.ttmlFacts = TrackInfoReader.ttmlFacts(cur)
         changed += t
-        c.fixed++; c.uncensored += totalReplaced; Job.uncensoredTracks += t; Job.uncensoredPairs += allPairs.map { WordFixRecord(it.first, it.second, "LRCLIB") }
+        Job.updateCounts {
+            it.fixed++
+            it.uncensored += totalReplaced
+        }
+        Job.uncensoredTracks += t
+        Job.uncensoredPairs += allPairs.map { WordFixRecord(it.first, it.second, "LRCLIB") }
         update(t, State.TTML, "Fixed $totalReplaced of $initialCensored censored words with LRCLIB")
     }
 
@@ -236,6 +256,11 @@ class Downloader(private val ctx: Context) {
         while (true) {
             try {
                 process(t)
+                return
+            } catch (e: HttpStatusException) {
+                if (Job.stop) throw Stopped()
+                if (Job.paused) throw Paused()
+                c.errors++; update(t, State.ERROR, "Server error: ${e.message}")
                 return
             } catch (e: IOException) {
                 if (Job.stop) throw Stopped()
@@ -378,7 +403,7 @@ class Downloader(private val ctx: Context) {
         }
         var ttml = String(std.data, Charsets.UTF_8)
         val info = TtmlInfo.of(ttml)
-        val oldLrc = if (force) null else t.lrcId?.let { readText(t, it) }
+        val oldLrc = if (force) null else t.lrcId?.let { readDecoded(t, it) }
         val oldInfo = oldLrc?.let { LrcInfo.of(it) }
 
         // Regra 5: o .lrc por palavra fica, a menos que o TTML traga mais vozes.
@@ -506,14 +531,18 @@ class Downloader(private val ctx: Context) {
             update(t, State.HAS_LRC, "Kept the existing lyrics ($why)")
             return
         }
-        if (uncensorRecords.isNotEmpty()) {
-            c.uncensored += uncensorRecords.size
-            Job.uncensoredTracks += t
-            Job.uncensoredPairs += uncensorRecords
-        }
-        if (smart) body = mergeExisting(t, body, ttml).let { (merged, kept) ->
+        var extraUncensor = emptyList<WordFixRecord>()
+        if (smart) mergeExisting(t, body, ttml).let { (merged, kept, pairs) ->
             if (kept.isNotEmpty()) note += ", kept " + kept.joinToString(", ") + " from the current lyrics"
-            merged
+            body = merged
+            extraUncensor = pairs
+        }
+        val allUncensor = uncensorRecords + extraUncensor
+        fun recordUncensored() {
+            if (allUncensor.isEmpty()) return
+            Job.updateCounts { it.uncensored += allUncensor.size }
+            Job.uncensoredTracks += t
+            Job.uncensoredPairs += allUncensor
         }
         val oldTtmlName = t.ttmlFile
         val oldLrcName = t.lrcFile
@@ -521,6 +550,7 @@ class Downloader(private val ctx: Context) {
             // As decisões usam o padrão TTML; o formato Apple é aplicado só na hora de gravar.
             // Marca do app ([AppMark]), para a lista mostrar que a letra foi baixada por ele
             val out = AppMark.markTtml(if (apple) TtmlStandard.toApple(body) else body, converted)
+            val prevAltTtmlId = t.ttmlId.takeIf { t.ttmlName != null }
             val backed = backupOld(t)
             val newId = try {
                 writeSafely(t, t.base + ".ttml", out.toByteArray(Charsets.UTF_8), t.ttmlId.takeIf { t.ttmlName == null })
@@ -529,15 +559,18 @@ class Downloader(private val ctx: Context) {
                 throw e
             }
             t.ttmlId = newId
+            deleteOld(t, prevAltTtmlId, oldTtmlName)
             // A sincronia da letra gravada já é conhecida: marca sem ler o arquivo de novo
             t.ttmlFacts = TrackInfoReader.ttmlFacts(out)
             changed += t
             if (force && deleteOld(t, t.lrcId, oldLrcName) == null) t.lrcId = null // a letra nova substitui o .lrc antigo
-            c.ttml++
+            recordUncensored()
+            Job.updateCounts { it.ttml++ }
             // Mostra só o formato final do arquivo, sem a conversão intermediária para o padrão
             update(t, State.TTML, "$from, saved in " + (if (apple) "Apple Music format" else "standard TTML format") + how + note)
         } else {
             val out = AppMark.markLrc(if (body.endsWith("\n")) body else body + "\n", converted)
+            val prevAltLrcId = t.lrcId.takeIf { t.lrcName != null }
             val backed = backupOld(t)
             val newId = try {
                 writeSafely(t, t.base + ".lrc", out.toByteArray(Charsets.UTF_8), t.lrcId.takeIf { t.lrcName == null })
@@ -546,10 +579,12 @@ class Downloader(private val ctx: Context) {
                 throw e
             }
             t.lrcId = newId
+            deleteOld(t, prevAltLrcId, oldLrcName)
             t.lrcFacts = TrackInfoReader.lrcFacts(out)
             changed += t
             if (force && deleteOld(t, t.ttmlId, oldTtmlName) == null) t.ttmlId = null // a letra nova substitui o .ttml antigo
-            if (after == Sync.NONE) c.lrcPlain++ else c.lrcSynced++
+            recordUncensored()
+            Job.updateCounts { if (after == Sync.NONE) it.lrcPlain++ else it.lrcSynced++ }
             update(t, State.LRC, from + how + note)
         }
     }
@@ -562,8 +597,8 @@ class Downloader(private val ctx: Context) {
      */
     private fun worseThanExisting(t: Track, text: String, isTtml: Boolean, newSync: Sync): String? {
         fun rank(s: Sync) = when (s) { Sync.WORD -> 2; Sync.LINE -> 1; else -> 0 }
-        val oldTtml = t.ttmlId?.takeIf { t.ttmlName == null || t.ttmlFile.endsWith(".xml", true) }?.let { readText(t, it) }
-        val oldLrc = t.lrcId?.let { readText(t, it) }?.takeIf { t.lrcFile.endsWith(".lrc", true) || t.lrcFile.endsWith(".elrc", true) }
+        val oldTtml = t.ttmlId?.takeIf { t.ttmlFile.endsWith(".ttml", true) || t.ttmlFile.endsWith(".xml", true) }?.let { readDecoded(t, it) }
+        val oldLrc = t.lrcId?.let { if (t.lrcFile.endsWith(".lrc", true) || t.lrcFile.endsWith(".elrc", true)) readDecoded(t, it) else null }
         // No padrão do app (como a letra nova), para as vozes de um TTML no formato Apple contarem igual
         val oldTtmlInfo = oldTtml?.let { o ->
             try { TtmlInfo.of(String(TtmlStandard.standardize(o.toByteArray(Charsets.UTF_8)).data, Charsets.UTF_8)) }
@@ -592,7 +627,7 @@ class Downloader(private val ctx: Context) {
         why: String,
     ): Boolean {
         val id = t.ttmlId ?: return false
-        val oldTtml = readText(t, id) ?: return false
+        val oldTtml = readDecoded(t, id) ?: return false
         if (Censor.count(oldTtml) == 0) return false
         val candidateSource = if (candidateFrom.contains("LRCLIB")) "LRCLIB" else "lrc.red"
         val candidatePlain = if (candidateIsTtml) {
@@ -639,11 +674,23 @@ class Downloader(private val ctx: Context) {
             }
         }
         if (totalReplaced == 0) return false
-        t.ttmlId = writeSafely(t, t.base + ".ttml", cur.toByteArray(Charsets.UTF_8), id.takeIf { t.ttmlName == null })
+        val oldTtmlName = t.ttmlFile
+        val prevAltTtmlId = t.ttmlId.takeIf { t.ttmlName != null }
+        val backed = backupOld(t, includeLrc = false)
+        val newId = try {
+            writeSafely(t, t.base + ".ttml", cur.toByteArray(Charsets.UTF_8), t.ttmlId.takeIf { t.ttmlName == null })
+        } catch (e: Exception) {
+            restoreBackup(t, backed)
+            throw e
+        }
+        t.ttmlId = newId
+        deleteOld(t, prevAltTtmlId, oldTtmlName)
         t.ttmlFacts = TrackInfoReader.ttmlFacts(cur)
         changed += t
-        c.ttml++
-        c.uncensored += totalReplaced
+        Job.updateCounts {
+            it.ttml++
+            it.uncensored += totalReplaced
+        }
         Job.uncensoredTracks += t
         Job.uncensoredPairs += records
         update(t, State.TTML, "Kept the existing lyrics ($why), fixed $totalReplaced of $initialCensored censored words")
@@ -652,21 +699,24 @@ class Downloader(private val ctx: Context) {
 
     /**
      * Junta à letra nova ([text], no formato final) o que os arquivos de letra atuais da música têm
-     * e ela não ([LyricsMerge]). Devolve a letra e o que entrou.
+     * e ela não ([LyricsMerge]). Devolve a letra, o que entrou e os pares descensurados (para o caller
+     * registrar após gravar com sucesso).
      */
-    private fun mergeExisting(t: Track, text: String, ttml: Boolean): Pair<String, List<String>> {
+    private fun mergeExisting(t: Track, text: String, ttml: Boolean): Triple<String, List<String>, List<WordFixRecord>> {
         val olds = listOfNotNull(
             t.ttmlId?.let { id -> readDecoded(t, id)?.let { t.ttmlFile to it } },
             t.lrcId?.let { id -> readDecoded(t, id)?.let { t.lrcFile to it } },
         )
-        if (olds.isEmpty()) return text to emptyList()
-        val r = try { LyricsMerge.mergeAll(text, ttml, olds) } catch (_: Exception) { return text to emptyList() }
+        if (olds.isEmpty()) return Triple(text, emptyList(), emptyList())
+        val r = try { LyricsMerge.mergeAll(text, ttml, olds) } catch (_: Exception) { return Triple(text, emptyList(), emptyList()) }
         val kept = r.added.toMutableList()
-        if (r.uncensored > 0) {
-            c.uncensored += r.uncensored; Job.uncensoredTracks += t; Job.uncensoredPairs += r.uncensoredPairs.map { WordFixRecord(it.first, it.second, "existing lyrics") }
+        val pairs = if (r.uncensored > 0) {
             kept += "${r.uncensored} uncensored " + if (r.uncensored == 1) "word" else "words"
+            r.uncensoredPairs.map { WordFixRecord(it.first, it.second, "existing lyrics") }
+        } else {
+            emptyList()
         }
-        return r.text to kept
+        return Triple(r.text, kept, pairs)
     }
 
     private fun syncOf(text: String, isTtml: Boolean): Sync =
@@ -678,11 +728,17 @@ class Downloader(private val ctx: Context) {
      */
     private fun fallback(t: Track, reason: String) {
         val lib = lrclib
-        if (lib == null) { c.none++; update(t, State.NONE, reason); return }
+        if (lib == null) {
+            if (t.hasLyrics) { c.keptLrc++; update(t, State.HAS_LRC, "Kept the existing lyrics ($reason)") }
+            else { c.none++; update(t, State.NONE, reason) }
+            return
+        }
         if (t.lrcId != null && !force) { c.hasLrc++; update(t, State.HAS_LRC, "$reason; already has LRC (left as is)"); return }
         val m = meta(t)
         if (m.title.isNullOrBlank() || m.artist.isNullOrBlank()) {
-            c.none++; update(t, State.NONE, "$reason; no title or artist in tags to search LRCLIB"); return
+            if (t.hasLyrics) { c.keptLrc++; update(t, State.HAS_LRC, "Kept the existing lyrics ($reason; no title or artist in tags)") }
+            else { c.none++; update(t, State.NONE, "$reason; no title or artist in tags to search LRCLIB") }
+            return
         }
         update(t, State.WORKING, "$reason; searching LRCLIB…")
         when (val r = lib.find(m.title, m.artist, m.album, m.durationSec)) {
@@ -750,8 +806,8 @@ class Downloader(private val ctx: Context) {
      * de a letra nova ser gravada: a gravação então não acha nada para substituir nem apagar. Uma
      * letra com o mesmo nome já na pasta de backup não é sobrescrita: a nova cópia ganha outro nome.
      */
-    private fun backupOld(t: Track): List<BackedFile> {
-        if (!backup || (t.ttmlId == null && t.lrcId == null)) return emptyList()
+    private fun backupOld(t: Track, includeLrc: Boolean = true): List<BackedFile> {
+        if (!backup || (t.ttmlId == null && (!includeLrc || t.lrcId == null))) return emptyList()
         val moved = mutableListOf<BackedFile>()
         Job.writing = true
         try {
@@ -766,7 +822,7 @@ class Downloader(private val ctx: Context) {
                 t.ttmlId = null
             }
             // Um .txt, .srt ou .vtt alternativo não é letra baixada pelo app: fica onde está
-            t.lrcId?.takeIf { t.lrcFile.substringAfterLast('.', "").lowercase() in setOf("lrc", "elrc") }?.let { id ->
+            if (includeLrc) t.lrcId?.takeIf { t.lrcFile.substringAfterLast('.', "").lowercase() in setOf("lrc", "elrc") }?.let { id ->
                 val name = t.lrcFile
                 val customName = t.lrcName
                 val facts = t.lrcFacts
@@ -872,10 +928,6 @@ class Downloader(private val ctx: Context) {
                 buf.array()
             }
         }
-    } catch (_: Exception) { null }
-
-    private fun readText(t: Track, id: String): String? = try {
-        resolver.openInputStream(doc(t, id))?.use { String(it.readBytes(), Charsets.UTF_8) }
     } catch (_: Exception) { null }
 
     /** Texto de um arquivo de letra em qualquer codificação que o app lê (UTF-16, Latin-1, GBK…). */

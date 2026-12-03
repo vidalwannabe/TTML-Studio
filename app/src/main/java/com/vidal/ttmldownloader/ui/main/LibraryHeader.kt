@@ -69,7 +69,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -83,14 +82,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -101,7 +95,6 @@ import com.vidal.ttmldownloader.model.Sort
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import java.text.NumberFormat
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -118,9 +111,6 @@ internal fun PinnedLibraryHeader(
     hasFolders: Boolean,
     scanning: Boolean,
     scanFound: Int,
-    trackCount: Int,
-    ttmlCount: Int,
-    lrcCount: Int,
     query: String,
     sort: Sort,
     ascending: Boolean,
@@ -269,7 +259,7 @@ internal fun PinnedLibraryHeader(
                     scanning = scanning,
                     scanFound = scanFound,
                     nf = nf,
-                    spinDegrees = spinAngle.value,
+                    spinDegrees = { spinAngle.value },
                     onRescan = {
                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         if (!scanning) {
@@ -401,7 +391,7 @@ private fun HeaderButtonGroup(
     scanning: Boolean,
     scanFound: Int,
     nf: NumberFormat,
-    spinDegrees: Float,
+    spinDegrees: () -> Float,
     onRescan: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -461,7 +451,7 @@ private fun HeaderButtonGroup(
                         Icon(
                             painterResource(R.drawable.ic_refresh),
                             contentDescription = "Rescan all folders",
-                            modifier = Modifier.rotate(spinDegrees),
+                            modifier = Modifier.graphicsLayer { rotationZ = spinDegrees() },
                         )
                         AnimatedVisibility(
                             visible = scanning && scanFound >= 0,
@@ -605,27 +595,6 @@ private fun SortDropdownMenu(
                 ),
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
             )
-        }
-    }
-}
-
-private fun buildSummary(total: Int, ttml: Int, lrc: Int, numColor: Color, nf: NumberFormat, numFont: FontFamily): AnnotatedString {
-    val songWord = if (total == 1) "song" else "songs"
-    val raw = "${nf.format(total)} $songWord  ·  ${nf.format(ttml)} with TTML  ·  ${nf.format(lrc)} with LRC"
-    val numStyle = SpanStyle(color = numColor, fontFamily = numFont, fontSize = (13.5 * 1.25).sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
-    return buildAnnotatedString {
-        var i = 0
-        while (i < raw.length) {
-            val c = raw[i]
-            if (c.isDigit()) {
-                var j = i + 1
-                while (j < raw.length && (raw[j].isDigit() || raw[j] == ',' || raw[j] == '.')) j++
-                withStyle(numStyle) { append(raw.substring(i, j)) }
-                i = j
-            } else {
-                append(c)
-                i++
-            }
         }
     }
 }

@@ -144,7 +144,13 @@ object NowPlaying {
             main.removeCallbacks(poll); main.postDelayed(poll, POLL_MS)
             true
         } catch (_: SecurityException) {
-            users--; publish(null); false
+            try { m.removeOnActiveSessionsChangedListener(sessionsListener) } catch (_: Exception) { }
+            manager = null
+            main.removeCallbacks(poll)
+            unwatch()
+            users = (users - 1).coerceAtLeast(0)
+            publish(null)
+            false
         }
     }
 
@@ -171,7 +177,13 @@ object NowPlaying {
             try {
                 val list = m.getActiveSessions(component(c))
                 if (list.map { it.sessionToken } != watched.map { it.first.sessionToken }) watch(list) else refresh()
-            } catch (_: SecurityException) { }
+            } catch (_: SecurityException) {
+                manager = null
+                main.removeCallbacks(this)
+                unwatch()
+                publish(null)
+                return
+            }
             if (manager != null) main.postDelayed(this, POLL_MS)
         }
     }
@@ -189,7 +201,10 @@ object NowPlaying {
                     }
                 }
                 override fun onMetadataChanged(metadata: MediaMetadata?) = refresh()
-                override fun onSessionDestroyed() = refresh()
+                override fun onSessionDestroyed() {
+                    watched = watched.filter { it.first.sessionToken != c.sessionToken }
+                    refresh()
+                }
             }
             c.registerCallback(cb, main)
             c to cb
@@ -298,7 +313,10 @@ object NowPlaying {
         val artist = first(m.getString(MediaMetadata.METADATA_KEY_ARTIST), m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST), m.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE))
         val album = first(m.getString(MediaMetadata.METADATA_KEY_ALBUM))
         val dur = m.getLong(MediaMetadata.METADATA_KEY_DURATION).takeIf { it > 0 }
-        val trackKey = listOf(c.packageName, title, artist, album, dur).joinToString("|")
+        val uri = first(m.getString(MediaMetadata.METADATA_KEY_MEDIA_URI))
+        val mediaId = first(m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID))
+        val rawTitle = clean(m.getString(MediaMetadata.METADATA_KEY_TITLE))
+        val trackKey = listOf(c.packageName, title, artist, album, dur, uri, mediaId, rawTitle).joinToString("|")
         return listOf(trackKey, hasArtwork(m), c.sessionToken)
     }
 
@@ -382,6 +400,29 @@ object NowPlaying {
         java.text.Normalizer.normalize((s ?: "").lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "").split(NON_ALNUM).filter { it.isNotBlank() }.toSet()
 
     private val ID_AT_END = Regex("""(\d+)$""")
+    private val STOPWORDS = setOf("the", "and", "a", "an", "of", "for", "in", "on", "to", "by", "de", "la", "el", "en", "y", "e", "feat", "ft", "with", "vs")
+
+    private class TrackMatchKeys(
+        val mediaRef: Track.Media?,
+        val useTags: Boolean,
+        val titles: List<String>,
+        val artistAll: Set<String>,
+        val artistSignificant: Set<String>,
+        val album: String,
+    )
+
+    private val matchCache = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Track, TrackMatchKeys>())
+
+    private fun keysOf(t: Track): TrackMatchKeys {
+        val m = t.media
+        val u = Track.useTags
+        matchCache[t]?.takeIf { it.mediaRef === m && it.useTags == u }?.let { return it }
+        val titles = listOfNotNull(m?.title, t.title, t.title.substringBefore(" - ")).map { norm(it) }.distinct()
+        val artistAll = words(listOfNotNull(m?.artist, m?.albumArtist, t.artistName, t.title.substringAfter(" - ", "")).joinToString(" "))
+        val artistSig = artistAll.filterTo(LinkedHashSet()) { it !in STOPWORDS }
+        val album = norm(m?.album ?: t.albumName)
+        return TrackMatchKeys(m, u, titles, artistAll, artistSig, album).also { matchCache[t] = it }
+    }
 
     /**
      * A música da biblioteca que o player está tocando: pelo id do MediaStore quando o player
@@ -398,21 +439,27 @@ object NowPlaying {
         if (id != null) tracks.firstOrNull { it.media?.id == id }?.let { return it }
         val wanted = norm(title)
         if (wanted.isEmpty()) return null
-        val npArtist = words(np.artist)
+        val npArtistAll = words(np.artist)
+        val npArtist = npArtistAll.filterTo(LinkedHashSet()) { it !in STOPWORDS }.ifEmpty { npArtistAll }
         val found = tracks.filter { t ->
-            val m = t.media
-            val titles = listOfNotNull(m?.title, t.title, t.title.substringBefore(" - "))
-            titles.any { norm(it) == wanted } && run {
-                val a = words(listOfNotNull(m?.artist, m?.albumArtist, t.artistName, t.title.substringAfter(" - ", "")).joinToString(" "))
+            val keys = keysOf(t)
+            wanted in keys.titles && run {
+                val a = keys.artistSignificant.ifEmpty { keys.artistAll }
                 npArtist.isEmpty() || a.isEmpty() || a.containsAll(npArtist) || npArtist.any { it in a }
             } && run {
-                val d = m?.durationMs
+                val d = t.media?.durationMs
                 np.durationMs == null || d == null || abs(np.durationMs - d) <= 5000
             }
         }
         if (found.size <= 1) return found.firstOrNull()
+        val wantedAlbum = norm(np.album)
+        val candidates = if (wantedAlbum.isNotEmpty()) {
+            val byAlbum = found.filter { keysOf(it).album == wantedAlbum }
+            if (byAlbum.size == 1) return byAlbum.first()
+            if (byAlbum.isNotEmpty()) byAlbum else found
+        } else found
         val known = np.durationMs ?: return null
-        val ranked = found.filter { it.media?.durationMs != null }.sortedBy { abs(it.media!!.durationMs!! - known) }
+        val ranked = candidates.filter { it.media?.durationMs != null }.sortedBy { abs(it.media!!.durationMs!! - known) }
         val best = ranked.firstOrNull() ?: return null
         val second = ranked.getOrNull(1)
         return if (second != null && abs(second.media!!.durationMs!! - known) == abs(best.media!!.durationMs!! - known)) null else best

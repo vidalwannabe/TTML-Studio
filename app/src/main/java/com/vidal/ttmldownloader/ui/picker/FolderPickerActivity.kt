@@ -507,34 +507,20 @@ class FolderPickerActivity : ComponentActivity() {
         val headline: @Composable () -> Unit = {
             Text(title, style = titleStyle, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (state == null) {
-            SegmentedListItem(
-                checked = checked,
-                onCheckedChange = { toggle(docId) },
-                shapes = shapes,
-                colors = colors,
-                contentPadding = padding,
-                verticalAlignment = Alignment.CenterVertically,
-                leadingContent = leading,
-                supportingContent = supporting,
-                trailingContent = trailing,
-                modifier = modifier,
-                content = headline,
-            )
-        } else {
-            // Já adicionada ou incluída: não marca (e "Included" fica mais apagada)
-            SegmentedListItem(
-                shapes = shapes,
-                colors = colors,
-                contentPadding = padding,
-                verticalAlignment = Alignment.CenterVertically,
-                leadingContent = leading,
-                supportingContent = supporting,
-                trailingContent = trailing,
-                modifier = modifier.alpha(dim),
-                content = headline,
-            )
-        }
+        SegmentedListItem(
+            checked = checked,
+            enabled = state == null,
+            onCheckedChange = { if (state == null) toggle(docId) },
+            shapes = shapes,
+            colors = colors,
+            contentPadding = padding,
+            verticalAlignment = Alignment.CenterVertically,
+            leadingContent = leading,
+            supportingContent = supporting,
+            trailingContent = trailing,
+            modifier = modifier.graphicsLayer { alpha = dim },
+            content = headline,
+        )
     }
 
     /** Botão Add folders, embaixo: apagado sem pastas marcadas; o texto diz quantas serão adicionadas. */

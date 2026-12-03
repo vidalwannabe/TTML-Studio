@@ -119,6 +119,12 @@ object Tags {
         if (size <= 0 || size > 64 * 1024 * 1024) return null
         val tag = ByteArray(size)
         s.readFully(tag)
+        var p = 0
+        if (ver >= 3 && (h[5].toInt() and 0x40) != 0) {
+            if (tag.size < 4) return null
+            p = if (ver == 4) synchsafe(tag, 0) else 4 + be32(tag, 0)
+            if (p < 4 || p > tag.size) return null
+        }
         if (ver == 2) {
             // ID3v2.2: frames com nome de 3 letras e tamanho de 3 bytes; o ISRC é o TRC
             var q = 0
@@ -126,18 +132,19 @@ object Tags {
                 val id = String(tag, q, 3, Charsets.ISO_8859_1)
                 if (id[0] == '\u0000') break
                 val len = be24(tag, q + 3)
-                if (len <= 0 || q + 6 + len > tag.size) break
+                if (len < 0 || q + 6 + len > tag.size) break
+                if (len == 0) { q += 6; continue }
                 if (id == "TRC") return text(tag, q + 6, len)
                 q += 6 + len
             }
             return null
         }
-        var p = 0
         while (p + 10 <= tag.size) {
             val id = String(tag, p, 4, Charsets.ISO_8859_1)
             if (id[0] == '\u0000') break
             val len = if (ver >= 4) synchsafe(tag, p + 4) else be32(tag, p + 4)
-            if (len <= 0 || p + 10 + len > tag.size) break
+            if (len < 0 || p + 10 + len > tag.size) break
+            if (len == 0) { p += 10; continue }
             if (id == "TSRC") return text(tag, p + 10, len)
             p += 10 + len
         }

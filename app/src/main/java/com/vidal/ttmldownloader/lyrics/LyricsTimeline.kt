@@ -201,12 +201,12 @@ object LyricsTimeline {
             val skip = top.skip || extra != 0
             val bg = top.bg || role == "x-bg"
             when (local) {
-                "p" -> {
+                "p" -> if (self.isEmpty()) {
                     inP = true; pStart = if (b != null) abs else null; pEnd = e?.let { top.abs + it }
                     agent = AGENT_ATTR.find(attrs)?.groupValues?.get(1); key = KEY.find(attrs)?.groupValues?.get(1)
                     words.clear(); mainText.setLength(0); bgText.setLength(0); trans.setLength(0); roman.setLength(0)
                 }
-                "span" -> if (inP && !skip && b != null) {
+                "span" -> if (inP && !skip && b != null && self.isEmpty()) {
                     flushWord(); inWord = true; wordStart = abs; wordEnd = e?.let { top.abs + it }; wordBg = bg
                 }
             }
@@ -342,8 +342,8 @@ object LyricsTimeline {
     private val VTT_TIME = Regex("""(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})""")
     private val VTT_WORD = Regex("""<(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})>""")
     private val SUB_TAGS = Regex("""<[^>]*>|\{\\[^}]*\}""")
-    private val YRC_LINE = Regex("""^\[(\d+),(\d+)]""", RegexOption.MULTILINE)
-    private val YRC_WORD = Regex("""\((\d+),(\d+),\d+\)([^(]*)""")
+    private val YRC_LINE = Regex("""^\[(\d+),(\d+)\]""", RegexOption.MULTILINE)
+    private val YRC_WORD = Regex("""\((\d+),(\d+),\d+\)(.*?)(?=\(\d+,\d+,\d+\)|$)""")
 
     private fun hmsMs(h: String, m: String, s: String, f: String) =
         ((h.toLongOrNull() ?: 0L) * 3600 + m.toLong() * 60 + s.toLong()) * 1000 + f.padEnd(3, '0').take(3).toLong()

@@ -13,8 +13,9 @@ object WordLrc {
 
     private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]")
     private const val T = """\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?"""
-    private val LRC_LINE = Regex("""^((?:\[$T])+)\s*(.*)$""", RegexOption.MULTILINE)
-    private val LRC_TIME = Regex("""\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?]""")
+    private val LRC_LINE = Regex("""^((?:\[$T\])+)\s*(.*)$""", RegexOption.MULTILINE)
+    private val LRC_TIME = Regex("""\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?\]""")
+    private val OFFSET = Regex("""^\s*\[offset:\s*([+-]?\d+)\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
     private val ANGLE_TAG = Regex("<[^>]*>")
 
     class Word(val text: String, val startMs: Long)
@@ -111,17 +112,34 @@ object WordLrc {
      */
     fun agrees(lines: List<Line>, reference: List<Pair<String, Double>>): Boolean {
         if (reference.isEmpty()) return false
-        val diffs = mutableListOf<Double>()
-        var from = 0
-        for (l in lines) {
-            val key = norm(l.text)
-            if (key.isEmpty()) continue
-            val k = (from until reference.size).firstOrNull { norm(reference[it].first) == key } ?: continue
-            diffs += abs(l.startMs / 1000.0 - reference[k].second)
-            from = k + 1
+        val src = lines.mapNotNull { l -> norm(l.text).takeIf { it.isNotEmpty() }?.let { it to l.startMs / 1000.0 } }
+        if (src.isEmpty()) return false
+        val ref = reference.map { norm(it.first) to it.second }
+        val n = src.size
+        val m = ref.size
+        val dp = Array(n + 1) { IntArray(m + 1) }
+        for (i in n - 1 downTo 0) {
+            for (j in m - 1 downTo 0) {
+                dp[i][j] = if (src[i].first == ref[j].first) dp[i + 1][j + 1] + 1
+                else maxOf(dp[i + 1][j], dp[i][j + 1])
+            }
         }
-        val withText = lines.count { norm(it.text).isNotEmpty() }
-        if (diffs.size * 2 < withText || diffs.isEmpty()) return false
+        val matched = dp[0][0]
+        if (matched * 2 < n || matched == 0) return false
+        val diffs = mutableListOf<Double>()
+        var i = 0
+        var j = 0
+        while (i < n && j < m) {
+            when {
+                src[i].first == ref[j].first && dp[i][j] == dp[i + 1][j + 1] + 1 -> {
+                    diffs += abs(src[i].second - ref[j].second)
+                    i++; j++
+                }
+                dp[i + 1][j] >= dp[i][j + 1] -> i++
+                else -> j++
+            }
+        }
+        if (diffs.size * 2 < n || diffs.isEmpty()) return false
         diffs.sort()
         return diffs[diffs.size / 2] <= 1.0
     }
@@ -136,13 +154,14 @@ object WordLrc {
         }
     }
 
-    /** Linhas de um LRC por linha: (texto, início em segundos), aceitando horas e vários tempos por linha. */
+    /** Linhas de um LRC por linha: (texto, início em segundos), aceitando horas, [offset:] e vários tempos por linha. */
     fun lrcLineStarts(lrc: String): List<Pair<String, Double>> {
+        val offsetSec = -(OFFSET.find(lrc.removePrefix("\uFEFF"))?.groupValues?.get(1)?.toLongOrNull() ?: 0L) / 1000.0
         val out = mutableListOf<Pair<String, Double>>()
-        for (m in LRC_LINE.scan(lrc)) {
+        for (m in LRC_LINE.scan(lrc.removePrefix("\uFEFF"))) {
             val text = m.groupValues[2].replace(ANGLE_TAG, "").trim()
             if (text.isEmpty()) continue
-            for (t in LRC_TIME.scan(m.groupValues[1])) out += text to timeSec(t)
+            for (t in LRC_TIME.scan(m.groupValues[1])) out += text to (timeSec(t) + offsetSec)
         }
         return out.sortedBy { it.second }
     }

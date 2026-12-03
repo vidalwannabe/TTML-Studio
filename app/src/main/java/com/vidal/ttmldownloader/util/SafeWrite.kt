@@ -78,6 +78,7 @@ object SafeWrite {
         val final = try {
             DocumentsContract.renameDocument(resolver, part, name) ?: error("could not rename $name.part")
         } catch (e: Exception) {
+            try { DocumentsContract.deleteDocument(resolver, part) } catch (_: Exception) { }
             oldUri?.let { try { DocumentsContract.renameDocument(resolver, it, name) } catch (_: Exception) { } }
             throw e
         }

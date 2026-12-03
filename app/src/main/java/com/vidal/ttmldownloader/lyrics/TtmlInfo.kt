@@ -21,9 +21,10 @@ class TtmlInfo(
         private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*"[^"]*")*)\s*(/?)>""")
         private val BEGIN = Regex("""\bbegin="([^"]+)"""")
         private val AGENT = Regex("""\bttm:agent="([^"]+)"""")
+        private val ROLE = Regex("""\bttm:role="([^"]+)"""")
         private val TIMING = Regex("""\blrc:timing="(\w+)"""")
         private val SPACES = Regex("\\s+")
-        private val P_BLOCK = Regex("""<p\b[^>]*>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
+        private val P_BLOCK = Regex("""<p\b[^>]*?(?<!/)>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
         private val EXTRA_SPAN = Regex("""<span\b[^>]*ttm:role="x-(translation|roman)"[^>]*>.*?</span>""", RegexOption.DOT_MATCHES_ALL)
         private val ANY_TAG = Regex("<[^>]+>")
 
@@ -32,15 +33,17 @@ class TtmlInfo(
             val voices = mutableSetOf<String>()
             var lines = 0
             val starts = mutableListOf<Pair<String, Double>>()
-            // Pilha com o início absoluto de cada elemento aberto (tempos relativos, padrão TTML).
-            val stack = ArrayDeque<Pair<String, Double>>().apply { addLast("" to 0.0) }
+            // Pilha com o início absoluto de cada elemento aberto (tempos relativos, padrão TTML) e se está em tradução/romanização.
+            class Frame(val abs: Double, val extra: Boolean)
+            val stack = ArrayDeque<Frame>().apply { addLast(Frame(0.0, false)) }
             var inP = false
             var pStart = 0.0
             var pHasTime = false
             val pText = StringBuilder()
             var last = 0
             for (m in TAG.scan(text)) {
-                if (inP) pText.append(text, last, m.range.first)
+                val top = stack.last()
+                if (inP && !top.extra) pText.append(text, last, m.range.first)
                 last = m.range.last + 1
                 val (closing, name, attrs, self) = m.destructured
                 val local = name.substringAfter(':')
@@ -53,19 +56,22 @@ class TtmlInfo(
                     if (stack.size > 1) stack.removeLast()
                     continue
                 }
-                val parent = stack.last().second
+                val parent = top.abs
                 val b = BEGIN.find(attrs)?.let { TtmlStandard.secs(it.groupValues[1]) }
                 val abs = if (b != null) parent + b else parent
+                val extra = top.extra || ROLE.find(attrs)?.groupValues?.get(1) in setOf("x-translation", "x-roman")
                 when (local) {
                     "p" -> {
                         lines++
                         AGENT.find(attrs)?.let { voices += it.groupValues[1] }
                         if (b != null && sync == Sync.NONE) sync = Sync.LINE
-                        inP = true; pStart = abs; pHasTime = b != null; pText.setLength(0)
+                        if (self.isEmpty()) {
+                            inP = true; pStart = abs; pHasTime = b != null; pText.setLength(0)
+                        }
                     }
-                    "span" -> if (inP && b != null) sync = Sync.WORD
+                    "span" -> if (inP && !extra && b != null) sync = Sync.WORD
                 }
-                if (self.isEmpty()) stack.addLast(local to abs)
+                if (self.isEmpty()) stack.addLast(Frame(abs, extra))
             }
             // O lrc.red também declara o tipo; "None" quer dizer letra sem tempo.
             when (TIMING.find(text)?.groupValues?.get(1)) {

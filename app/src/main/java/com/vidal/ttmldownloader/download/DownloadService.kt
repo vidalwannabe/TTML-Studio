@@ -67,7 +67,7 @@ class DownloadService : Service() {
         Job.running = true; Job.stop = false; Job.finished = false; Job.paused = false; Net.blocked = false
         // Só as músicas selecionadas, se houver seleção
         val only = Job.only
-        val list = Job.tracks.filter { only == null || it.key in only }
+        val list = Job.tracksSnapshot().filter { only == null || it.key in only }
         Job.done = 0; Job.total = list.size; Job.counts = Counts(); Job.current = null
         for (t in list) { t.status = ""; t.state = State.PENDING }
         Job.onNotify = { notifyProgress() }
@@ -112,6 +112,20 @@ class DownloadService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (!quiet) nm.notify(ID_DONE, doneNotification())
         stopSelf()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Job.stopNow()
+        try { wake?.release() } catch (_: Exception) { }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    override fun onDestroy() {
+        if (active) Job.stopNow()
+        try { wake?.release() } catch (_: Exception) { }
+        wake = null
+        super.onDestroy()
     }
 
     private fun openApp(): PendingIntent = PendingIntent.getActivity(

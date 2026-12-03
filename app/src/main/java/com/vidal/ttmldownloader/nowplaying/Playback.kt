@@ -64,6 +64,7 @@ class LocalPlayback(
     @Volatile private var pending: Long? = null
     @Volatile private var pendingAt = 0L
     @Volatile private var seekDone = false
+    @Volatile private var seekGen = 0L
     init {
         mp.setOnSeekCompleteListener {
             seekDone = true
@@ -87,7 +88,7 @@ class LocalPlayback(
     fun onCompleted() = abandonFocus()
 
     override fun position(): Long {
-        val live = mp.currentPosition.toLong()
+        val live = try { mp.currentPosition.toLong() } catch (_: IllegalStateException) { return pending ?: 0L }
         val target = pending ?: return live
         val since = SystemClock.elapsedRealtime() - pendingAt
         if (!seekDone) {
@@ -102,42 +103,51 @@ class LocalPlayback(
         }
         // Granularidade de frame de áudio pode parar alguns ms antes do alvo: segura em target até cruzar (ou enquanto pausado)
         if (target - live <= 500) {
-            if (!mp.isPlaying) return target
+            if (!isPlaying()) return target
             if (since < 1000) return target
         }
         pending = null
         return live
     }
-    override fun duration() = mp.duration.toLong().coerceAtLeast(0)
+    override fun duration() = try { mp.duration.toLong().coerceAtLeast(0) } catch (_: IllegalStateException) { 0L }
     override fun isPlaying() = try { mp.isPlaying } catch (_: IllegalStateException) { false }
     override fun toggle() {
-        if (isPlaying()) {
-            mp.pause()
-            abandonFocus()
-            onPlayingChanged(false)
-        } else {
-            if (!requestFocus()) {
+        try {
+            if (isPlaying()) {
+                mp.pause()
+                abandonFocus()
                 onPlayingChanged(false)
-                return
+            } else {
+                if (!requestFocus()) {
+                    onPlayingChanged(false)
+                    return
+                }
+                if (pending != null) pendingAt = SystemClock.elapsedRealtime()
+                mp.start()
+                onPlayingChanged(true)
             }
-            if (pending != null) pendingAt = SystemClock.elapsedRealtime()
-            mp.start()
-            onPlayingChanged(true)
-        }
+        } catch (_: IllegalStateException) { }
     }
     override fun pause() {
         try { if (mp.isPlaying) mp.pause() } catch (_: IllegalStateException) { }
         abandonFocus()
     }
     override fun seekTo(ms: Long) {
+        val gen = ++seekGen
         pending = ms
         pendingAt = SystemClock.elapsedRealtime()
         seekDone = false
-        mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST)
+        mp.setOnSeekCompleteListener {
+            if (gen == seekGen) {
+                seekDone = true
+                pendingAt = SystemClock.elapsedRealtime()
+            }
+        }
+        try { mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST) } catch (_: IllegalStateException) { seekDone = true }
     }
     override fun release() {
         abandonFocus()
-        mp.release()
+        try { mp.release() } catch (_: IllegalStateException) { }
     }
 }
 
