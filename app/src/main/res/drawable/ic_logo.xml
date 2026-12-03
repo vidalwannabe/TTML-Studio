@@ -17,8 +17,8 @@
                 android:type="linear"
                 android:startX="-18" android:startY="-18"
                 android:endX="90" android:endY="90"
-                android:startColor="#FF4F3BD6"
-                android:endColor="#FFB24ACB" />
+                android:startColor="#FF0A0A0C"
+                android:endColor="#FF4A4A50" />
         </aapt:attr>
     </path>
     <!-- Desenho: área visível (-18), recuo do launcher (7,2 à esquerda, 10,8 em cima) e 80% do tamanho -->

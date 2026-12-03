@@ -78,7 +78,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -105,7 +104,6 @@ import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import com.vidal.ttmldownloader.ui.theme.groupItemColors
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -115,6 +113,8 @@ private val PLACE_SPEC = spring<androidx.compose.ui.unit.IntOffset>(Spring.Dampi
 private val GROUP_GAP_SPEC = spring<Dp>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
 private val CORNER_SPEC = spring<Dp>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
 private val CHEVRON_SPEC = spring<Float>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+private val CURTAIN_OPEN_SPEC = spring<Float>(Spring.DampingRatioNoBouncy, stiffness = 1000f, visibilityThreshold = 0.002f)
+private val CURTAIN_CLOSE_SPEC = spring<Float>(Spring.DampingRatioNoBouncy, stiffness = 1250f, visibilityThreshold = 0.002f)
 
 private sealed class FlatItem {
     abstract val stableKey: String
@@ -145,6 +145,7 @@ private sealed class FlatItem {
         val opening: Boolean,
         val children: List<FlatItem>,
         val token: Long,
+        val sessionId: Long,
     ) : FlatItem() {
         override val stableKey get() = "curtain:$groupKey"
         override val contentType get() = "curtain"
@@ -156,6 +157,7 @@ private class ActiveCurtain(
     val opening: Boolean,
     val closingChildren: List<FlatItem>,
     val token: Long,
+    val sessionId: Long,
 )
 
 private fun findGroupNode(tree: List<Library.GroupNode>, key: String): Library.GroupNode? {
@@ -207,7 +209,6 @@ private fun buildNodeChildren(node: Library.GroupNode, maxItems: Int): List<Flat
 internal fun TrackList(
     listState: LazyListState,
     topPaddingPx: Int,
-    topAnchorPx: Int,
     bottomPaddingPx: Int,
     hasFolders: Boolean,
     scanning: Boolean,
@@ -223,7 +224,6 @@ internal fun TrackList(
     listResetTick: Long,
     nowPlaying: NowPlayingTrack?,
     covers: CoverLoader,
-    onNowPlayingHeightChanged: (Int) -> Unit,
     onToggleOpen: (String) -> Unit,
     onToggleSong: (Track) -> Unit,
     onToggleGroup: (List<Track>) -> Unit,
@@ -233,13 +233,9 @@ internal fun TrackList(
     val density = LocalDensity.current
     val motion = MaterialTheme.motionScheme
     val topDp = with(density) { topPaddingPx.toDp() }
-    val topAnchorDp = with(density) { topAnchorPx.toDp() }
     val bottomDp = with(density) { bottomPaddingPx.toDp() }
     val selecting = selectedKeys.isNotEmpty()
     val npState = rememberNowPlayingCardState(nowPlaying, allTracks, renderTick)
-    LaunchedEffect(npState.visible) {
-        if (!npState.visible) onNowPlayingHeightChanged(0)
-    }
 
     var curtain by remember { mutableStateOf<ActiveCurtain?>(null) }
     var curtainSeq by remember { mutableLongStateOf(0L) }
@@ -254,7 +250,9 @@ internal fun TrackList(
             val opening = !node.row.open
             val closingChildren = if (opening) emptyList() else buildNodeChildren(node, CURTAIN_MAX_CHILDREN)
             curtain = if (opening || closingChildren.isNotEmpty()) {
-                ActiveCurtain(key, opening, closingChildren, ++curtainSeq)
+                val nextToken = ++curtainSeq
+                val sessionId = if (curtain?.key == key) curtain!!.sessionId else nextToken
+                ActiveCurtain(key, opening, closingChildren, nextToken, sessionId)
             } else null
         }
         onToggleOpen(key)
@@ -278,9 +276,9 @@ internal fun TrackList(
             if (c != null && c.key == node.row.key) {
                 if (c.opening && node.row.open) {
                     val children = buildNodeChildren(node, CURTAIN_MAX_CHILDREN)
-                    if (children.isNotEmpty()) out += FlatItem.Curtain(node.row.key, true, children, c.token)
+                    if (children.isNotEmpty()) out += FlatItem.Curtain(node.row.key, true, children, c.token, c.sessionId)
                 } else if (!c.opening && !node.row.open && c.closingChildren.isNotEmpty()) {
-                    out += FlatItem.Curtain(node.row.key, false, c.closingChildren, c.token)
+                    out += FlatItem.Curtain(node.row.key, false, c.closingChildren, c.token, c.sessionId)
                 }
             } else if (node.row.open) {
                 if (node.row.artist) {
@@ -296,9 +294,9 @@ internal fun TrackList(
                         if (c != null && c.key == album.row.key) {
                             if (c.opening && album.row.open) {
                                 val children = buildNodeChildren(album, CURTAIN_MAX_CHILDREN)
-                                if (children.isNotEmpty()) out += FlatItem.Curtain(album.row.key, true, children, c.token)
+                                if (children.isNotEmpty()) out += FlatItem.Curtain(album.row.key, true, children, c.token, c.sessionId)
                             } else if (!c.opening && !album.row.open && c.closingChildren.isNotEmpty()) {
-                                out += FlatItem.Curtain(album.row.key, false, c.closingChildren, c.token)
+                                out += FlatItem.Curtain(album.row.key, false, c.closingChildren, c.token, c.sessionId)
                             }
                         } else if (album.row.open) {
                             val songs = album.songs
@@ -328,10 +326,6 @@ internal fun TrackList(
             bottom = maxOf(bottomDp + 4.dp, 100.dp),
         ),
     ) {
-        item(key = "top_anchor") {
-            Spacer(Modifier.fillMaxWidth().height(topAnchorDp))
-        }
-
         item(key = "now_playing") {
             val showNp = npState.visible && npState.np != null && npState.track != null
             AnimatedVisibility(
@@ -350,11 +344,7 @@ internal fun TrackList(
                 val np = npState.np
                 val track = npState.track
                 if (np != null && track != null) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .onSizeChanged { onNowPlayingHeightChanged(it.height) },
-                    ) {
+                    Box(Modifier.fillMaxWidth()) {
                         NowPlayingCard(
                             np = np,
                             track = track,
@@ -371,11 +361,12 @@ internal fun TrackList(
         }
 
         itemsIndexed(flatItems, key = { _, it -> it.stableKey }, contentType = { _, it -> it.contentType }) { _, item ->
-            val rowModifier = if (searching) Modifier else Modifier.animateItem(
+            val animatePlacement = !searching && curtain == null
+            val rowModifier = if (animatePlacement) Modifier.animateItem(
                 fadeInSpec = null,
                 placementSpec = PLACE_SPEC,
                 fadeOutSpec = null,
-            )
+            ) else Modifier
             when (item) {
                 is FlatItem.Group, is FlatItem.Song -> {
                     RenderFlatRow(
@@ -498,12 +489,11 @@ private fun CurtainSlot(
     onDone: (Long) -> Unit,
     renderChild: @Composable (FlatItem) -> Unit,
 ) {
-    val progress = remember(item.groupKey) { Animatable(if (item.opening) 0f else 1f) }
+    val progress = remember(item.groupKey, item.sessionId) { Animatable(if (item.opening) 0f else 1f) }
     LaunchedEffect(item.groupKey, item.token) {
         val target = if (item.opening) 1f else 0f
-        val dist = abs(target - progress.value).coerceIn(0.15f, 1f)
-        val dur = ((if (item.opening) 240 else 200) * dist).roundToInt()
-        progress.animateTo(target, tween(dur, easing = FastOutSlowInEasing))
+        val spec = if (item.opening) CURTAIN_OPEN_SPEC else CURTAIN_CLOSE_SPEC
+        progress.animateTo(target, spec)
         onDone(item.token)
     }
     Box(

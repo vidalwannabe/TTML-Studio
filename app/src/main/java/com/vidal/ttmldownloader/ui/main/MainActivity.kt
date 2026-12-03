@@ -45,7 +45,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -58,7 +57,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -759,25 +757,10 @@ class MainActivity : ComponentActivity() {
         }
 
         var headerHeightPx by remember { mutableIntStateOf(0) }
-        var collapseLimitPx by remember { mutableIntStateOf(0) }
-        var npHeightPx by remember { mutableIntStateOf(0) }
         var dockHeightPx by remember { mutableIntStateOf(0) }
 
         LaunchedEffect(pinTopRequest, tree.size, nowPlaying?.key, headerHeightPx) {
             if (SystemClock.uptimeMillis() < pinTopUntil) listState.scrollToItem(0)
-        }
-
-        val anchorMinPx = with(LocalDensity.current) { 1.dp.roundToPx() }
-        val topAnchorPx = if (folders.isNotEmpty() && collapseLimitPx > 0) collapseLimitPx else anchorMinPx
-        val scrolledPxState = remember(topAnchorPx) {
-            derivedStateOf {
-                when (listState.firstVisibleItemIndex) {
-                    0 -> listState.firstVisibleItemScrollOffset.toFloat()
-                    1 -> (topAnchorPx + listState.firstVisibleItemScrollOffset).toFloat()
-                    2 -> (topAnchorPx + npHeightPx + listState.firstVisibleItemScrollOffset).toFloat()
-                    else -> Float.MAX_VALUE
-                }
-            }
         }
 
         val scanning = scanState.running || deleting || settling
@@ -786,19 +769,10 @@ class MainActivity : ComponentActivity() {
             if (multiFilters.isEmpty()) setOf(activeFilter.key) else multiFilters.map { it.key }.toSet()
         }
 
-        // O contentPadding termina na borda do cabeçalho recolhido e o top_anchor ocupa a faixa que recolhe,
-        // assim nenhum grupo visível perto do topo fica antes do firstVisibleItemIndex (o que faria expandir para cima)
-        val topListPadding = if (folders.isNotEmpty() && collapseLimitPx > 0) {
-            (headerHeightPx - collapseLimitPx).coerceAtLeast(0)
-        } else {
-            headerHeightPx.coerceAtLeast(0)
-        }
-
         Box(Modifier.fillMaxSize().background(surfaces.screen)) {
             TrackList(
                 listState = listState,
-                topPaddingPx = topListPadding,
-                topAnchorPx = topAnchorPx,
+                topPaddingPx = headerHeightPx,
                 bottomPaddingPx = dockHeightPx,
                 hasFolders = folders.isNotEmpty(),
                 scanning = scanning,
@@ -814,7 +788,6 @@ class MainActivity : ComponentActivity() {
                 listResetTick = listResetTick,
                 nowPlaying = if (npEnabled) nowPlaying else null,
                 covers = covers,
-                onNowPlayingHeightChanged = { h -> npHeightPx = h },
                 onToggleOpen = { key -> toggleGroupOpen(key) },
                 onToggleSong = { toggleSongSelection(it) },
                 onToggleGroup = { toggleGroupSelection(it) },
@@ -823,7 +796,6 @@ class MainActivity : ComponentActivity() {
             )
 
             PinnedLibraryHeader(
-                appName = getString(R.string.app_name),
                 hasFolders = folders.isNotEmpty(),
                 scanning = scanning,
                 scanFound = scanState.found,
@@ -839,7 +811,6 @@ class MainActivity : ComponentActivity() {
                 lyricsDone = lyricsDone,
                 infoPercent = infoState.percent,
                 fadeCountsTrigger = fadeCountsTrigger,
-                scrolledPx = { scrolledPxState.value },
                 nf = nf,
                 onRescan = { rescan(full = true) },
                 onOpenSettings = { openSettings() },
@@ -857,7 +828,6 @@ class MainActivity : ComponentActivity() {
                 },
                 onToggleFilter = { toggleFilter(it) },
                 onMeasuredHeight = { headerHeightPx = it },
-                onCollapseLimit = { collapseLimitPx = it },
                 modifier = Modifier.zIndex(2f),
             )
 
