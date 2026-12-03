@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.model.Filter
+import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import java.text.NumberFormat
 
 /**
@@ -188,9 +189,10 @@ private fun ChipItem(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
     val view = LocalView.current
-    val bg by animateColorAsState(if (selected) colors.secondaryContainer else Color.Transparent, tween(120), label = "chip bg")
-    val fg by animateColorAsState(if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant, tween(120), label = "chip fg")
+    val bg by animateColorAsState(if (selected) surfaces.selection else surfaces.selection.copy(alpha = 0f), tween(120), label = "chip bg")
+    val fg by animateColorAsState(if (selected) surfaces.onSelection else colors.onSurfaceVariant, tween(120), label = "chip fg")
     val border by animateColorAsState(if (selected) Color.Transparent else colors.outline, tween(120), label = "chip border")
     val desc = (if (loading) "${filter.label}, ${nf.format(count)} so far, checking files" + (infoPercent?.let { ", $it percent" } ?: "") else filter.label) +
         if (selected) ", selected" else ""

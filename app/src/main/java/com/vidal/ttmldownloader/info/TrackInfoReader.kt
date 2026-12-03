@@ -120,9 +120,10 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
 
         /**
          * Valor guardado: "W", "L" ou "N" (sincronia), "1" se tiver asteriscos, "1" se foi gravado
-         * pelo app, "1" se o formato é desconhecido e "1" se foi convertida do outro formato.
+         * pelo app, "1" se o formato é desconhecido, "1" se foi convertida do outro formato e "1" se
+         * teve a voz editada pelo usuário.
          */
-        fun code(f: Track.Facts): String = f.sync.name.first() + (if (f.censored) "1" else "0") + (if (f.byApp) "1" else "0") + (if (f.unknown) "1" else "0") + (if (f.converted) "1" else "0") + CODE_VERSION
+        fun code(f: Track.Facts): String = f.sync.name.first() + (if (f.censored) "1" else "0") + (if (f.byApp) "1" else "0") + (if (f.unknown) "1" else "0") + (if (f.converted) "1" else "0") + (if (f.voicesEdited) "1" else "0") + CODE_VERSION
 
         /**
          * Versão das regras de leitura no fim do valor guardado. Valores de regras antigas (antes
@@ -130,8 +131,9 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
          */
         // "3": a 3.45 gravou valores de uma leitura que falhou no Android (padrão de texto inválido)
         // "4": a 3.73 guarda também se a letra foi convertida
-        private const val CODE_VERSION = "4"
-        private fun current(v: String) = v.length >= 6 && v.substring(5) == CODE_VERSION
+        // "5": guarda também se as vozes foram editadas pelo usuário
+        private const val CODE_VERSION = "5"
+        private fun current(v: String) = v.length >= 7 && v.substring(6) == CODE_VERSION
 
         /** Lê o valor guardado (de [code]). */
         fun facts(v: String) = Track.Facts(
@@ -140,6 +142,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
             v.getOrNull(2) == '1',
             v.getOrNull(3) == '1',
             v.getOrNull(4) == '1',
+            v.getOrNull(5) == '1',
         )
 
         /** Asteriscos num .lrc: tira os tempos ([00:12.34] e <00:12.34>) e as etiquetas ([ar:…]) antes de contar. */
@@ -148,14 +151,14 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         fun ttmlFacts(text: String): Track.Facts {
             val unknown = LyricsFormat.ttmlUnknown(text)
             val info = runCatching { TtmlInfo.of(com.vidal.ttmldownloader.lyrics.TtmlPrep.prepare(text)) }.getOrNull()
-            return Track.Facts(info?.sync ?: Sync.NONE, (info?.censored ?: 0) > 0, AppMark.inTtml(text), unknown || info == null, AppMark.convertedTtml(text))
+            return Track.Facts(info?.sync ?: Sync.NONE, (info?.censored ?: 0) > 0, AppMark.inTtml(text), unknown || info == null, AppMark.convertedTtml(text), AppMark.voicesEditedTtml(text))
         }
 
         /** .lrc e os outros formatos no lugar dele (.elrc, .srt, .vtt, .yrc, .txt): a sincronia vem da leitura completa. */
         fun lrcFacts(text: String, name: String = "x.lrc"): Track.Facts {
             val sync = runCatching { com.vidal.ttmldownloader.lyrics.LyricsTimeline.syncOf(com.vidal.ttmldownloader.lyrics.LyricsTimeline.parseText(name, text)) }
                 .getOrElse { LrcInfo.of(text).sync }
-            return Track.Facts(sync, lrcCensored(text), AppMark.inLrc(text), sync == Sync.NONE && LyricsFormat.lrcUnknown(text), AppMark.convertedLrc(text))
+            return Track.Facts(sync, lrcCensored(text), AppMark.inLrc(text), sync == Sync.NONE && LyricsFormat.lrcUnknown(text), AppMark.convertedLrc(text), AppMark.voicesEditedLrc(text))
         }
 
         /**
@@ -216,12 +219,12 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         if (ttml != null && t.ttmlFacts == null && !cancelled()) {
             // Erro ao abrir o arquivo: "Unknown format" agora, mas sem guardar no cache (antes, uma
             // falha passageira deixava a letra como desconhecida até o arquivo mudar)
-            val v = try { cached(key(t, ttml), t.ttmlMtime) { code(ttmlFacts(readText(t, ttml))) } } catch (_: Exception) { "N001" }
+            val v = try { cached(key(t, ttml), t.ttmlMtime) { code(ttmlFacts(readText(t, ttml))) } } catch (_: Exception) { "N00100" }
             if (!cancelled() && t.ttmlId == ttml && t.ttmlFacts == null) t.ttmlFacts = facts(v)
         }
         val lrc = t.lrcId
         if (lrc != null && t.lrcFacts == null && !cancelled()) {
-            val v = try { cached(key(t, lrc), t.lrcMtime) { code(lrcFacts(readText(t, lrc), t.lrcFile)) } } catch (_: Exception) { "N001" }
+            val v = try { cached(key(t, lrc), t.lrcMtime) { code(lrcFacts(readText(t, lrc), t.lrcFile)) } } catch (_: Exception) { "N00100" }
             if (!cancelled() && t.lrcId == lrc && t.lrcFacts == null) t.lrcFacts = facts(v)
         }
     }

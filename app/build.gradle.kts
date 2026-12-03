@@ -13,9 +13,9 @@ android {
         applicationId = "com.vidal.ttmldownloader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 87
-        versionName = "4.140"
-        resValue("string", "app_name", "TTML Downloader")
+        versionCode = 88
+        versionName = "4.154"
+        resValue("string", "app_name", "Libretto Studio")
         // Branch compose: sem Auto update (o release da main instalaria o app antigo). No merge, true
         buildConfigField("boolean", "UPDATES", "false")
     }
@@ -29,12 +29,12 @@ android {
             // de debug (instala por cima do TTML Compose, sem tocar no app da main). No merge, tirar
             signingConfig = signingConfigs.getByName("debug")
             applicationIdSuffix = ".compose"
-            resValue("string", "app_name", "TTML Compose")
+            resValue("string", "app_name", "Libretto Studio")
         }
         // Branch compose: instala ao lado do app da main, com outro nome. No merge, tirar
         debug {
             applicationIdSuffix = ".compose"
-            resValue("string", "app_name", "TTML Compose")
+            resValue("string", "app_name", "Libretto Studio")
         }
     }
     buildFeatures {

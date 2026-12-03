@@ -55,7 +55,14 @@ class Track(
      * gravado por este app ([AppMark]) e se o app não consegue ler o formato ([LyricsFormat]).
      */
     /** [converted]: o app gravou esta letra convertida do outro formato (Settings › Lyrics type). */
-    class Facts(val sync: Sync, val censored: Boolean, val byApp: Boolean = false, val unknown: Boolean = false, val converted: Boolean = false)
+    class Facts(
+        val sync: Sync,
+        val censored: Boolean,
+        val byApp: Boolean = false,
+        val unknown: Boolean = false,
+        val converted: Boolean = false,
+        val voicesEdited: Boolean = false,
+    )
 
     // Informações lidas em segundo plano por [TrackInfoReader] (ou marcadas pelo download), para as
     // etiquetas de sincronia e os filtros mais lentos. Nulo = ainda não se sabe (ou não há o arquivo).
@@ -74,6 +81,8 @@ class Track(
     val censored get() = mainFacts?.censored == true
     /** Alguma das letras foi gravada por este app. */
     val byApp get() = ttmlFacts?.byApp == true || lrcFacts?.byApp == true
+    /** Alguma das letras teve a voz editada pelo usuário. */
+    val voicesEdited get() = ttmlFacts?.voicesEdited == true || lrcFacts?.voicesEdited == true
 
     val base get() = name.substringBeforeLast('.')
 

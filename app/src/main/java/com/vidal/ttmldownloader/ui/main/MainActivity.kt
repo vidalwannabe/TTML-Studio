@@ -101,10 +101,10 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 /**
- * Tela inicial em Compose com os componentes do Material 3 Expressive: cabeçalho que encolhe ao
- * rolar com Rescan e Settings em grupo, busca e ordenação, chips combináveis, lista agrupada com
- * seleção e capas quadradas arredondadas, cartão Now playing, barra flutuante de download e
- * relatório por categoria.
+ * Tela inicial em Compose com os componentes do Material 3 Expressive: cabeçalho fixo com
+ * Rescan e Settings em grupo, busca e ordenação, chips combináveis, lista agrupada com seleção e
+ * capas quadradas arredondadas, cartão Now playing, barra flutuante de download e relatório por
+ * categoria.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 class MainActivity : ComponentActivity() {
@@ -765,9 +765,6 @@ class MainActivity : ComponentActivity() {
 
         val scanning = scanState.running || deleting || settling
         val lyricsDone = remember(allTracks, renderTick) { allTracks.all { it.lyricsRead } }
-        val activeKeys = remember(activeFilter, multiFilters) {
-            if (multiFilters.isEmpty()) setOf(activeFilter.key) else multiFilters.map { it.key }.toSet()
-        }
 
         Box(Modifier.fillMaxSize().background(surfaces.screen)) {
             TrackList(
@@ -781,7 +778,6 @@ class MainActivity : ComponentActivity() {
                 library = library,
                 selectedKeys = selectedKeys,
                 filtered = library.narrowed,
-                searching = searching,
                 byTags = byTags,
                 canSelect = !jobState.running,
                 renderTick = renderTick,
@@ -911,7 +907,7 @@ class MainActivity : ComponentActivity() {
                 title = { Text("How should songs be grouped?") },
                 text = {
                     Text(
-                        "By tags: songs are grouped by the artist and album tags of each file. The app reads them from Android's music index (MediaStore) and asks for access to your music.\n\n" +
+                        "Use MediaStore: songs are grouped by the artist and album tags of each file, read from Android's music index. The app asks for access to your music.\n\n" +
                             "By folders: each folder is one group. The app doesn't use MediaStore or ask for more access.\n\n" +
                             "You can change this anytime in Settings › Music folders.",
                     )
@@ -930,7 +926,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         shapes = ButtonDefaults.shapes(),
-                    ) { Text("By tags") }
+                    ) { Text("Use MediaStore") }
                 },
                 dismissButton = {
                     TextButton(

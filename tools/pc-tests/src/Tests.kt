@@ -792,6 +792,38 @@ private fun testAppMark() {
         eq(LyricsTimeline.parse("a.lrc", m.toByteArray()).map { it.text }, LyricsTimeline.parse("a.lrc", LINE_LRC.toByteArray()).map { it.text })
         yes(LyricsShift.shiftLrc(m, 100).startsWith("[re:TTML Downloader]\n"), "LyricsShift não mexe")
     }
+    test("TTML: <!-- Voices edited --> com/sem AppMark, BOM e declaração XML") {
+        val s = std(RAW_WORD)
+        val noDecl = AppMark.markVoicesEditedTtml(s)
+        yes(noDecl.startsWith("<!-- Voices edited -->\n") && AppMark.voicesEditedTtml(noDecl) && !AppMark.voicesEditedTtml(s), "sem declaração")
+        eq(AppMark.markVoicesEditedTtml(noDecl), noDecl, "idempotente sem declaração")
+        val withDecl = AppMark.markVoicesEditedTtml("\uFEFF<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n$s")
+        yes(withDecl.startsWith("\uFEFF<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Voices edited -->\n"), "BOM + declaração")
+        val withApp = AppMark.markVoicesEditedTtml(AppMark.markTtml("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n$s"))
+        yes(AppMark.inTtml(withApp) && AppMark.voicesEditedTtml(withApp), "com AppMark existente")
+        eq(AppMark.markVoicesEditedTtml(withApp), withApp, "idempotente com AppMark")
+        yes(!LyricsFormat.ttmlUnknown(withApp), "XML válido")
+        eq(TtmlInfo.of(withApp).sync, TtmlInfo.of(s).sync, "TtmlInfo preservado")
+        eq(LyricsTimeline.parse("a.ttml", withApp.toByteArray()).map { it.startMs }, LyricsTimeline.parse("a.ttml", s.toByteArray()).map { it.startMs }, "Timeline preservada")
+        val shifted = LyricsShift.shiftTtml(withApp, 100)
+        yes(AppMark.voicesEditedTtml(shifted), "LyricsShift mantém")
+        val voiced = LyricsVoiceEdit.apply("a.ttml", withApp, mapOf(0 to LyricsVoiceEdit.VoiceTag.V2))
+        yes(AppMark.voicesEditedTtml(voiced), "LyricsVoiceEdit mantém")
+        yes(AppMark.voicesEditedTtml(Uncensor.apply(withApp, "Shit, nigga please").text), "Uncensor mantém")
+    }
+    test("LRC: [#:Voices edited] com/sem AppMark e BOM") {
+        val noMark = AppMark.markVoicesEditedLrc(LINE_LRC)
+        yes(noMark.startsWith("[#:Voices edited]\n") && AppMark.voicesEditedLrc(noMark) && !AppMark.voicesEditedLrc(LINE_LRC), "sem AppMark")
+        eq(AppMark.markVoicesEditedLrc(noMark), noMark, "idempotente sem AppMark")
+        val bomWithMark = AppMark.markVoicesEditedLrc("\uFEFF[re:TTML Downloader]\n$LINE_LRC")
+        yes(bomWithMark.startsWith("\uFEFF[re:TTML Downloader]\n[#:Voices edited]\n"), "BOM + AppMark")
+        yes(AppMark.inLrc(bomWithMark) && AppMark.voicesEditedLrc(bomWithMark), "detecta ambos com BOM")
+        eq(AppMark.markVoicesEditedLrc(bomWithMark), bomWithMark, "idempotente com BOM + AppMark")
+        eq(LrcInfo.of(bomWithMark).sync, LrcInfo.of(LINE_LRC).sync, "LrcInfo preservado")
+        eq(LyricsTimeline.parse("a.lrc", bomWithMark.toByteArray()).map { it.text }, LyricsTimeline.parse("a.lrc", LINE_LRC.toByteArray()).map { it.text }, "Timeline preservada")
+        yes(AppMark.voicesEditedLrc(LyricsShift.shiftLrc(bomWithMark, 100)), "LyricsShift mantém")
+        yes(AppMark.voicesEditedLrc(LyricsVoiceEdit.apply("a.lrc", bomWithMark, mapOf(0 to LyricsVoiceEdit.VoiceTag.V2))), "LyricsVoiceEdit mantém")
+    }
 }
 
 private fun testFormat() {

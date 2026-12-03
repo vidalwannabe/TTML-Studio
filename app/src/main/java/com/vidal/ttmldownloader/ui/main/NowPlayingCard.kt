@@ -339,7 +339,7 @@ private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long
                             "by app",
                             colors.primary.copy(alpha = 0.14f),
                             colors.primary,
-                            modifier = Modifier.semantics { contentDescription = "Downloaded by TTML Downloader" },
+                            modifier = Modifier.semantics { contentDescription = "Downloaded by Libretto Studio" },
                         )
                     }
                 }

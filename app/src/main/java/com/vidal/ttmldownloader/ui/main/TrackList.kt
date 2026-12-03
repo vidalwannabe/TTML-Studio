@@ -21,7 +21,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
@@ -37,6 +36,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -217,7 +217,6 @@ internal fun TrackList(
     library: Library,
     selectedKeys: Set<String>,
     filtered: Boolean,
-    searching: Boolean,
     byTags: Boolean,
     canSelect: Boolean,
     renderTick: Long,
@@ -361,12 +360,6 @@ internal fun TrackList(
         }
 
         itemsIndexed(flatItems, key = { _, it -> it.stableKey }, contentType = { _, it -> it.contentType }) { _, item ->
-            val animatePlacement = !searching && curtain == null
-            val rowModifier = if (animatePlacement) Modifier.animateItem(
-                fadeInSpec = null,
-                placementSpec = PLACE_SPEC,
-                fadeOutSpec = null,
-            ) else Modifier
             when (item) {
                 is FlatItem.Group, is FlatItem.Song -> {
                     RenderFlatRow(
@@ -383,7 +376,7 @@ internal fun TrackList(
                         onToggleSong = onToggleSong,
                         onToggleGroup = onToggleGroup,
                         onOpenLyrics = onOpenLyrics,
-                        modifier = rowModifier,
+                        modifier = Modifier,
                     )
                 }
                 is FlatItem.Curtain -> {
@@ -593,10 +586,10 @@ private fun GroupRow(
     val desc = "$title, $sub, " + (if (row.open) "expanded" else "collapsed") +
         (if (allSel) ", selected" else if (selCount > 0) ", $selCount selected" else "") + ". Long press to select"
 
-    val selFg = remember(colors.primaryContainer, colors.onPrimaryContainer) { contrastOn(colors.primaryContainer, colors.onPrimaryContainer) }
+    val selFg = remember(surfaces.selection, surfaces.onSelection) { contrastOn(surfaces.selection, surfaces.onSelection) }
     val baseBg = if (row.depth > 0) surfaces.cardChild else surfaces.card
     val selT by animateFloatAsState(if (allSel) 1f else 0f, motion.fastEffectsSpec(), label = "group sel")
-    val cardBg = if (selT == 0f) baseBg else if (selT == 1f) colors.primaryContainer else lerp(baseBg, colors.primaryContainer, selT)
+    val cardBg = if (selT == 0f) baseBg else if (selT == 1f) surfaces.selection else lerp(baseBg, surfaces.selection, selT)
     val titleColor = if (selT == 0f) colors.onSurface else if (selT == 1f) selFg else lerp(colors.onSurface, selFg, selT)
     val subTarget = selFg.copy(alpha = 0.78f)
     val subColor = if (selT == 0f) colors.onSurfaceVariant else if (selT == 1f) subTarget else lerp(colors.onSurfaceVariant, subTarget, selT)
@@ -604,6 +597,15 @@ private fun GroupRow(
     val chevronBgTarget = selFg.copy(alpha = 0.14f)
     val chevronBg = if (selT == 0f) surfaces.screen else if (selT == 1f) chevronBgTarget else lerp(surfaces.screen, chevronBgTarget, selT)
     val chevronFg = if (selT == 0f) colors.onSurfaceVariant else if (selT == 1f) selFg else lerp(colors.onSurfaceVariant, selFg, selT)
+
+    val minHeight = if (row.artist) 72.dp else 64.dp
+    val coverSize = when {
+        row.artist -> 52.dp
+        row.depth > 0 -> 44.dp
+        else -> 48.dp
+    }
+    val coverCorner = if (row.artist) 12.dp else 10.dp
+    val vPad = if (row.artist) 8.dp else 6.dp
 
     val gap by animateDpAsState(topGap, GROUP_GAP_SPEC, label = "group top gap")
     Box(modifier.fillMaxWidth().padding(start = (10 * row.depth).dp, top = gap.coerceAtLeast(0.dp))) {
@@ -617,9 +619,9 @@ private fun GroupRow(
             } else null,
             shapes = animatedGroupShapes(segIdx, segCount, big = 24.dp, small = 6.dp),
             colors = groupItemColors(cardBg),
-            contentPadding = PaddingValues(start = 10.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
+            contentPadding = PaddingValues(start = 10.dp, top = vPad, end = 12.dp, bottom = vPad),
             verticalAlignment = Alignment.CenterVertically,
-            leadingContent = { TrackCover(first, byTags, covers, size = 52.dp, corner = 12.dp) },
+            leadingContent = { TrackCover(first, byTags, covers, size = coverSize, corner = coverCorner) },
             supportingContent = {
                 Column {
                     Text(
@@ -668,8 +670,8 @@ private fun GroupRow(
                                 sig == "all" -> {
                                     Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = selFg, modifier = Modifier.size(22.dp))
                                 }
-                                sig.startsWith("sel") -> StatusPill("${sig.removePrefix("sel")} selected", colors.primaryContainer, selFg)
-                                sig == "dl" -> StatusPill("Downloading", colors.primaryContainer, selFg)
+                                sig.startsWith("sel") -> StatusPill("${sig.removePrefix("sel")} selected", surfaces.selection, selFg)
+                                sig == "dl" -> StatusPill("Downloading", colors.primaryContainer, contrastOn(colors.primaryContainer, colors.onPrimaryContainer))
                                 sig.startsWith("err") -> StatusPill("${sig.removePrefix("err")} errors", colors.errorContainer, colors.error)
                             }
                         }
@@ -692,7 +694,7 @@ private fun GroupRow(
                     }
                 }
             },
-            modifier = Modifier.height(72.dp).semantics { contentDescription = desc },
+            modifier = Modifier.heightIn(min = minHeight).semantics { contentDescription = desc },
         ) {
             Text(
                 title,
@@ -735,13 +737,13 @@ private fun SongRow(
     val instrumental = !t.hasLyrics && (t.instrumental || t.state == State.INSTRUMENTAL)
     val desc = "${t.shownTitle}, $statusDesc" + (if (isSelected) ", selected" else "") + ". Tap to open lyrics. Long press to select"
 
-    val selFg = remember(colors.primaryContainer, colors.onPrimaryContainer) { contrastOn(colors.primaryContainer, colors.onPrimaryContainer) }
+    val selFg = remember(surfaces.selection, surfaces.onSelection) { contrastOn(surfaces.selection, surfaces.onSelection) }
     val baseBg = if (depth > 0) surfaces.cardChild else surfaces.card
     val selT by animateFloatAsState(if (isSelected) 1f else 0f, motion.fastEffectsSpec(), label = "song sel")
-    val cardBg = if (selT == 0f) baseBg else if (selT == 1f) colors.primaryContainer else lerp(baseBg, colors.primaryContainer, selT)
+    val cardBg = if (selT == 0f) baseBg else if (selT == 1f) surfaces.selection else lerp(baseBg, surfaces.selection, selT)
     val titleColor = if (selT == 0f) colors.onSurface else if (selT == 1f) selFg else lerp(colors.onSurface, selFg, selT)
     val unSelStatusFg = if (t.state == State.PENDING) colors.onSurfaceVariant else badgeFg
-    val selStatusFg = if (t.state == State.PENDING) selFg.copy(alpha = 0.8f) else contrastOn(colors.primaryContainer, badgeFg)
+    val selStatusFg = if (t.state == State.PENDING) selFg.copy(alpha = 0.8f) else contrastOn(surfaces.selection, badgeFg)
     val statusColor = if (selT == 0f) unSelStatusFg else if (selT == 1f) selStatusFg else lerp(unSelStatusFg, selStatusFg, selT)
     val formattedTitle = remember(t.key, t.shownTitle, t.media?.number) { songTitle(t) }
 
@@ -756,15 +758,15 @@ private fun SongRow(
             } else null,
             shapes = songGroupShapes(segIdx, segCount, big = 18.dp, small = 6.dp),
             colors = groupItemColors(cardBg),
-            contentPadding = PaddingValues(start = 12.dp, top = 10.dp, end = 12.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.Top,
+            contentPadding = PaddingValues(start = 10.dp, top = 6.dp, end = 10.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
             leadingContent = {
                 val bg = if (selT == 0f) badgeBg else if (selT == 1f) colors.primary else lerp(badgeBg, colors.primary, selT)
                 val fg = if (selT == 0f) badgeFg else if (selT == 1f) colors.onPrimary else lerp(badgeFg, colors.onPrimary, selT)
                 val badgeState = if (isSelected) "sel" else t.state.name
                 Box(
                     Modifier
-                        .size(34.dp)
+                        .size(30.dp)
                         .background(bg, CircleShape)
                         .semantics { contentDescription = statusDesc },
                     contentAlignment = Alignment.Center,
@@ -775,67 +777,64 @@ private fun SongRow(
                         label = "song badge",
                     ) { st ->
                         when {
-                            st == "sel" -> Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
-                            st == State.WORKING.name -> LoadingIndicator(modifier = Modifier.size(20.dp), color = fg)
-                            else -> Icon(painterResource(iconRes), contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
+                            st == "sel" -> Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+                            st == State.WORKING.name -> LoadingIndicator(modifier = Modifier.size(18.dp), color = fg)
+                            else -> Icon(painterResource(iconRes), contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
             },
-            supportingContent = if (t.status.isNotEmpty() || t.hasLyrics || instrumental) {
-                {
-                    Column {
-                        if (t.status.isNotEmpty()) {
-                            AnimatedContent(
-                                targetState = t.status,
-                                transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
-                                label = "song status",
-                            ) { st ->
-                                Text(
-                                    st,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                                    color = statusColor,
-                                    maxLines = 3,
-                                )
-                            }
+            supportingContent = null,
+            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = desc },
+        ) {
+            Column {
+                Text(
+                    formattedTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
+                    color = titleColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (t.status.isNotEmpty()) {
+                    AnimatedContent(
+                        targetState = t.status,
+                        transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) },
+                        label = "song status",
+                    ) { st ->
+                        Text(
+                            st,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
+                            color = statusColor,
+                            maxLines = 3,
+                        )
+                    }
+                }
+                if (t.hasLyrics || instrumental) {
+                    FlowRow(
+                        modifier = Modifier.padding(top = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (t.ttmlId != null) {
+                            SongLyricPill(formatLabel(t.ttmlName, "TTML"), "TTML", t.ttmlFacts)
                         }
-                        if (t.hasLyrics || instrumental) {
-                            FlowRow(
-                                modifier = Modifier.padding(top = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (t.ttmlId != null) {
-                                    SongLyricPill(formatLabel(t.ttmlName, "TTML"), "TTML", t.ttmlFacts)
-                                }
-                                if (t.lrcId != null) {
-                                    SongLyricPill(formatLabel(t.lrcName, "LRC"), "LRC", t.lrcFacts)
-                                }
-                                if (instrumental) {
-                                    StatusPill("Instrumental", tones.pinkContainer, tones.pink)
-                                }
-                                if (t.byApp) {
-                                    StatusPill(
-                                        "by app",
-                                        colors.primary.copy(alpha = 0.12f),
-                                        contrastOn(cardBg, colors.primary),
-                                        modifier = Modifier.semantics { contentDescription = "Downloaded by TTML Downloader" },
-                                    )
-                                }
-                            }
+                        if (t.lrcId != null) {
+                            SongLyricPill(formatLabel(t.lrcName, "LRC"), "LRC", t.lrcFacts)
+                        }
+                        if (instrumental) {
+                            SongMiniPill("Instrumental", tones.pinkContainer, tones.pink)
+                        }
+                        if (t.byApp) {
+                            SongMiniPill(
+                                "by app",
+                                colors.primary.copy(alpha = 0.12f),
+                                contrastOn(cardBg, colors.primary),
+                                modifier = Modifier.semantics { contentDescription = "Downloaded by Libretto Studio" },
+                            )
                         }
                     }
                 }
-            } else null,
-            modifier = Modifier.semantics { contentDescription = desc },
-        ) {
-            Text(
-                formattedTitle,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                color = titleColor,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            }
         }
     }
 }
@@ -897,6 +896,19 @@ private fun songGroupShapes(segIdx: Int, segCount: Int, big: Dp, small: Dp): Lis
     }
 }
 
+@Composable
+private fun SongMiniPill(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
+    Surface(shape = CircleShape, color = container, modifier = modifier) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+            color = content,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SongLyricPill(format: String, kind: String, facts: Track.Facts?) {
@@ -905,13 +917,13 @@ private fun SongLyricPill(format: String, kind: String, facts: Track.Facts?) {
     val motion = MaterialTheme.motionScheme
     val (targetBg, targetFg) = syncColors(facts, colors.onSurfaceVariant, surfaces.inset)
     val sync = syncLabel(facts, kind)
-    val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
+    val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp)
     val initiallyLoaded = remember { facts != null }
 
     if (initiallyLoaded && sync != null) {
         Surface(shape = CircleShape, color = targetBg) {
             Row(
-                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = targetFg)
@@ -929,7 +941,7 @@ private fun SongLyricPill(format: String, kind: String, facts: Track.Facts?) {
         Row(
             Modifier
                 .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 7.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg)

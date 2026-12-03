@@ -1,7 +1,6 @@
 package com.vidal.ttmldownloader.ui.main
 
 import android.view.HapticFeedbackConstants
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -49,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconButtonShapes
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SelectableDropdownMenuItem
@@ -57,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,9 +78,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -168,17 +174,42 @@ internal fun PinnedLibraryHeader(
                 modifier = Modifier.size(40.dp),
             )
             Spacer(Modifier.width(12.dp))
-            BasicText(
-                "Libretto Studio",
-                style = MaterialTheme.typography.displaySmallEmphasized.copy(
-                    fontFamily = LocalAppFonts.current.displayItalic,
-                    color = colors.onSurface,
-                    letterSpacing = (-0.01).em,
-                ),
-                maxLines = 1,
-                autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = 26.sp, stepSize = 1.sp),
-                modifier = Modifier.weight(1f),
+            val tightLineHeight = LineHeightStyle(
+                alignment = LineHeightStyle.Alignment.Proportional,
+                trim = LineHeightStyle.Trim.Both,
             )
+            Column(
+                Modifier.weight(1f).height(40.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                BasicText(
+                    "Libretto Studio",
+                    style = MaterialTheme.typography.displaySmallEmphasized.copy(
+                        fontFamily = LocalAppFonts.current.displayItalic,
+                        color = colors.onSurface,
+                        letterSpacing = (-0.01).em,
+                        lineHeight = 1.0.em,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeightStyle = tightLineHeight,
+                    ),
+                    maxLines = 1,
+                    autoSize = TextAutoSize.StepBased(minFontSize = 15.sp, maxFontSize = 22.sp, stepSize = 0.5.sp),
+                )
+                BasicText(
+                    "Lyrics fetcher & editor",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.Normal,
+                        fontStyle = FontStyle.Normal,
+                        color = colors.onSurfaceVariant,
+                        lineHeight = 1.0.em,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeightStyle = tightLineHeight,
+                    ),
+                    maxLines = 1,
+                    autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 12.sp, stepSize = 0.5.sp),
+                )
+            }
             Spacer(Modifier.width(10.dp))
             HeaderButtonGroup(
                 hasFolders = hasFolders,
@@ -463,61 +494,63 @@ private fun SortDropdownMenu(
         containerColor = surfaces.card,
         modifier = Modifier.width(272.dp),
     ) {
-        Surface(
-            shape = CircleShape,
-            color = surfaces.inset,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-            val iAsc = remember { MutableInteractionSource() }
-            val iDesc = remember { MutableInteractionSource() }
-            val dirColors = ToggleButtonDefaults.colors(
-                containerColor = Color.Transparent,
-                contentColor = colors.onSurfaceVariant,
-                checkedContainerColor = colors.secondaryContainer,
-                checkedContentColor = colors.onSecondaryContainer,
-            )
-            ButtonGroup(
-                overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
-                expandedRatio = 0f,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.fillMaxWidth().padding(4.dp),
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            Surface(
+                shape = CircleShape,
+                color = surfaces.inset,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
-                customItem(
-                    buttonGroupContent = {
-                        ToggleButton(
-                            checked = ascending,
-                            onCheckedChange = { if (!ascending) onToggleDir(true) },
-                            shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                            colors = dirColors,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                            interactionSource = iAsc,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_arrow_up), contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Ascending", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp), maxLines = 1)
-                        }
-                    },
-                    menuContent = {},
+                val iAsc = remember { MutableInteractionSource() }
+                val iDesc = remember { MutableInteractionSource() }
+                val dirColors = ToggleButtonDefaults.colors(
+                    containerColor = Color.Transparent,
+                    contentColor = colors.onSurfaceVariant,
+                    checkedContainerColor = surfaces.selection,
+                    checkedContentColor = surfaces.onSelection,
                 )
-                customItem(
-                    buttonGroupContent = {
-                        ToggleButton(
-                            checked = !ascending,
-                            onCheckedChange = { if (ascending) onToggleDir(false) },
-                            shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                            colors = dirColors,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                            interactionSource = iDesc,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_arrow_down), contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Descending", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp), maxLines = 1)
-                        }
-                    },
-                    menuContent = {},
-                )
+                ButtonGroup(
+                    overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+                    expandedRatio = 0f,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(3.dp),
+                ) {
+                    customItem(
+                        buttonGroupContent = {
+                            ToggleButton(
+                                checked = ascending,
+                                onCheckedChange = { if (!ascending) onToggleDir(true) },
+                                shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                                colors = dirColors,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                interactionSource = iAsc,
+                                modifier = Modifier.weight(1f).height(36.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_arrow_up), contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Ascending", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp), maxLines = 1)
+                            }
+                        },
+                        menuContent = {},
+                    )
+                    customItem(
+                        buttonGroupContent = {
+                            ToggleButton(
+                                checked = !ascending,
+                                onCheckedChange = { if (ascending) onToggleDir(false) },
+                                shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                                colors = dirColors,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                interactionSource = iDesc,
+                                modifier = Modifier.weight(1f).height(36.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_arrow_down), contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Descending", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp), maxLines = 1)
+                            }
+                        },
+                        menuContent = {},
+                    )
+                }
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -534,9 +567,9 @@ private fun SortDropdownMenu(
                 selectedLeadingIcon = { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(20.dp)) },
                 colors = MenuDefaults.selectableItemColors(
                     containerColor = Color.Transparent,
-                    selectedContainerColor = colors.secondaryContainer,
-                    selectedTextColor = colors.onSecondaryContainer,
-                    selectedLeadingIconColor = colors.onSecondaryContainer,
+                    selectedContainerColor = surfaces.selection,
+                    selectedTextColor = surfaces.onSelection,
+                    selectedLeadingIconColor = surfaces.onSelection,
                 ),
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
             )

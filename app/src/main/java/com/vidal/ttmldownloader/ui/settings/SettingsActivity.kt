@@ -179,9 +179,9 @@ class SettingsActivity : ComponentActivity() {
         commit()
     }
 
-    /** Resposta ao pedido de acesso às músicas ("Group using tags"). Negado: a chave volta a desligar. */
+    /** Resposta ao pedido de acesso às músicas ("Use MediaStore"). Negado: a chave volta a desligar. */
     private val tagsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (!ok) toast("Group using tags needs access to your music files.")
+        if (!ok) toast("Use MediaStore needs access to your music files.")
         byTags = ok
         commit()
     }
@@ -557,9 +557,9 @@ class SettingsActivity : ComponentActivity() {
                                 selectedLeadingIcon = { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(20.dp)) },
                                 colors = MenuDefaults.selectableItemColors(
                                     containerColor = Color.Transparent,
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    selectedContainerColor = surfaces.selection,
+                                    selectedTextColor = surfaces.onSelection,
+                                    selectedLeadingIconColor = surfaces.onSelection,
                                 ),
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                             )
@@ -730,7 +730,7 @@ class SettingsActivity : ComponentActivity() {
             // Cartão próprio no mesmo grupo das pastas (como lrc.red e LRCLIB em Sources)
             item { shapes ->
                 SwitchRow(
-                    "Group using tags",
+                    "Use MediaStore",
                     byTags,
                     shapes,
                     AnnotatedString("Group the list by the artist and album tags of your songs, read from Android's music index (MediaStore). Off: one group per folder."),
@@ -814,7 +814,7 @@ class SettingsActivity : ComponentActivity() {
             onDismissRequest = { close(); switchNowPlaying(false) },
             title = { Text("Allow notification access") },
             text = {
-                Text("Android only shares what other apps are playing with apps that have notification access. TTML Downloader doesn't read your notifications.\n\nIf Android says the setting is restricted, open App info, tap ⋮ and choose Allow restricted settings, then try again.")
+                Text("Android only shares what other apps are playing with apps that have notification access. Libretto Studio doesn't read your notifications.\n\nIf Android says the setting is restricted, open App info, tap ⋮ and choose Allow restricted settings, then try again.")
             },
             confirmButton = {
                 TextButton(onClick = { close(); npPending = true; NowPlaying.openSettings(this) }, shapes = ButtonDefaults.shapes()) { Text("Open settings") }
