@@ -13,8 +13,8 @@ android {
         applicationId = "com.vidal.ttmldownloader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 88
-        versionName = "4.154"
+        versionCode = 89
+        versionName = "4.166"
         resValue("string", "app_name", "Libretto Studio")
         // Branch compose: sem Auto update (o release da main instalaria o app antigo). No merge, true
         buildConfigField("boolean", "UPDATES", "false")

@@ -78,7 +78,9 @@ import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 internal class NowPlayingCardState(
     val visible: Boolean,
@@ -94,8 +96,13 @@ internal fun rememberNowPlayingCardState(
     renderTick: Long,
 ): NowPlayingCardState {
     var dismissedKey by remember { mutableStateOf<String?>(null) }
-    val matched = remember(nowPlaying?.key, tracks) {
-        nowPlaying?.let { NowPlaying.match(it, tracks) }
+    val matched by produceState<Track?>(initialValue = null, nowPlaying?.key, tracks) {
+        val np = nowPlaying
+        if (np == null || tracks.isEmpty()) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) { NowPlaying.match(np, tracks) }
     }
     LaunchedEffect(nowPlaying?.key) {
         if (nowPlaying != null && nowPlaying.key != dismissedKey) dismissedKey = null
@@ -288,7 +295,7 @@ private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long
             track.hasLyrics -> listOf(
                 track.ttmlId != null, track.ttmlName, track.ttmlFacts?.sync, track.ttmlFacts?.unknown, track.ttmlFacts?.converted,
                 track.lrcId != null, track.lrcName, track.lrcFacts?.sync, track.lrcFacts?.unknown, track.lrcFacts?.converted,
-                track.byApp,
+                track.byApp, track.voicesEdited,
             ).joinToString("|")
             track.instrumental || track.state == State.INSTRUMENTAL -> "instr"
             else -> "none"
@@ -342,6 +349,9 @@ private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long
                             modifier = Modifier.semantics { contentDescription = "Downloaded by Libretto Studio" },
                         )
                     }
+                    if (track.voicesEdited) {
+                        EditedPill(colors.primary.copy(alpha = 0.14f), colors.primary)
+                    }
                 }
             }
         }
@@ -372,9 +382,9 @@ internal fun syncLabel(facts: Track.Facts?, kind: String): String? = when {
     facts.unknown -> "Unknown format"
     else -> {
         val base = when (facts.sync) {
-            Sync.WORD -> "Word sync"
-            Sync.LINE -> "Line sync"
-            Sync.NONE -> "Plain lyrics"
+            Sync.WORD -> "Word"
+            Sync.LINE -> "Line"
+            Sync.NONE -> "Plain"
         }
         if (facts.converted) "$base  ·  Converted to $kind" else base
     }
@@ -407,6 +417,19 @@ internal fun StatusPill(text: String, container: Color, content: Color, modifier
                 color = content,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+@Composable
+internal fun EditedPill(container: Color, content: Color, modifier: Modifier = Modifier) {
+    Surface(
+        shape = CircleShape,
+        color = container,
+        modifier = modifier.size(pillHeight()).semantics { contentDescription = "Voices edited" },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = content, modifier = Modifier.size(13.dp))
         }
     }
 }

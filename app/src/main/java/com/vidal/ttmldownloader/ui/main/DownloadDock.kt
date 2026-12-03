@@ -20,10 +20,13 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -84,12 +87,13 @@ import com.vidal.ttmldownloader.ui.theme.SmartReplaceButton
 import java.text.NumberFormat
 import kotlin.math.roundToInt
 
-internal enum class Panel { NONE, PROGRESS, REPORT }
+internal enum class Panel { NONE, PROGRESS, REPORT, PICKER }
 private enum class TopSlot { NONE, PROGRESS, SELECTION }
 
 /**
- * Cartão flutuante preso embaixo da tela: mostra o progresso do download, o relatório da rodada
- * e a fileira de botões (Download/Stop, Pause/Resume e lixeira).
+ * Cartão flutuante preso embaixo da tela: mostra o progresso do download, o relatório da rodada,
+ * o seletor de letra (quando a música tem TTML e LRC) e a fileira de botões (Download/Stop,
+ * Pause/Resume e lixeira).
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -98,6 +102,7 @@ internal fun DownloadDock(
     selectedCount: Int,
     jobState: JobState,
     reportCat: String?,
+    lyricsPick: Track?,
     byTags: Boolean,
     covers: CoverLoader,
     nf: NumberFormat,
@@ -109,6 +114,8 @@ internal fun DownloadDock(
     onDeleteLyrics: () -> Unit,
     onSelectReportCat: (String?) -> Unit,
     onCloseReport: () -> Unit,
+    onCloseLyricsPick: () -> Unit,
+    onPickLyricsFile: (Track, String, String) -> Unit,
     onOpenPreview: (Track) -> Unit,
     onClearSelection: () -> Unit,
     onSelectAll: () -> Unit,
@@ -124,6 +131,7 @@ internal fun DownloadDock(
     val running = jobState.running
     val rawPanelMode = when {
         running -> Panel.PROGRESS
+        lyricsPick != null -> Panel.PICKER
         jobState.finished -> Panel.REPORT
         else -> Panel.NONE
     }
@@ -133,16 +141,19 @@ internal fun DownloadDock(
     var lastPanelMode by remember { mutableStateOf(rawPanelMode) }
     var lastSelectedCount by remember { mutableIntStateOf(selectedCount) }
     var lastRunning by remember { mutableStateOf(running) }
+    var lastLyricsPick by remember { mutableStateOf(lyricsPick) }
     SideEffect {
         if (visible) {
             lastPanelMode = rawPanelMode
             lastSelectedCount = selectedCount
             lastRunning = running
+            if (lyricsPick != null) lastLyricsPick = lyricsPick
         }
     }
     val panelMode = if (visible) rawPanelMode else lastPanelMode
     val shownSelected = if (visible) selectedCount else lastSelectedCount
     val effRunning = if (visible) running else lastRunning
+    val shownLyricsPick = if (visible && lyricsPick != null) lyricsPick else lastLyricsPick
 
     var displaySelected by remember { mutableIntStateOf(shownSelected.coerceAtLeast(1)) }
     SideEffect {
@@ -160,7 +171,7 @@ internal fun DownloadDock(
             onDispose { onHeightChanged(0) }
         }
         val dockBg by animateColorAsState(
-            targetValue = if (panelMode == Panel.REPORT) surfaces.dock else colors.primaryContainer,
+            targetValue = if (panelMode == Panel.REPORT || panelMode == Panel.PICKER) surfaces.dock else colors.primaryContainer,
             animationSpec = tween(180),
             label = "dock bg",
         )
@@ -178,18 +189,23 @@ internal fun DownloadDock(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Box(Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = dockBottomPad)) {
+                    val contentKind = when (panelMode) {
+                        Panel.REPORT -> 1
+                        Panel.PICKER -> 2
+                        else -> 0
+                    }
                     AnimatedContent(
-                        targetState = panelMode == Panel.REPORT,
-                        // O relatório começa a aparecer enquanto o progresso ainda some; SizeTransform faz o contorno e a sombra acompanharem juntos
+                        targetState = contentKind,
+                        // O conteúdo novo entra enquanto o anterior sai; SizeTransform faz contorno e sombra acompanharem
                         transitionSpec = {
                             (fadeIn(tween(160, delayMillis = 40)) togetherWith fadeOut(tween(90)))
                                 .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
                         },
                         contentAlignment = Alignment.TopCenter,
                         label = "dock report switch",
-                    ) { isReport ->
-                        if (isReport) {
-                            RoundReportContent(
+                    ) { kind ->
+                        when (kind) {
+                            1 -> RoundReportContent(
                                 jobState = jobState,
                                 reportCat = reportCat,
                                 byTags = byTags,
@@ -199,7 +215,14 @@ internal fun DownloadDock(
                                 onCloseReport = onCloseReport,
                                 onOpenPreview = onOpenPreview,
                             )
-                        } else {
+                            2 -> if (shownLyricsPick != null) {
+                                LyricsFilePickerContent(
+                                    track = shownLyricsPick,
+                                    onClose = onCloseLyricsPick,
+                                    onPickFile = { id, name -> onPickLyricsFile(shownLyricsPick, id, name) },
+                                )
+                            }
+                            else -> {
                             val topSlot = when {
                                 panelMode == Panel.PROGRESS -> TopSlot.PROGRESS
                                 shownSelected > 0 && !effRunning -> TopSlot.SELECTION
@@ -246,6 +269,100 @@ internal fun DownloadDock(
                                     onPauseClick = onTogglePause,
                                     onDeleteClick = onDeleteLyrics,
                                 )
+                            }
+                        }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun LyricsFilePickerContent(
+    track: Track,
+    onClose: () -> Unit,
+    onPickFile: (String, String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val view = LocalView.current
+
+    data class Option(val id: String, val fileName: String, val format: String, val kind: String, val facts: Track.Facts?)
+
+    val options = buildList {
+        track.ttmlId?.let { id ->
+            add(Option(id, track.ttmlFile, formatLabel(track.ttmlName, "TTML"), "TTML", track.ttmlFacts))
+        }
+        track.lrcId?.let { id ->
+            add(Option(id, track.lrcFile, formatLabel(track.lrcName, "LRC"), "LRC", track.lrcFacts))
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().padding(start = 6.dp, top = 4.dp, end = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(32.dp).background(surfaces.inset, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_lyrics), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    track.shownTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text("Choose lyrics file", style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), color = colors.onSurfaceVariant)
+            }
+            IconButton(
+                onClick = onClose,
+                shapes = IconButtonDefaults.shapes(),
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_close), contentDescription = "Close", tint = colors.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (opt in options) {
+                Surface(
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onPickFile(opt.id, opt.fileName)
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = surfaces.inset,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Text(
+                            opt.fileName,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        FlowRow(
+                            modifier = Modifier.padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val (bg, fg) = syncColors(opt.facts, colors.onSurfaceVariant, surfaces.card)
+                            LyricPillBadge(opt.format, syncLabel(opt.facts, opt.kind), bg, fg)
+                            if (opt.facts?.byApp == true) {
+                                StatusPill(
+                                    "by app",
+                                    colors.primary.copy(alpha = 0.12f),
+                                    colors.primary,
+                                    modifier = Modifier.semantics { contentDescription = "Downloaded by Libretto Studio" },
+                                )
+                            }
+                            if (opt.facts?.voicesEdited == true) {
+                                EditedPill(colors.primary.copy(alpha = 0.12f), colors.primary)
                             }
                         }
                     }

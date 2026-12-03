@@ -25,6 +25,10 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.Interaction
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,13 +64,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,8 +111,15 @@ import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import com.vidal.ttmldownloader.ui.theme.groupItemColors
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job as CoroutineJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
 
 private const val CURTAIN_MAX_CHILDREN = 24
 
@@ -238,9 +252,12 @@ internal fun TrackList(
 
     var curtain by remember { mutableStateOf<ActiveCurtain?>(null) }
     var curtainSeq by remember { mutableLongStateOf(0L) }
+    var autoScrolling by remember { mutableStateOf(false) }
+    var scrollToGroupKey by remember { mutableStateOf<String?>(null) }
+    var scrollToGroupToken by remember { mutableLongStateOf(0L) }
     LaunchedEffect(listResetTick) { curtain = null }
     LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress && curtain != null) curtain = null
+        if (listState.isScrollInProgress && !autoScrolling && curtain != null) curtain = null
     }
 
     fun handleToggleOpen(key: String) {
@@ -253,6 +270,10 @@ internal fun TrackList(
                 val sessionId = if (curtain?.key == key) curtain!!.sessionId else nextToken
                 ActiveCurtain(key, opening, closingChildren, nextToken, sessionId)
             } else null
+            if (opening && (!byTags || node.row.artist)) {
+                scrollToGroupKey = key
+                scrollToGroupToken++
+            }
         }
         onToggleOpen(key)
     }
@@ -313,6 +334,34 @@ internal fun TrackList(
             }
         }
         out
+    }
+
+    LaunchedEffect(scrollToGroupToken) {
+        if (scrollToGroupToken == 0L) return@LaunchedEffect
+        val key = scrollToGroupKey ?: return@LaunchedEffect
+        withFrameNanos { }
+        val flatIdx = flatItems.indexOfFirst { it.stableKey == "g:$key" }
+        if (flatIdx < 0) return@LaunchedEffect
+        val targetIndex = 1 + flatIdx
+        val gapOffset = if (flatIdx == 0) 0 else with(density) { 10.dp.roundToPx() }
+        autoScrolling = true
+        try {
+            val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
+            if (visible != null) {
+                val delta = (visible.offset + gapOffset).toFloat()
+                if (abs(delta) > 1f) {
+                    listState.animateScrollBy(delta, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow))
+                }
+                val after = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
+                if (after != null && after.offset + gapOffset > 4 && listState.canScrollForward) {
+                    listState.animateScrollBy((after.offset + gapOffset).toFloat(), spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
+                }
+            } else {
+                listState.animateScrollToItem(targetIndex, gapOffset)
+            }
+        } finally {
+            autoScrolling = false
+        }
     }
 
     LazyColumn(
@@ -517,6 +566,65 @@ private fun segmentPair(connectPrev: Boolean, connectNext: Boolean): Pair<Int, I
     else -> 2 to 3
 }
 
+private class DelayedPressInteractionSource(
+    private val scope: CoroutineScope,
+    var delayMs: Long,
+) : MutableInteractionSource {
+    private val _interactions = MutableSharedFlow<Interaction>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    override val interactions: Flow<Interaction> = _interactions
+    private var pendingPress: PressInteraction.Press? = null
+    private var pressJob: CoroutineJob? = null
+    private val forwarded = HashSet<PressInteraction.Press>()
+
+    override suspend fun emit(interaction: Interaction) {
+        when (interaction) {
+            is PressInteraction.Press -> {
+                pressJob?.cancel()
+                pendingPress = interaction
+                if (delayMs <= 0L) {
+                    pendingPress = null
+                    forwarded += interaction
+                    _interactions.emit(interaction)
+                } else {
+                    pressJob = scope.launch {
+                        delay(delayMs)
+                        if (pendingPress === interaction) {
+                            pendingPress = null
+                            forwarded += interaction
+                            _interactions.emit(interaction)
+                        }
+                    }
+                }
+            }
+            is PressInteraction.Release -> {
+                if (pendingPress === interaction.press) {
+                    pressJob?.cancel()
+                    pendingPress = null
+                } else if (forwarded.remove(interaction.press)) {
+                    _interactions.emit(interaction)
+                }
+            }
+            is PressInteraction.Cancel -> {
+                if (pendingPress === interaction.press) {
+                    pressJob?.cancel()
+                    pendingPress = null
+                } else if (forwarded.remove(interaction.press)) {
+                    _interactions.emit(interaction)
+                }
+            }
+            else -> _interactions.emit(interaction)
+        }
+    }
+
+    override fun tryEmit(interaction: Interaction): Boolean {
+        scope.launch { emit(interaction) }
+        return true
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun GroupRow(
@@ -607,6 +715,10 @@ private fun GroupRow(
     val coverCorner = if (row.artist) 12.dp else 10.dp
     val vPad = if (row.artist) 8.dp else 6.dp
 
+    val scope = rememberCoroutineScope()
+    val interactionSource = remember(scope) { DelayedPressInteractionSource(scope, delayMs = 200L) }
+    SideEffect { interactionSource.delayMs = if (selecting) 0L else 200L }
+
     val gap by animateDpAsState(topGap, GROUP_GAP_SPEC, label = "group top gap")
     Box(modifier.fillMaxWidth().padding(start = (10 * row.depth).dp, top = gap.coerceAtLeast(0.dp))) {
         SegmentedListItem(
@@ -617,6 +729,7 @@ private fun GroupRow(
                     onToggleGroup()
                 }
             } else null,
+            interactionSource = interactionSource,
             shapes = animatedGroupShapes(segIdx, segCount, big = 24.dp, small = 6.dp),
             colors = groupItemColors(cardBg),
             contentPadding = PaddingValues(start = 10.dp, top = vPad, end = 12.dp, bottom = vPad),
@@ -824,13 +937,20 @@ private fun SongRow(
                         if (instrumental) {
                             SongMiniPill("Instrumental", tones.pinkContainer, tones.pink)
                         }
-                        if (t.byApp) {
-                            SongMiniPill(
-                                "by app",
-                                colors.primary.copy(alpha = 0.12f),
-                                contrastOn(cardBg, colors.primary),
-                                modifier = Modifier.semantics { contentDescription = "Downloaded by Libretto Studio" },
-                            )
+                        if (t.byApp || t.voicesEdited) {
+                            val markBg = colors.primary.copy(alpha = 0.12f)
+                            val markFg = contrastOn(cardBg, colors.primary)
+                            if (t.byApp) {
+                                SongMiniPill(
+                                    "by app",
+                                    markBg,
+                                    markFg,
+                                    modifier = Modifier.semantics { contentDescription = "Downloaded by Libretto Studio" },
+                                )
+                            }
+                            if (t.voicesEdited) {
+                                SongEditPill(markBg, markFg)
+                            }
                         }
                     }
                 }
@@ -897,15 +1017,32 @@ private fun songGroupShapes(segIdx: Int, segCount: Int, big: Dp, small: Dp): Lis
 }
 
 @Composable
+private fun songPillHeight(): Dp = with(LocalDensity.current) { 16.sp.toDp() } + 4.dp
+
+@Composable
 private fun SongMiniPill(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
-    Surface(shape = CircleShape, color = container, modifier = modifier) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-            color = content,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-        )
+    Surface(shape = CircleShape, color = container, modifier = modifier.height(songPillHeight())) {
+        Box(Modifier.padding(horizontal = 7.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                color = content,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SongEditPill(container: Color, content: Color, modifier: Modifier = Modifier) {
+    Surface(
+        shape = CircleShape,
+        color = container,
+        modifier = modifier.size(songPillHeight()).semantics { contentDescription = "Voices edited" },
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = content, modifier = Modifier.size(12.dp))
+        }
     }
 }
 
@@ -921,9 +1058,9 @@ private fun SongLyricPill(format: String, kind: String, facts: Track.Facts?) {
     val initiallyLoaded = remember { facts != null }
 
     if (initiallyLoaded && sync != null) {
-        Surface(shape = CircleShape, color = targetBg) {
+        Surface(shape = CircleShape, color = targetBg, modifier = Modifier.height(songPillHeight())) {
             Row(
-                Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                Modifier.padding(horizontal = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = targetFg)
@@ -937,11 +1074,11 @@ private fun SongLyricPill(format: String, kind: String, facts: Track.Facts?) {
     val bg by animateColorAsState(targetBg, motion.fastEffectsSpec(), label = "lyric pill bg")
     val fg by animateColorAsState(targetFg, motion.fastEffectsSpec(), label = "lyric pill fg")
 
-    Surface(shape = CircleShape, color = bg) {
+    Surface(shape = CircleShape, color = bg, modifier = Modifier.height(songPillHeight())) {
         Row(
             Modifier
                 .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
-                .padding(horizontal = 7.dp, vertical = 2.dp),
+                .padding(horizontal = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = fg)

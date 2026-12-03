@@ -3,15 +3,15 @@ package com.vidal.ttmldownloader.model
 import com.vidal.ttmldownloader.lyrics.Sync
 
 /**
- * Filtro da lista. All, With lyrics e Missing valem um por vez ([exclusive]); os outros podem ser
- * escolhidos juntos: os do mesmo [group] somam (TTML ou LRC) e grupos diferentes se cruzam (TTML e
- * Word-synced = os TTML com tempo por palavra).
+ * Filtro da lista. All, With lyrics, Missing e Instrumental valem um por vez ([exclusive]); os
+ * outros podem ser escolhidos juntos: os do mesmo [group] somam (TTML ou LRC) e grupos diferentes
+ * se cruzam (TTML e Word = os TTML com tempo por palavra).
  * [slow]: depende de abrir as letras ([TrackInfoReader]); até a leitura terminar, o chip mostra um
  * indicador de carregamento. [hideEmpty]: o chip some quando não há nenhuma música.
  */
 class Filter(val key: String, val label: String, val slow: Boolean = false, val hideEmpty: Boolean = false, val group: String = key, val test: (Track) -> Boolean) {
-    /** All, With lyrics e Missing: um por vez, sem combinar com os outros. */
-    val exclusive get() = key == "all" || key == "with" || key == "missing"
+    /** All, With lyrics, Missing e Instrumental: um por vez, sem combinar com os outros. */
+    val exclusive get() = key == "all" || key == "with" || key == "missing" || key == "instrumental"
 
     companion object {
         val ALL = Filter("all", "All") { true }

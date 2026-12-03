@@ -14,6 +14,7 @@ import com.vidal.ttmldownloader.model.Track
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
 
 /**
  * Carrega as capas dos álbuns para a lista, pequenas e em segundo plano. Usa a imagem da pasta
@@ -45,24 +46,13 @@ class CoverLoader(context: Context, private val sizePx: Int) {
         /** Álbuns sem capa nenhuma (para não tentar de novo a cada rolagem). */
         private val missing = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         private val inFlight = java.util.concurrent.ConcurrentHashMap<String, Any>()
-        private val pool = Executors.newFixedThreadPool(2)
+        private fun bgFactory(name: String, priority: Int = android.os.Process.THREAD_PRIORITY_BACKGROUND) = ThreadFactory { r ->
+            Thread({ android.os.Process.setThreadPriority(priority); r.run() }, name)
+        }
+        private val pool = Executors.newFixedThreadPool(2, bgFactory("cover-load"))
 
         /** Tamanho das capas da lista (52 dp), o mesmo da MainActivity. */
         fun listSize(ctx: Context) = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_DIP, 52f, ctx.resources.displayMetrics).toInt()
-
-        /**
-         * Carrega na memória a capa de todos os álbuns de [tracks] (do disco ou, na primeira vez,
-         * da pasta ou da música), para a lista não mostrar capas carregando ao abrir um artista ou
-         * rolar. Roda no scan, fora da thread principal; volta quando terminar.
-         */
-        fun prefetch(ctx: Context, tracks: List<Track>) {
-            val loader = CoverLoader(ctx.applicationContext, listSize(ctx))
-            val albums = tracks.groupBy { it.albumKey }.values.map { it.first() }
-            val workers = Executors.newFixedThreadPool(4)
-            for (t in albums) workers.execute { try { loader.fetch(t.albumKey, t.tree, t.coverId, t.docId, if (Track.useTags) t.media?.id else null) } catch (_: Throwable) { } }
-            workers.shutdown()
-            workers.awaitTermination(2, java.util.concurrent.TimeUnit.MINUTES)
-        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -93,7 +83,7 @@ class CoverLoader(context: Context, private val sizePx: Int) {
         val albums = tracks.distinctBy { it.albumKey }
         val tags = Track.useTags
         Thread {
-            val workers = Executors.newFixedThreadPool(4)
+            val workers = Executors.newFixedThreadPool(4, bgFactory("cover-preload", android.os.Process.THREAD_PRIORITY_LESS_FAVORABLE))
             for (t in albums) workers.execute { try { fetch(t.albumKey, t.tree, t.coverId, t.docId, if (tags) t.media?.id else null) } catch (_: Throwable) { } }
             workers.shutdown()
             try { workers.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS) } catch (_: InterruptedException) { }

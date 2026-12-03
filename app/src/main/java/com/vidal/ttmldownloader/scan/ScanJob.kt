@@ -7,10 +7,7 @@ import com.vidal.ttmldownloader.info.InfoJob
 import com.vidal.ttmldownloader.info.Instrumentals
 import com.vidal.ttmldownloader.info.TrackInfoReader
 import com.vidal.ttmldownloader.model.MusicFolder
-import com.vidal.ttmldownloader.model.Track
-import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.util.CrashLog
-import com.vidal.ttmldownloader.util.scan
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,11 +92,6 @@ object ScanJob {
                 TrackInfoReader.applyCached(app, result.tracks)
                 Instrumentals.apply(app, result.tracks)
             } catch (e: Throwable) { CrashLog.note(app, e) } // sem o cache, a leitura refaz tudo; a procura não pode travar
-            // Capas de todos os álbuns e índice de busca na memória, por trás, sem atrasar a thread da UI
-            for (t in result.tracks) t.searchText
-            if (!Track.useTags) {
-                Thread { try { CoverLoader.prefetch(app, result.tracks) } catch (_: Throwable) { } }.apply { priority = Thread.MIN_PRIORITY }.start()
-            }
             Job.main.post {
                 synchronized(Job.tracks) { Job.tracks.clear(); Job.tracks.addAll(result.tracks) }
                 Job.folderCounts.clear(); Job.folderCounts.putAll(result.counts)

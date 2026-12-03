@@ -62,6 +62,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         synchronized(queue) { queue.clear(); queue.addAll(pending) }
         val workers = (1..THREADS).map {
             Thread {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 while (!cancelled()) {
                     val t: Track = synchronized(queue) { queue.pollFirst() } ?: break
                     try {
@@ -106,8 +107,8 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
 
     companion object {
         private const val TAG = "TrackInfoReader"
-        /** Letras lidas ao mesmo tempo (a maior parte do tempo é a espera para abrir cada arquivo). */
-        private const val THREADS = 10
+        /** Letras lidas ao mesmo tempo (prioridade baixa para não disputar com as animações da UI). */
+        private const val THREADS = 4
         /** Intervalo entre as gravações do progresso (ms). */
         private const val SAVE_MS = 10_000L
         /** Uma gravação por vez, de qualquer leitura (uma cancelada e uma nova podiam gravar juntas). */

@@ -520,9 +520,9 @@ class LyricsPreviewActivity : ComponentActivity() {
         val computedAnimate = synced && !unreadable && prefs.getBoolean("animateLyrics", false)
         val kind = when {
             unreadable -> "Unknown format"
-            words -> "Word sync"
-            synced -> "Line sync"
-            else -> "Plain lyrics"
+            words -> "Word"
+            synced -> "Line"
+            else -> "Plain"
         }
         val format = if (!hasFile) "Embedded" else when (ext) { "ttml", "xml" -> "TTML"; "lrc" -> "LRC"; else -> ext.uppercase() }
         return Loaded(hasFile, decoded, isTtml, synced, words, unreadable, kind, format, parsed, decoded, computedShift, computedAnimate)
@@ -931,7 +931,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 hasTiming = false
                 loaded = Loaded(
                     hasFile = false, text = null, isTtml = false, synced = false, words = false,
-                    unreadable = false, kind = "Plain lyrics", format = "Embedded", lines = emptyList(),
+                    unreadable = false, kind = "Plain", format = "Embedded", lines = emptyList(),
                 )
                 swapping = true
                 pendingSwap = PendingSwap(lines = emptyList())
@@ -1151,6 +1151,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             label = "voice editor progress",
         )
         val p = editProgress.coerceIn(0f, 1f)
+        BackHandler(enabled = dockReportCat != null) { dockReportCat = null }
         // Fora do editor, o botão Voltar sempre sai direto para a tela inicial (sem diálogo)
         BackHandler(enabled = voiceEditorOpen) {
             handleBack()
@@ -1508,6 +1509,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
         val converted = info.hasFile && if (info.isTtml) AppMark.convertedTtml(text) else AppMark.convertedLrc(text)
         val byApp = info.hasFile && if (info.isTtml) AppMark.inTtml(text) else AppMark.inLrc(text)
+        val voicesEdited = info.hasFile && if (info.isTtml) AppMark.voicesEditedTtml(text) else AppMark.voicesEditedLrc(text)
         val sync = info.kind + if (converted) "  ·  Converted to ${info.format}" else ""
         val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
         val pillHeight = with(LocalDensity.current) { pillText.lineHeight.toDp() } + 8.dp
@@ -1538,6 +1540,15 @@ class LyricsPreviewActivity : ComponentActivity() {
             if (byApp) Surface(shape = CircleShape, color = colors.primary.copy(alpha = 0.12f), modifier = Modifier.height(pillHeight).semantics { contentDescription = "Downloaded by Libretto Studio" }) {
                 Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                     Text("by app", style = pillText.copy(fontWeight = FontWeight.Medium), color = colors.primary, maxLines = 1)
+                }
+            }
+            if (voicesEdited) Surface(
+                shape = CircleShape,
+                color = colors.primary.copy(alpha = 0.12f),
+                modifier = Modifier.size(pillHeight).semantics { contentDescription = "Voices edited" },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = colors.primary, modifier = Modifier.size(13.dp))
                 }
             }
         }
@@ -2522,7 +2533,12 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun BottomReportContent() {
         val jobState by Job.state.collectAsState()
         val nf = remember { NumberFormat.getIntegerInstance() }
-        Box(Modifier.fillMaxWidth().padding(12.dp)) {
+        val bottomPad by animateDpAsState(
+            if (dockReportCat != null) 0.dp else 12.dp,
+            spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+            label = "preview report bottom pad",
+        )
+        Box(Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = bottomPad)) {
             RoundReportContent(
                 jobState = jobState,
                 reportCat = dockReportCat,
@@ -2538,7 +2554,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     dockReport = false
                     dockReportCat = null
                 },
-                clickablePills = false,
+                clickablePills = true,
             )
         }
     }
@@ -2796,21 +2812,38 @@ class LyricsPreviewActivity : ComponentActivity() {
          * Abre a tela de letra de uma música: a letra dela (o .ttml, ou o .lrc, ou o arquivo no lugar
          * deles) ou, sem arquivo de letra, a embutida. Com [follow], a tela segue o player do Now playing.
          */
-        fun intent(ctx: Context, t: Track, follow: Boolean = false): Intent = Intent(ctx, LyricsPreviewActivity::class.java)
-            .putExtra("tree", t.tree.toString())
-            .putExtra("audio", t.docId)
-            .putExtra("audioName", t.name)
-            .putExtra("lyrics", t.ttmlId ?: t.lrcId ?: "")
-            .putExtra("lyricsName", if (t.ttmlId != null) t.ttmlFile else if (t.lrcId != null) t.lrcFile else "")
-            .putExtra("dir", t.dirId)
-            .putExtra("title", t.shownTitle)
-            // Título da tag já lido pelo índice do Android (com "Group using tags"): a tela não abre o arquivo para ler
-            .putExtra("tagTitle", t.media?.title)
-            .putExtra("mediaId", t.media?.id ?: -1L)
-            .putExtra("album", t.folder)
-            // Capa do álbum, para o topo da tela de letra
-            .putExtra("albumKey", t.albumKey)
-            .putExtra("coverId", t.coverId)
-            .putExtra("follow", follow)
+        fun intent(
+            ctx: Context,
+            t: Track,
+            follow: Boolean = false,
+            lyricsId: String? = null,
+            lyricsName: String? = null,
+        ): Intent {
+            val chosenId = lyricsId ?: t.ttmlId ?: t.lrcId ?: ""
+            val chosenName = lyricsName ?: when {
+                chosenId.isEmpty() -> ""
+                chosenId == t.ttmlId -> t.ttmlFile
+                chosenId == t.lrcId -> t.lrcFile
+                t.ttmlId != null -> t.ttmlFile
+                t.lrcId != null -> t.lrcFile
+                else -> ""
+            }
+            return Intent(ctx, LyricsPreviewActivity::class.java)
+                .putExtra("tree", t.tree.toString())
+                .putExtra("audio", t.docId)
+                .putExtra("audioName", t.name)
+                .putExtra("lyrics", chosenId)
+                .putExtra("lyricsName", chosenName)
+                .putExtra("dir", t.dirId)
+                .putExtra("title", t.shownTitle)
+                // Título da tag já lido pelo índice do Android (com "Use MediaStore"): a tela não abre o arquivo para ler
+                .putExtra("tagTitle", t.media?.title)
+                .putExtra("mediaId", t.media?.id ?: -1L)
+                .putExtra("album", t.folder)
+                // Capa do álbum, para o topo da tela de letra
+                .putExtra("albumKey", t.albumKey)
+                .putExtra("coverId", t.coverId)
+                .putExtra("follow", follow)
+        }
     }
 }

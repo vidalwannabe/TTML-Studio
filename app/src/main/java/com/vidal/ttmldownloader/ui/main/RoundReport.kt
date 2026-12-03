@@ -400,9 +400,9 @@ private data class ReportCombo(
 
 private fun reportCombos(): List<ReportCombo> {
     val syncs = listOf(
-        Sync.WORD to "Word sync",
-        Sync.LINE to "Line sync",
-        Sync.NONE to "Plain lyrics",
+        Sync.WORD to "Word",
+        Sync.LINE to "Line",
+        Sync.NONE to "Plain",
         null to null,
     )
     val out = ArrayList<ReportCombo>()

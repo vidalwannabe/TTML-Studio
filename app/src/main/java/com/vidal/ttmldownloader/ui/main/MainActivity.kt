@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
     private var filterList by mutableStateOf(Filter.FIXED)
     private var filterCounts by mutableStateOf(IntArray(Filter.FIXED.size))
     private var reportCat by mutableStateOf<String?>(null)
+    private var lyricsPickTarget by mutableStateOf<Pair<Track, Boolean>?>(null)
 
     private var deleting by mutableStateOf(false)
     private var settling by mutableStateOf(false)
@@ -381,22 +382,45 @@ class MainActivity : ComponentActivity() {
         settling = true
         loadTags(refresh = full) {
             if (settleToken === token) {
-                library.invalidate()
                 val snapshot = Job.tracksSnapshot()
-                covers.preload(library.leadTracks(snapshot, LEAD_ROWS)) {
-                    if (settleToken === token) finishSettle()
-                }
+                val filtersSnap = filterList
+                Thread {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LESS_FAVORABLE)
+                    library.invalidate()
+                    val lead = library.leadTracks(snapshot, LEAD_ROWS)
+                    val (builtTree, builtCounts) = library.buildTreeAndCounts(snapshot, filtersSnap)
+                    runOnUiThread {
+                        if (isDestroyed || settleToken !== token) return@runOnUiThread
+                        covers.preload(lead) {
+                            if (settleToken === token) finishSettle(snapshot, builtTree, builtCounts, filtersSnap)
+                        }
+                    }
+                }.start()
             }
         }
         handler.postDelayed({ if (settleToken === token) finishSettle() }, 5000)
     }
 
-    private fun finishSettle() {
+    private fun finishSettle(
+        preTracks: List<Track>? = null,
+        preTree: List<Library.GroupNode>? = null,
+        preCounts: IntArray? = null,
+        preFilters: List<Filter>? = null,
+    ) {
         settleToken = null
         settling = false
         if (isDestroyed) return
-        library.invalidate()
-        syncTracksFromJob()
+        if (preTracks != null && preTree != null && preCounts != null && preFilters === filterList) {
+            allTracks = preTracks
+            tree = preTree
+            filterCounts = preCounts
+            searching = library.query.isNotEmpty()
+            renderTick++
+            listResetTick++
+        } else {
+            library.invalidate()
+            syncTracksFromJob()
+        }
         fadeCountsTrigger++
         if (ScanJob.running) return
         if (Job.needsRescan) {
@@ -419,16 +443,24 @@ class MainActivity : ComponentActivity() {
             }
             for (t in r.reread.filter { it.coverId == null }.distinctBy { it.albumKey }) covers.forget(t.albumKey, null)
             if (!settling) {
-                library.invalidate()
-                syncTracksFromJob()
+                val snapshot = Job.tracksSnapshot()
+                val filtersSnap = filterList
+                Thread {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                    library.invalidate()
+                    val (builtTree, builtCounts) = library.buildTreeAndCounts(snapshot, filtersSnap)
+                    runOnUiThread {
+                        if (isDestroyed || settling) return@runOnUiThread
+                        allTracks = snapshot
+                        tree = builtTree
+                        filterCounts = if (filtersSnap === filterList) builtCounts else library.counts(snapshot, filterList)
+                        searching = library.query.isNotEmpty()
+                        renderTick++
+                        listResetTick++
+                    }
+                }.start()
             }
             done()
-            val all = synchronized(Job.tracks) { Job.tracks.toList() }
-            val app = applicationContext
-            Thread {
-                for (t in all) t.searchText
-                try { CoverLoader.prefetch(app, all) } catch (_: Throwable) { }
-            }.apply { priority = Thread.MIN_PRIORITY }.start()
         }
     }
 
@@ -475,17 +507,20 @@ class MainActivity : ComponentActivity() {
 
     private fun toggleSongSelection(t: Track) {
         if (Job.running) return
+        lyricsPickTarget = null
         library.toggleSong(t)
         selectedKeys = library.selected.toSet()
     }
 
     private fun toggleGroupSelection(groupTracks: List<Track>) {
         if (Job.running) return
+        lyricsPickTarget = null
         library.toggleGroup(groupTracks)
         selectedKeys = library.selected.toSet()
     }
 
     private fun selectAllVisible() {
+        lyricsPickTarget = null
         library.selectAllVisible(allTracks)
         selectedKeys = library.selected.toSet()
     }
@@ -573,6 +608,7 @@ class MainActivity : ComponentActivity() {
         Job.uncensoredTracks.clear()
         Job.uncensoredPairs.clear()
         reportCat = null
+        lyricsPickTarget = null
         InfoJob.cancel()
         startForegroundService(Intent(this, DownloadService::class.java))
         Job.running = true
@@ -639,15 +675,26 @@ class MainActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- navegação e notas da versão
 
-    private fun openSettings() = startActivity(Intent(this, SettingsActivity::class.java))
+    private fun openSettings() {
+        lyricsPickTarget = null
+        startActivity(Intent(this, SettingsActivity::class.java))
+    }
 
-    private fun openPreview(t: Track, follow: Boolean = false) = startActivity(LyricsPreviewActivity.intent(this, t, follow = follow))
+    private fun openPreview(t: Track, follow: Boolean = false) {
+        if (t.ttmlId != null && t.lrcId != null) {
+            lyricsPickTarget = t to follow
+        } else {
+            lyricsPickTarget = null
+            startActivity(LyricsPreviewActivity.intent(this, t, follow = follow))
+        }
+    }
 
     private fun pickFolders() {
         if (Job.running) {
             toast("Wait until it finishes, or tap Stop.")
             return
         }
+        lyricsPickTarget = null
         folderPicker.launch(Intent(this, FolderPickerActivity::class.java))
     }
 
@@ -706,6 +753,7 @@ class MainActivity : ComponentActivity() {
 
         BackHandler(enabled = selectedKeys.isNotEmpty()) { clearSelection() }
         BackHandler(enabled = reportCat != null) { reportCat = null }
+        BackHandler(enabled = lyricsPickTarget != null) { lyricsPickTarget = null }
 
         LaunchedEffect(Unit) {
             snapshotFlow { query }
@@ -835,6 +883,7 @@ class MainActivity : ComponentActivity() {
                 selectedCount = selectedKeys.size,
                 jobState = jobState,
                 reportCat = reportCat,
+                lyricsPick = lyricsPickTarget?.first,
                 byTags = byTags,
                 covers = covers,
                 nf = nf,
@@ -852,6 +901,12 @@ class MainActivity : ComponentActivity() {
                     reportCat = null
                     Job.finished = false
                     Job.notifyProgress()
+                },
+                onCloseLyricsPick = { lyricsPickTarget = null },
+                onPickLyricsFile = { track, id, name ->
+                    val follow = lyricsPickTarget?.second == true
+                    lyricsPickTarget = null
+                    startActivity(LyricsPreviewActivity.intent(this@MainActivity, track, follow = follow, lyricsId = id, lyricsName = name))
                 },
                 onOpenPreview = { openPreview(it) },
                 onClearSelection = { clearSelection() },

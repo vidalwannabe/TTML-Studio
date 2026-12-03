@@ -10,13 +10,24 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -129,10 +140,8 @@ class FolderPickerActivity : ComponentActivity() {
     private val fresh = mutableSetOf<String>()
     /** Subpasta que está sendo lida para abrir (a tela só troca quando a leitura termina). */
     private var opening by mutableStateOf<String?>(null)
-    /** Muda a cada pasta mostrada: a lista volta ao topo. */
-    private var shown by mutableIntStateOf(0)
-    /** Muda ao entrar numa pasta ou voltar para outra: a lista aparece com um fade curto. */
-    private var faded by mutableIntStateOf(0)
+    /** Direção da última navegação entre pastas (+1 entrou, -1 voltou, 0 abertura inicial). */
+    private var navDir by mutableIntStateOf(0)
 
     /** Seletor do Android para a pasta mãe. Cancelado sem nenhuma pasta aberta: fecha a tela. */
     private val treePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -178,6 +187,7 @@ class FolderPickerActivity : ComponentActivity() {
 
     private fun openTree(t: Uri) {
         tree = t
+        navDir = 0
         listings.clear(); fresh.clear(); selected = emptySet(); path.clear()
         val rootId = DocumentsContract.getTreeDocumentId(t)
         path += Level(rootId, MusicFolder(t, rootId).name)
@@ -186,9 +196,9 @@ class FolderPickerActivity : ComponentActivity() {
 
     /** Volta até o nível [index] do caminho. */
     private fun go(index: Int) {
+        navDir = -1
         while (path.size > index + 1) path.removeAt(path.size - 1)
         load()
-        faded++
     }
 
     /**
@@ -198,7 +208,7 @@ class FolderPickerActivity : ComponentActivity() {
     private fun enter(s: Sub) {
         if (opening != null) return
         val t = tree ?: return
-        if (listings.containsKey(s.docId)) { path += Level(s.docId, s.name); load(); faded++; return }
+        if (listings.containsKey(s.docId)) { navDir = 1; path += Level(s.docId, s.name); load(); return }
         opening = s.docId
         Thread {
             val cached = lister.cached(t, s.docId)
@@ -208,9 +218,9 @@ class FolderPickerActivity : ComponentActivity() {
                     opening = null
                     if (tree != t) return@runOnUiThread
                     listings[s.docId] = cached
+                    navDir = 1
                     path += Level(s.docId, s.name)
                     load()
-                    faded++
                 }
                 return@Thread
             }
@@ -221,9 +231,9 @@ class FolderPickerActivity : ComponentActivity() {
                 opening = null
                 if (tree != t) return@runOnUiThread
                 store(s.docId, found)
+                navDir = 1
                 path += Level(s.docId, s.name)
                 load()
-                faded++
             }
         }.start()
     }
@@ -240,7 +250,6 @@ class FolderPickerActivity : ComponentActivity() {
     private fun load() {
         val t = tree ?: return
         val dir = path.last().docId
-        shown++
         if (dir in fresh) {
             loading = false
             return
@@ -328,16 +337,6 @@ class FolderPickerActivity : ComponentActivity() {
     @Composable
     private fun Screen() {
         val surfaces = LocalAppSurfaces.current
-        val list = rememberLazyListState()
-        LaunchedEffect(shown) { list.scrollToItem(0) }
-        // Entrar numa pasta ou voltar: a lista aparece com um fade curto
-        val fade = remember { Animatable(1f) }
-        val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-        LaunchedEffect(faded) {
-            if (faded == 0) return@LaunchedEffect
-            fade.snapTo(0.3f)
-            fade.animateTo(1f, effects)
-        }
         // Botão "voltar" do celular: sobe um nível; na pasta mãe, fecha a tela
         BackHandler(enabled = path.size > 1) { go(path.size - 2) }
         Scaffold(
@@ -359,31 +358,63 @@ class FolderPickerActivity : ComponentActivity() {
         ) { bars ->
             val here = path.lastOrNull()
             val subs = here?.let { listings[it.docId] }
-            LazyColumn(
-                state = list,
-                modifier = Modifier.fillMaxSize().padding(bars),
-                contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 24.dp),
-            ) {
-                item(key = "path") { PathCard() }
-                item(key = "count") { CountRow(subs) }
-                if (here != null) {
-                    // Primeira linha: a pasta aberta inteira (com tudo o que tem dentro), num grupo só
-                    item(key = "w|${here.docId}") {
-                        val wholeSub = if (subs != null && subs.isEmpty()) "Add this folder and everything inside" else "Includes every folder below"
-                        FolderRow(
-                            "Whole folder: ${here.name}", wholeSub, here.docId, folders = 0, onEnter = null,
-                            shapes = groupItemShapes(0, 1),
-                            modifier = Modifier.graphicsLayer { alpha = fade.value },
-                        )
-                    }
-                    // Depois, as subpastas, noutro grupo logo abaixo
-                    val all = subs.orEmpty()
-                    itemsIndexed(all, key = { _, s -> "s|${s.docId}" }) { i, s ->
-                        FolderRow(
-                            s.name, info(s.folders, s.songs, s.files), s.docId, s.folders, onEnter = { enter(s) },
-                            shapes = groupItemShapes(i, all.size),
-                            modifier = Modifier.padding(top = if (i == 0) 10.dp else 3.dp).graphicsLayer { alpha = fade.value },
-                        )
+            Column(Modifier.fillMaxSize().padding(bars)) {
+                Box(Modifier.padding(start = 16.dp, top = 6.dp, end = 16.dp)) { PathCard() }
+                Box(Modifier.padding(horizontal = 16.dp)) { CountRow(subs) }
+                AnimatedContent(
+                    targetState = here,
+                    contentKey = { it?.docId },
+                    transitionSpec = {
+                        val enterSlide = when {
+                            navDir > 0 -> slideInHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) { it / 5 }
+                            navDir < 0 -> slideInHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow)) { -it / 5 }
+                            else -> EnterTransition.None
+                        }
+                        val exitSlide = when {
+                            navDir > 0 -> slideOutHorizontally(tween(150)) { -it / 6 }
+                            navDir < 0 -> slideOutHorizontally(tween(150)) { it / 6 }
+                            else -> ExitTransition.None
+                        }
+                        (enterSlide + fadeIn(tween(180))) togetherWith (exitSlide + fadeOut(tween(110)))
+                    },
+                    label = "folder page",
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { pageLevel ->
+                    val pageSubs = pageLevel?.let { listings[it.docId] }
+                    val pageList = rememberLazyListState()
+                    LazyColumn(
+                        state = pageList,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, top = 2.dp, end = 16.dp, bottom = 24.dp),
+                    ) {
+                        if (pageLevel != null) {
+                            // Primeira linha: a pasta aberta inteira (com tudo o que tem dentro), num grupo só
+                            item(key = "w|${pageLevel.docId}") {
+                                val wholeSub = if (pageSubs != null && pageSubs.isEmpty()) "Add this folder and everything inside" else "Includes every folder below"
+                                FolderRow(
+                                    "Whole folder: ${pageLevel.name}", wholeSub, pageLevel.docId, folders = 0, onEnter = null,
+                                    shapes = groupItemShapes(0, 1),
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = tween(160),
+                                        placementSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+                                    ),
+                                )
+                            }
+                            // Depois, as subpastas, noutro grupo logo abaixo
+                            val all = pageSubs.orEmpty()
+                            itemsIndexed(all, key = { _, s -> "s|${s.docId}" }) { i, s ->
+                                FolderRow(
+                                    s.name, info(s.folders, s.songs, s.files), s.docId, s.folders, onEnter = { enter(s) },
+                                    shapes = groupItemShapes(i, all.size),
+                                    modifier = Modifier
+                                        .padding(top = if (i == 0) 10.dp else 3.dp)
+                                        .animateItem(
+                                            fadeInSpec = tween(160),
+                                            placementSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+                                        ),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -399,7 +430,7 @@ class FolderPickerActivity : ComponentActivity() {
         // Rola até o fim só se o caminho não couber (sem pular quando cabe)
         LaunchedEffect(path.toList()) {
             withFrameNanos { }
-            crumbs.scrollTo(crumbs.maxValue)
+            crumbs.animateScrollTo(crumbs.maxValue, tween(180))
         }
         Surface(shape = RoundedCornerShape(24.dp), color = surfaces.card, modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
             Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -411,9 +442,17 @@ class FolderPickerActivity : ComponentActivity() {
                     colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurface, disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                     modifier = Modifier.size(40.dp),
                 ) {
-                    Icon(painterResource(if (up) R.drawable.ic_back else R.drawable.ic_folder), contentDescription = if (up) "Up one folder" else null)
+                    Crossfade(up, animationSpec = tween(140), label = "path icon") { canUp ->
+                        Icon(painterResource(if (canUp) R.drawable.ic_back else R.drawable.ic_folder), contentDescription = if (canUp) "Up one folder" else null)
+                    }
                 }
-                Row(Modifier.weight(1f).horizontalScroll(crumbs), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
+                        .horizontalScroll(crumbs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     path.forEachIndexed { i, level ->
                         if (i > 0) Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         val last = i == path.size - 1
@@ -450,13 +489,21 @@ class FolderPickerActivity : ComponentActivity() {
             else -> info(subs.size, 0, 0).removeSuffix(" inside")
         }
         val open = subs.orEmpty().filter { stateOf(it.docId) == null }
+        val selectAllAlpha by animateFloatAsState(if (open.isEmpty()) 0f else 1f, tween(140), label = "select all alpha")
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 2.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(count, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            AnimatedContent(
+                targetState = count,
+                transitionSpec = { (fadeIn(tween(130)) togetherWith fadeOut(tween(80))).using(null) },
+                label = "folder count",
+                modifier = Modifier.weight(1f),
+            ) { text ->
+                Text(text, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             // O espaço do indicador e do botão fica, mesmo escondidos (nada pula)
             Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
                 if (loading || opening != null) CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
             }
-            TextButton(onClick = { toggleAll() }, enabled = open.isNotEmpty(), shapes = ButtonDefaults.shapes(), modifier = Modifier.alpha(if (open.isEmpty()) 0f else 1f)) {
+            TextButton(onClick = { toggleAll() }, enabled = open.isNotEmpty(), shapes = ButtonDefaults.shapes(), modifier = Modifier.alpha(selectAllAlpha)) {
                 Text(if (open.isNotEmpty() && open.all { it.docId in selected }) "Clear all" else "Select all", style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp))
             }
         }
@@ -499,7 +546,24 @@ class FolderPickerActivity : ComponentActivity() {
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
                         }
                     } else {
-                        Checkbox(checked = checked, onCheckedChange = null)
+                        val checkBounce = remember { Animatable(1f) }
+                        var wasChecked by remember { mutableStateOf(checked) }
+                        val bounceSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+                        LaunchedEffect(checked) {
+                            if (checked != wasChecked) {
+                                wasChecked = checked
+                                checkBounce.snapTo(0.84f)
+                                checkBounce.animateTo(1f, bounceSpec)
+                            }
+                        }
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = null,
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = checkBounce.value
+                                scaleY = checkBounce.value
+                            },
+                        )
                     }
                 }
             }
@@ -526,22 +590,37 @@ class FolderPickerActivity : ComponentActivity() {
     /** Botão Add folders, embaixo: apagado sem pastas marcadas; o texto diz quantas serão adicionadas. */
     @Composable
     private fun AddButton() {
+        val colors = MaterialTheme.colorScheme
         val surfaces = LocalAppSurfaces.current
         val n = selection().size
+        val enabled = n > 0
         val label = when (n) { 0 -> "Select folders"; 1 -> "Add 1 folder"; else -> "Add ${nf.format(n)} folders" }
+        val btnBg by animateColorAsState(if (enabled) colors.primary else surfaces.inset, tween(160), label = "add btn bg")
+        val btnFg by animateColorAsState(if (enabled) colors.onPrimary else colors.onSurfaceVariant, tween(160), label = "add btn fg")
         Surface(color = surfaces.screen) {
             Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 20.dp)) {
                 Button(
                     onClick = { addSelected() },
-                    enabled = n > 0,
+                    enabled = enabled,
                     shapes = ButtonDefaults.shapes(shape = CircleShape),
-                    colors = ButtonDefaults.buttonColors(disabledContainerColor = surfaces.inset, disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = btnBg,
+                        contentColor = btnFg,
+                        disabledContainerColor = btnBg,
+                        disabledContentColor = btnFg,
+                    ),
                     contentPadding = PaddingValues(horizontal = 22.dp),
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) {
                     Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 17.sp))
+                    AnimatedContent(
+                        targetState = label,
+                        transitionSpec = { (fadeIn(tween(120)) togetherWith fadeOut(tween(80))).using(null) },
+                        label = "add btn label",
+                    ) { text ->
+                        Text(text, style = MaterialTheme.typography.labelLarge.copy(fontSize = 17.sp))
+                    }
                 }
             }
         }
