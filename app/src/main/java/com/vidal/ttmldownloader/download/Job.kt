@@ -147,7 +147,7 @@ object Job {
     @Volatile var current: Track? = null
     @Volatile var counts = Counts()
 
-    private val countsLock = Any()
+    @PublishedApi internal val countsLock = Any()
 
     inline fun <T> updateCounts(block: (Counts) -> T): T = synchronized(countsLock) { block(counts) }
 
