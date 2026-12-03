@@ -1,5 +1,6 @@
 package com.vidal.ttmldownloader.lyrics
 
+import com.vidal.ttmldownloader.util.replaceEach
 import com.vidal.ttmldownloader.util.scan
 
 /**
@@ -298,7 +299,7 @@ object LyricsTimeline {
             val voice = VOICE.find(body)?.groupValues?.get(1)
             if (voice != null) body = body.replaceFirst(VOICE, "")
             // Tempos de palavra entre colchetes no meio da linha: como os <mm:ss.xx>
-            if (!LRC_WORD.containsMatchIn(body) && LRC_TIME.containsMatchIn(body)) body = LRC_TIME.replace(body) { "<" + it.value.drop(1).dropLast(1) + ">" }
+            if (!LRC_WORD.containsMatchIn(body) && LRC_TIME.containsMatchIn(body)) body = LRC_TIME.replaceEach(body) { "<" + it.value.drop(1).dropLast(1) + ">" }
             val times = LRC_TIME.scan(m.groupValues[1]).map { lrcMs(it) + offset }.toList()
             // Texto antes da primeira marca de palavra: a primeira palavra, no tempo da linha
             LRC_WORD.find(body)?.let { first ->

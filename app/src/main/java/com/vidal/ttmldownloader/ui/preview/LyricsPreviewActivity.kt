@@ -138,9 +138,11 @@ import com.vidal.ttmldownloader.update.Updater
 import com.vidal.ttmldownloader.util.SafeWrite
 import java.text.NumberFormat
 import java.util.Locale
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -268,8 +270,16 @@ class LyricsPreviewActivity : ComponentActivity() {
     private val reportCovers by lazy { CoverLoader(this, (44 * resources.displayMetrics.density).toInt()) }
 
     // Letra nova entrando ([applyNew]): a lista sai com fade, troca e volta
+    private class PendingSwap(
+        val nextIntent: Intent? = null,
+        val lyricsId: String? = null,
+        val lyricsName: String? = null,
+        val dirId: String? = null,
+        val loaded: Loaded? = null,
+        val lines: List<LyricsTimeline.Line>,
+    )
     private var swapping = false
-    private var pendingLines: List<LyricsTimeline.Line>? = null
+    private var pendingSwap: PendingSwap? = null
     private var swapRequest by mutableIntStateOf(0)
 
     // Avisos
@@ -428,44 +438,46 @@ class LyricsPreviewActivity : ComponentActivity() {
         val hasFile: Boolean, val text: String?, val isTtml: Boolean, val synced: Boolean,
         val words: Boolean, val unreadable: Boolean, val kind: String, val format: String,
         val lines: List<LyricsTimeline.Line>,
+        val rawText: String? = text,
+        val shiftName: String? = null,
+        val animate: Boolean = false,
     )
 
     /**
-     * Lê a letra de [lyricsId] (o arquivo ao lado da música) ou, sem ele, a embutida no arquivo de
-     * música: preenche [rawText], [shiftName] e [animate] e devolve as linhas (a tela só as troca
-     * com [setLines]).
+     * Lê a letra de [fileLyricsId] (o arquivo ao lado da música) ou, sem ele, a embutida no arquivo
+     * de música, sem alterar o estado da Activity (seguro para rodar em thread de fundo).
      */
-    private fun loadLyrics(audio: Uri): Loaded {
-        val hasFile = lyricsId.isNotEmpty()
+    private fun readLyrics(audio: Uri, fileLyricsId: String, fileLyricsName: String, fileDirId: String?, audioName: String): Loaded {
+        val hasFile = fileLyricsId.isNotEmpty()
         var unreadable = false
-        var parseName = lyricsName
+        var parseName = fileLyricsName
+        val decoded: String?
         if (hasFile) {
             val bytes = try {
-                contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, lyricsId))!!.use { it.readBytes() }
+                contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, fileLyricsId))?.use { it.readBytes() }
             } catch (_: Exception) { null }
-            rawText = bytes?.let { LyricsText.decode(it) }
+            decoded = bytes?.let { LyricsText.decode(it) }
             unreadable = bytes == null
         } else {
-            rawText = try {
-                contentResolver.openInputStream(audio)?.let { EmbeddedLyrics.read(intent.getStringExtra("audioName") ?: "", it) }
+            decoded = try {
+                contentResolver.openInputStream(audio)?.let { EmbeddedLyrics.read(audioName, it) }
             } catch (_: Exception) { null }
-            parseName = if (rawText?.let { EmbeddedLyrics.looksSynced(it) } == true) "embedded.lrc" else "embedded.txt"
+            parseName = if (decoded?.let { EmbeddedLyrics.looksSynced(it) } == true) "embedded.lrc" else "embedded.txt"
         }
         val ext = parseName.substringAfterLast('.', "").lowercase()
-        val text = rawText
-        val parsed = try { if (text != null) LyricsTimeline.parseText(parseName, text) else emptyList() } catch (_: Exception) { unreadable = true; emptyList() }
+        val parsed = try { if (decoded != null) LyricsTimeline.parseText(parseName, decoded) else emptyList() } catch (_: Exception) { unreadable = true; emptyList() }
         val isTtml = ext == "ttml" || ext == "xml"
         val synced = parsed.any { it.startMs != null }
         // Tempos que o app não lê (TTML que não abre, LRC com tempos em outro formato): "Unknown format"
-        if (!unreadable && text != null && hasFile) unreadable = if (isTtml) LyricsFormat.ttmlUnknown(text) else !synced && LyricsFormat.lrcUnknown(text)
-        shiftName = when {
-            !hasFile || dirId == null -> null
+        if (!unreadable && decoded != null && hasFile) unreadable = if (isTtml) LyricsFormat.ttmlUnknown(decoded) else !synced && LyricsFormat.lrcUnknown(decoded)
+        val computedShift = when {
+            !hasFile || fileDirId == null -> null
             isTtml -> "x.ttml"
             ext == "lrc" || ext == "elrc" || (ext == "txt" && synced) -> "x.lrc"
             else -> null
         }
         val words = parsed.any { it.words.isNotEmpty() }
-        animate = synced && !unreadable && prefs.getBoolean("animateLyrics", false)
+        val computedAnimate = synced && !unreadable && prefs.getBoolean("animateLyrics", false)
         val kind = when {
             unreadable -> "Unknown format"
             words -> "Word sync"
@@ -473,7 +485,16 @@ class LyricsPreviewActivity : ComponentActivity() {
             else -> "Plain lyrics"
         }
         val format = if (!hasFile) "Embedded" else when (ext) { "ttml", "xml" -> "TTML"; "lrc" -> "LRC"; else -> ext.uppercase() }
-        return Loaded(hasFile, text, isTtml, synced, words, unreadable, kind, format, parsed)
+        return Loaded(hasFile, decoded, isTtml, synced, words, unreadable, kind, format, parsed, decoded, computedShift, computedAnimate)
+    }
+
+    /** Lê a letra atual na abertura da tela e aplica [rawText], [shiftName] e [animate]. */
+    private fun loadLyrics(audio: Uri): Loaded {
+        val info = readLyrics(audio, lyricsId, lyricsName, dirId, intent.getStringExtra("audioName") ?: "")
+        rawText = info.rawText
+        shiftName = info.shiftName
+        animate = info.animate
+        return info
     }
 
     /** Troca as linhas da tela e volta o destaque ao começo (depois de salvar o ajuste ou com a letra nova). */
@@ -878,7 +899,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     unreadable = false, kind = "Plain lyrics", format = "Embedded", lines = emptyList(),
                 )
                 swapping = true
-                pendingLines = emptyList()
+                pendingSwap = PendingSwap(lines = emptyList())
                 swapRequest++
                 flushPendingPlayerChange()
             }
@@ -973,32 +994,38 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     /**
-     * Letra nova recém-baixada aqui: troca tudo na própria tela (sem fechar a Activity), mantendo
-     * a música tocando e preservando o relatório aberto até o usuário fechar.
+     * Letra nova recém-baixada aqui: lê o arquivo em segundo plano (com retentativa curta caso o
+     * SAF ainda esteja concluindo a renomeação) e troca tudo atomicamente na própria tela sem
+     * fechar a Activity nem apagar a letra atual se a releitura falhar.
      */
     private fun applyNew(t: Track) {
         val next = intent(this, t, follow)
         val newLyricsId = next.getStringExtra("lyrics") ?: ""
         if (newLyricsId.isEmpty()) return
-        lyricsId = newLyricsId
-        lyricsName = next.getStringExtra("lyricsName") ?: ""
-        dirId = next.getStringExtra("dir")
-        val info = loadLyrics(DocumentsContract.buildDocumentUriUsingTree(tree, audioId))
-        swapping = true
-        intent = next
-        loaded = info
-        hasFileNow = info.hasFile
-        hasLyricsNow = info.text != null
-        hasTiming = info.synced && !info.unreadable
-        smartReplaceEnabled = prefs.getBoolean("smartReplace", false)
-        voiceEditorOpen = false
-        following = true
-        voiceEdits = emptyMap()
-        bgVoiceEdits = emptyMap()
-        selectedTargets = emptySet()
-        offsetMs = 0
-        pendingLines = info.lines
-        swapRequest++
+        val newLyricsName = next.getStringExtra("lyricsName") ?: ""
+        val newDirId = next.getStringExtra("dir")
+        val audioName = next.getStringExtra("audioName") ?: ""
+        val audio = DocumentsContract.buildDocumentUriUsingTree(tree, audioId)
+        Thread {
+            var info = readLyrics(audio, newLyricsId, newLyricsName, newDirId, audioName)
+            var attempt = 0
+            while (info.hasFile && info.text == null && attempt < 2) {
+                attempt++
+                try { Thread.sleep(150L * attempt) } catch (_: InterruptedException) { break }
+                info = readLyrics(audio, newLyricsId, newLyricsName, newDirId, audioName)
+            }
+            val finalInfo = info
+            handler.post {
+                if (isDestroyed) return@post
+                if (finalInfo.hasFile && finalInfo.text == null && hasLyricsNow) {
+                    toast("Couldn't reload the new lyrics.")
+                    return@post
+                }
+                swapping = true
+                pendingSwap = PendingSwap(next, newLyricsId, newLyricsName, newDirId, finalInfo, finalInfo.lines)
+                swapRequest++
+            }
+        }.start()
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
@@ -1501,16 +1528,47 @@ class LyricsPreviewActivity : ComponentActivity() {
             if (item != null) list.animateScrollBy(item.offset - gap, spatial)
             else list.animateScrollToItem(idx, -gap.roundToInt())
         }
-        // Letra nova ([applyNew]): sai com fade, é trocada e volta já na linha do momento em 1 passo
+        // Letra nova ([applyNew]): sai com fade, troca estado + linhas atomicamente e volta já na linha do momento
         LaunchedEffect(swapRequest) {
             if (swapRequest == 0) return@LaunchedEffect
-            listAlpha.animateTo(0f, tween(150))
-            pendingLines?.let { showLines(it) }
-            pendingLines = null
-            setOffset(0)
-            val idx = scrollLine
-            if (idx >= 0) list.scrollToItem(idx, -gap.roundToInt()) else list.scrollToItem(0)
-            listAlpha.animateTo(1f, tween(220))
+            try {
+                listAlpha.animateTo(0f, tween(150))
+                val swap = pendingSwap
+                pendingSwap = null
+                if (swap != null) {
+                    if (swap.loaded != null) {
+                        swap.nextIntent?.let { intent = it }
+                        swap.lyricsId?.let { lyricsId = it }
+                        swap.lyricsName?.let { lyricsName = it }
+                        dirId = swap.dirId
+                        val info = swap.loaded
+                        rawText = info.rawText
+                        shiftName = info.shiftName
+                        animate = info.animate
+                        loaded = info
+                        hasFileNow = info.hasFile
+                        hasLyricsNow = info.text != null
+                        hasTiming = info.synced && !info.unreadable
+                        smartReplaceEnabled = prefs.getBoolean("smartReplace", false)
+                        voiceEditorOpen = false
+                        following = true
+                        voiceEdits = emptyMap()
+                        bgVoiceEdits = emptyMap()
+                        selectedTargets = emptySet()
+                        offsetMs = 0L
+                    }
+                    showLines(swap.lines)
+                }
+                setOffset(0)
+                val idx = scrollLine
+                if (idx >= 0) list.scrollToItem(idx, -gap.roundToInt()) else list.scrollToItem(0)
+                listAlpha.animateTo(1f, tween(220))
+            } finally {
+                swapping = false
+                withContext(NonCancellable) {
+                    if (listAlpha.value < 1f) listAlpha.snapTo(1f)
+                }
+            }
         }
 
         fun orderedTargets(): List<LineTarget> {
@@ -1648,7 +1706,11 @@ class LyricsPreviewActivity : ComponentActivity() {
             }
         } else Modifier
 
-        val zoomRoom = if (animate) ((LocalConfiguration.current.screenWidthDp.dp - 32.dp) * (1f - 1f / ZOOM)) else 0.dp
+        val rowInnerW = (LocalConfiguration.current.screenWidthDp.dp - 32.dp).coerceAtLeast(160.dp)
+        val zoomRoom = if (animate) (rowInnerW * (1f - 1f / ZOOM)) else 0.dp
+        val baseTextW = (rowInnerW - zoomRoom).coerceAtLeast(120.dp)
+        val tagSpace = if (editProgress > 0.01f) 34.dp * editProgress else 0.dp
+        val editorFontScale = ((baseTextW.value - tagSpace.value) / baseTextW.value).coerceIn(0.75f, 1f)
         LazyColumn(
             state = list,
             userScrollEnabled = !draggingSelect,
@@ -1681,6 +1743,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         m = m,
                         zoomRoom = zoomRoom,
                         editProgress = editProgress,
+                        editorFontScale = editorFontScale,
                         isMainSelected = voiceEditorOpen && LineTarget(i, false) in selectedTargets,
                         isBgSelected = voiceEditorOpen && LineTarget(i, true) in selectedTargets,
                         mainTag = effectiveTag(i),
@@ -1755,6 +1818,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         m: LineModel,
         zoomRoom: androidx.compose.ui.unit.Dp,
         editProgress: Float,
+        editorFontScale: Float,
         isMainSelected: Boolean,
         isBgSelected: Boolean,
         mainTag: LyricsVoiceEdit.VoiceTag,
@@ -1810,8 +1874,9 @@ class LyricsPreviewActivity : ComponentActivity() {
             if (near && !dragging) MaterialTheme.motionScheme.defaultSpatialSpec() else snap(),
             label = "zoom",
         )
-        // Tamanho da fonte é SEMPRE o da própria tag (nunca muda ao entrar no Voice editor)
-        val style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 1.3.em)
+        // Diminui proporcionalmente à largura ocupada pela tag (26dp + 8dp) no editor para evitar novas quebras de linha
+        val baseSp = 22f * editorFontScale
+        val style = MaterialTheme.typography.headlineSmall.copy(fontSize = baseSp.sp, fontWeight = FontWeight.Bold, lineHeight = 1.3.em)
         val wordKey = if (wordColor != null) lineWordPos else null
         val tagWidth = 26.dp * editProgress
         val tagGap = 8.dp * editProgress
@@ -1922,7 +1987,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             val mainPart = m.main
             val bgPart = m.bg
             if (mainPart != null) {
-                val mainStyle = if (m.mainIsBg) style.copy(fontSize = 22.sp * 0.78f) else style
+                val mainStyle = if (m.mainIsBg) style.copy(fontSize = (baseSp * 0.78f).sp) else style
                 PartRow(
                     lineTarget = LineTarget(i, bg = false),
                     selected = isMainSelected,
@@ -1934,7 +1999,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         KaraokeText(i, mainPart, mainStyle, base, wordColor, wordKey, if (fillNow) colors.primary else null, dim = m.mainIsBg, fillWidth = fillW)
                         for (extra in m.extras) {
                             Text(
-                                extra.text, style = style.copy(fontSize = 22.sp * 0.7f), color = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                                extra.text, style = style.copy(fontSize = (baseSp * 0.7f).sp), color = colors.onSurfaceVariant.copy(alpha = 0.85f),
                                 textAlign = extra.side.align(), modifier = if (fillW) Modifier.fillMaxWidth() else Modifier,
                             )
                         }
@@ -1951,7 +2016,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 val bgIsPromoted = !standaloneBg && bgTag != LyricsVoiceEdit.VoiceTag.BG
                 val rowTag = if (standaloneBg) mainTag else bgTag
                 val rowSelected = if (standaloneBg) isMainSelected else isBgSelected
-                val bgStyle = if (bgIsPromoted) style else style.copy(fontSize = 22.sp * 0.78f)
+                val bgStyle = if (bgIsPromoted) style else style.copy(fontSize = (baseSp * 0.78f).sp)
                 PartRow(
                     lineTarget = targetBg,
                     selected = rowSelected,
@@ -1982,7 +2047,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 if (wordColor != null) for ((k, r) in part.ranges) addStyle(SpanStyle(color = wordColor(k).let { it.copy(alpha = it.alpha * fade) }), r[0], r[1])
             }
         }
-        var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+        var layout by remember(part.text) { mutableStateOf<TextLayoutResult?>(null) }
         Text(
             text,
             style = style,
@@ -1992,8 +2057,10 @@ class LyricsPreviewActivity : ComponentActivity() {
             modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier).then(if (fill == null) Modifier else Modifier.drawWithContent {
                 drawContent()
                 val tl = layout ?: return@drawWithContent
+                val tlLen = tl.layoutInput.text.length
+                if (tlLen == 0 || tl.layoutInput.text.text != text.text) return@drawWithContent
                 val f = fills[lineIndex] ?: return@drawWithContent
-                val n = part.text.length
+                val n = minOf(part.text.length, tlLen)
                 for ((k, r) in part.ranges) {
                     val frac = f.getOrNull(k) ?: continue
                     if (frac <= 0f) continue
@@ -2001,7 +2068,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     val e = r[0] + (r[1] - r[0]) * frac
                     val si = s.toInt().coerceIn(0, n)
                     val ei = ceil(e.toDouble()).toInt().coerceIn(0, n)
-                    if (ei <= si) continue
+                    if (ei <= si || si >= tlLen) continue
                     val l0 = tl.getLineForOffset(si)
                     val l1 = tl.getLineForOffset(maxOf(si, ei - 1))
                     for (line in l0..l1) {
@@ -2019,8 +2086,10 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     /** Posição horizontal de [pos] (com fração) na linha [line]: entre esta letra e a próxima. */
     private fun xOf(l: TextLayoutResult, line: Int, pos: Float): Float {
-        val i = pos.toInt()
-        val frac = pos - i
+        if (line < 0 || line >= l.lineCount) return 0f
+        val maxLen = l.layoutInput.text.length
+        val i = pos.toInt().coerceIn(0, maxLen)
+        val frac = (pos - i).coerceIn(0f, 1f)
         val end = l.getLineEnd(line)
         if (i >= end) return l.getLineRight(line)
         val x0 = l.getHorizontalPosition(i, usePrimaryDirection = true)

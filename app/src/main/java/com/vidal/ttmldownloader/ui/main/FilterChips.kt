@@ -8,21 +8,21 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
@@ -37,6 +37,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -88,12 +89,6 @@ internal fun FilterChipRows(
     }
 
     val indexByKey = remember(filters) { filters.withIndex().associate { it.value.key to it.index } }
-    val top = remember(filters, counts, chosenKeys, scanning, lyricsDone, selectedFilter) {
-        filters.withIndex().filter { (i, f) ->
-            val c = counts.getOrElse(i) { 0 }
-            f.key !in chosenKeys && !(f.hideEmpty && c == 0 && !isLoading(f) && !isSelected(f))
-        }.map { it.value }
-    }
     val bottom = multi
     var lastBottom by remember { mutableStateOf<List<Filter>>(emptyList()) }
     SideEffect {
@@ -101,34 +96,42 @@ internal fun FilterChipRows(
     }
     val shownBottom = if (bottom.isNotEmpty()) bottom else lastBottom
 
-    // Molas firmes sem passagem de alvo para respostas rápidas ao toque
-    val placeSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, stiffness = 700f)
+    // Molas firmes sem passagem de alvo para respostas rápidas ao toque.
+    // Row com horizontalScroll (sem reciclagem de LazyRow) evita glitches de animateContentSize/placement no fling rápido.
     val rowSpec = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, stiffness = 700f)
+    val topScroll = rememberScrollState()
+    val bottomScroll = rememberScrollState()
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Column(Modifier.fillMaxWidth()) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = if (bottom.isNotEmpty()) 8.dp else 11.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(topScroll)
+                    .padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = if (bottom.isNotEmpty()) 8.dp else 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(top, key = { it.key }) { f ->
-                    val idx = indexByKey[f.key] ?: 0
-                    val count = counts.getOrElse(idx) { 0 }
-                    ChipItem(
-                        filter = f,
-                        count = count,
-                        selected = isSelected(f),
-                        loading = isLoading(f),
-                        infoPercent = infoPercent,
-                        countAlpha = { countFade.value },
-                        nf = nf,
-                        onClick = { onToggle(f) },
-                        modifier = Modifier.animateItem(
-                            fadeInSpec = tween(120),
-                            placementSpec = placeSpec,
-                            fadeOutSpec = tween(90),
-                        ),
-                    )
+                for ((i, f) in filters.withIndex()) {
+                    key(f.key) {
+                        val count = counts.getOrElse(i) { 0 }
+                        val visibleInTop = f.key !in chosenKeys && !(f.hideEmpty && count == 0 && !isLoading(f) && !isSelected(f))
+                        AnimatedVisibility(
+                            visible = visibleInTop,
+                            enter = expandHorizontally(rowSpec, expandFrom = Alignment.Start) + fadeIn(tween(120)),
+                            exit = shrinkHorizontally(rowSpec, shrinkTowards = Alignment.Start) + fadeOut(tween(90)),
+                        ) {
+                            ChipItem(
+                                filter = f,
+                                count = count,
+                                selected = isSelected(f),
+                                loading = isLoading(f),
+                                infoPercent = infoPercent,
+                                countAlpha = { countFade.value },
+                                nf = nf,
+                                onClick = { onToggle(f) },
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                        }
+                    }
                 }
             }
             AnimatedVisibility(
@@ -136,29 +139,29 @@ internal fun FilterChipRows(
                 enter = expandVertically(rowSpec, expandFrom = Alignment.Top) + fadeIn(tween(120)),
                 exit = shrinkVertically(rowSpec, shrinkTowards = Alignment.Top) + fadeOut(tween(90)),
             ) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 11.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(bottomScroll)
+                        .padding(start = 16.dp, top = 0.dp, end = 8.dp, bottom = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    items(shownBottom, key = { "b:${it.key}" }) { f ->
-                        val idx = indexByKey[f.key] ?: 0
-                        val count = counts.getOrElse(idx) { 0 }
-                        ChipItem(
-                            filter = f,
-                            count = count,
-                            selected = true,
-                            loading = isLoading(f),
-                            infoPercent = infoPercent,
-                            countAlpha = { countFade.value },
-                            nf = nf,
-                            onClick = { onToggle(f) },
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = tween(120),
-                                placementSpec = placeSpec,
-                                fadeOutSpec = tween(90),
-                            ),
-                        )
+                    for (f in shownBottom) {
+                        key("b:${f.key}") {
+                            val idx = indexByKey[f.key] ?: 0
+                            val count = counts.getOrElse(idx) { 0 }
+                            ChipItem(
+                                filter = f,
+                                count = count,
+                                selected = true,
+                                loading = isLoading(f),
+                                infoPercent = infoPercent,
+                                countAlpha = { countFade.value },
+                                nf = nf,
+                                onClick = { onToggle(f) },
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                        }
                     }
                 }
             }

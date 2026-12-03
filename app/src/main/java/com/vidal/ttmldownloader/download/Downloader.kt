@@ -9,9 +9,11 @@ import android.provider.DocumentsContract
 import com.vidal.ttmldownloader.info.Instrumentals
 import com.vidal.ttmldownloader.info.TrackInfoReader
 import com.vidal.ttmldownloader.lyrics.AppMark
+import com.vidal.ttmldownloader.lyrics.Censor
 import com.vidal.ttmldownloader.lyrics.LrcInfo
 import com.vidal.ttmldownloader.lyrics.LyricsConvert
 import com.vidal.ttmldownloader.lyrics.LyricsMerge
+import com.vidal.ttmldownloader.lyrics.LyricsTimeline
 import com.vidal.ttmldownloader.lyrics.Sync
 import com.vidal.ttmldownloader.lyrics.TtmlInfo
 import com.vidal.ttmldownloader.lyrics.TtmlStandard
@@ -392,6 +394,7 @@ class Downloader(private val ctx: Context) {
         val lib = if (lrclib != null && needsLib) lookup(t) else null
 
         var note = via
+        val uncensorRecords = mutableListOf<WordFixRecord>()
         if (smart && info.censored > 0 && lrclib != null) {
             val primary = lib?.let { it.plain ?: it.text }
             var replaced = 0
@@ -413,15 +416,14 @@ class Downloader(private val ctx: Context) {
                 }
             }
             if (replaced > 0) {
-                c.uncensored += replaced; Job.uncensoredTracks += t
-                Job.uncensoredPairs += pairs.map { WordFixRecord(it.first, it.second, "LRCLIB") }
+                uncensorRecords += pairs.map { WordFixRecord(it.first, it.second, "LRCLIB") }
                 note += ", $replaced of ${info.censored} censored words fixed"
             }
         }
 
         // Regras 1 a 4 (Decision.kt)
         when (val ch = Decision.choose(info, oldInfo, t.lrcId == null || force, lib, t.title, note)) {
-            is Decision.Choice.Ttml -> writeTtml(t, ttml, ch.how)
+            is Decision.Choice.Ttml -> writeTtml(t, ttml, ch.how, uncensorRecords)
             is Decision.Choice.Lrc -> writeLrc(t, ch.text, ch.how)
             is Decision.Choice.Keep -> { c.keptLrc++; update(t, State.HAS_LRC, ch.why) }
         }
@@ -435,8 +437,8 @@ class Downloader(private val ctx: Context) {
         return (lrclib?.find(m.title, m.artist, m.album, m.durationSec) as? Lrclib.Outcome.Found)?.lyrics
     }
 
-    private fun writeTtml(t: Track, ttml: String, how: String) =
-        save(t, ttml, isTtml = true, "Downloaded from lrc.red", how)
+    private fun writeTtml(t: Track, ttml: String, how: String, uncensorRecords: List<WordFixRecord> = emptyList()) =
+        save(t, ttml, isTtml = true, "Downloaded from lrc.red", how, uncensorRecords)
 
     private fun writeLrc(t: Track, lrc: String, how: String) =
         save(t, lrc, isTtml = false, "Downloaded from LRCLIB", if (how.isEmpty()) "" else ", $how")
@@ -450,7 +452,14 @@ class Downloader(private val ctx: Context) {
      * [text]: o TTML no padrão do app ou o texto do .lrc. Uma letra que a música já tem no formato
      * final só é trocada no "Download and replace".
      */
-    private fun save(t: Track, text: String, isTtml: Boolean, from: String, how: String) {
+    private fun save(
+        t: Track,
+        text: String,
+        isTtml: Boolean,
+        from: String,
+        how: String,
+        uncensorRecords: List<WordFixRecord> = emptyList(),
+    ) {
         var body = text
         var ttml = isTtml
         val before = syncOf(body, ttml)
@@ -478,11 +487,17 @@ class Downloader(private val ctx: Context) {
         }
         // Smart replace: não substitui por uma letra pior (menos sincronia ou, em empate de TTML, menos vozes)
         // e transfere da letra atual o que faltar na nova (vozes, fundo, traduções, palavras sem censura).
-        // No Download and replace comum (brute force), substitui sempre com a letra nova limpa.
+        // Se a letra existente estiver censurada, ainda assim aplica o uncensor nela antes de manter.
         if (smart) worseThanExisting(t, text, isTtml, before)?.let { why ->
+            if (tryUncensorExisting(t, text, isTtml, from, why)) return
             c.keptLrc++
             update(t, State.HAS_LRC, "Kept the existing lyrics ($why)")
             return
+        }
+        if (uncensorRecords.isNotEmpty()) {
+            c.uncensored += uncensorRecords.size
+            Job.uncensoredTracks += t
+            Job.uncensoredPairs += uncensorRecords
         }
         if (smart) body = mergeExisting(t, body, ttml).let { (merged, kept) ->
             if (kept.isNotEmpty()) note += ", kept " + kept.joinToString(", ") + " from the current lyrics"
@@ -538,6 +553,74 @@ class Downloader(private val ctx: Context) {
             if (newVoices < oldTtmlInfo.voiceScore) return "the new lyrics have fewer singers or background vocals"
         }
         return null
+    }
+
+    /**
+     * Quando o Smart replace decide manter a letra existente (por menos sincronia ou menos vozes),
+     * mas o TTML atual tem palavras censuradas, tenta descensurar o TTML atual usando a letra
+     * recém-baixada (e fontes extras do LRCLIB, se ainda sobrarem asteriscos).
+     */
+    private fun tryUncensorExisting(
+        t: Track,
+        candidateText: String,
+        candidateIsTtml: Boolean,
+        candidateFrom: String,
+        why: String,
+    ): Boolean {
+        val id = t.ttmlId ?: return false
+        val oldTtml = readText(t, id) ?: return false
+        if (Censor.count(oldTtml) == 0) return false
+        val candidateSource = if (candidateFrom.contains("LRCLIB")) "LRCLIB" else "lrc.red"
+        val candidatePlain = if (candidateIsTtml) {
+            try {
+                LyricsTimeline.parseText("x.ttml", candidateText)
+                    .filter { it.text.isNotBlank() }
+                    .joinToString("\n") { it.text }
+            } catch (_: Exception) { candidateText }
+        } else {
+            candidateText
+        }
+        var cur = oldTtml
+        var totalReplaced = 0
+        var initialCensored = 0
+        val records = mutableListOf<WordFixRecord>()
+        if (candidatePlain.isNotBlank()) {
+            val r = try { Uncensor.apply(cur, candidatePlain) } catch (_: Exception) { null }
+            if (r != null) {
+                initialCensored = r.censored
+                if (r.replaced > 0) {
+                    cur = r.text
+                    totalReplaced += r.replaced
+                    records += r.pairs.map { WordFixRecord(it.first, it.second, candidateSource) }
+                }
+            }
+        }
+        if ((initialCensored == 0 || totalReplaced < initialCensored) && lrclib != null) {
+            val m = meta(t)
+            if (!m.title.isNullOrBlank() && !m.artist.isNullOrBlank()) {
+                val tried = if (!candidateIsTtml) candidateText else null
+                for (src in lrclib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = tried)) {
+                    val r = try { Uncensor.apply(cur, src) } catch (_: Exception) { continue }
+                    if (initialCensored == 0) initialCensored = r.censored
+                    if (r.replaced > 0) {
+                        cur = r.text
+                        totalReplaced += r.replaced
+                        records += r.pairs.map { WordFixRecord(it.first, it.second, "LRCLIB") }
+                        if (totalReplaced >= initialCensored) break
+                    }
+                }
+            }
+        }
+        if (totalReplaced == 0) return false
+        t.ttmlId = writeSafely(t, t.base + ".ttml", cur.toByteArray(Charsets.UTF_8), id.takeIf { t.ttmlName == null })
+        t.ttmlFacts = TrackInfoReader.ttmlFacts(cur)
+        changed += t
+        c.ttml++
+        c.uncensored += totalReplaced
+        Job.uncensoredTracks += t
+        Job.uncensoredPairs += records
+        update(t, State.TTML, "Kept the existing lyrics ($why), fixed $totalReplaced of $initialCensored censored words")
+        return true
     }
 
     /**

@@ -61,9 +61,9 @@ class LocalPlayback(
         .setOnAudioFocusChangeListener(focusListener)
         .build()
     @Volatile private var hasFocus = false
-    private var pending: Long? = null
-    private var pendingAt = 0L
-    private var seekDone = false
+    @Volatile private var pending: Long? = null
+    @Volatile private var pendingAt = 0L
+    @Volatile private var seekDone = false
     init {
         mp.setOnSeekCompleteListener {
             seekDone = true
@@ -91,7 +91,8 @@ class LocalPlayback(
         val target = pending ?: return live
         val since = SystemClock.elapsedRealtime() - pendingAt
         if (!seekDone) {
-            if (since < 2000) return target + if (mp.isPlaying) since else 0L
+            // Segura no início da linha até o seek terminar (não inventa avanço antes do áudio tocar)
+            if (since < 2000) return target
             pending = null
             return live
         }
@@ -99,10 +100,10 @@ class LocalPlayback(
             pending = null
             return live
         }
-        // Granularidade de frame de áudio pode parar alguns ms antes do alvo: segura até cruzar (ou enquanto pausado)
-        if (target - live <= 150) {
+        // Granularidade de frame de áudio pode parar alguns ms antes do alvo: segura em target até cruzar (ou enquanto pausado)
+        if (target - live <= 500) {
             if (!mp.isPlaying) return target
-            if (since < 600) return target
+            if (since < 1000) return target
         }
         pending = null
         return live
@@ -158,46 +159,53 @@ class RemotePlayback(private val c: MediaController) : Playback {
         val since = now - pendingAt
         val stateTime = state?.lastPositionUpdateTime ?: Long.MIN_VALUE
         val stateUpdated = stateTime != pendingStateTime
-        val playing = isPlaying()
+        val isActivelyPlaying = state?.state == PlaybackState.STATE_PLAYING
 
         if (pendingConfirmedPaused) {
-            if (!playing && !stateUpdated) return target
+            if (!isActivelyPlaying && !stateUpdated) return target
             pendingConfirmedPaused = false
             pendingAt = now
-            if (!playing) {
+            if (!isActivelyPlaying) {
                 pending = null
                 return live
             }
         }
 
-        val expected = target + if (playing) since else 0L
         if (!stateUpdated) {
             if (since > 2500) {
                 pending = null
                 return live
             }
-            return expected
+            // Segura no início da linha até o player externo confirmar o seek (sem inventar avanço)
+            return target
         }
 
-        // O player enviou um novo PlaybackState depois do seekTo
-        if (live >= target && live - expected < 400) {
+        // Ainda carregando o ponto novo: segura no início da linha sem avançar o karaokê
+        if (state?.state == PlaybackState.STATE_BUFFERING) {
+            if (since <= 4000) return target
+            pending = null
+            return live
+        }
+
+        // O player enviou um novo PlaybackState depois do seekTo confirmando o ponto (descarta heartbeats da posição antiga)
+        if (live >= target && live - target <= since + 400L) {
             pending = null
             return live
         }
         // O player confirmou, mas caiu um pouco antes do alvo (keyframe/buffer)
         if (live < target && target - live < 1500) {
-            if (!playing) {
+            if (!isActivelyPlaying) {
                 pendingConfirmedPaused = true
                 pendingStateTime = stateTime
                 return target
             }
-            if (since < 2500) return expected
+            if (since < 2500) return target
         }
         if (since > 2500) {
             pending = null
             return live
         }
-        return expected
+        return target
     }
     override fun duration() = c.metadata?.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0) ?: 0L
     override fun isPlaying() = c.playbackState?.state.let { it == PlaybackState.STATE_PLAYING || it == PlaybackState.STATE_BUFFERING }

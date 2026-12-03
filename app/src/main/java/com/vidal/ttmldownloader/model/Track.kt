@@ -26,9 +26,9 @@ class Track(
      * continua valendo. Quem grava a letra (o download) pode marcar [ttmlFacts]/[lrcFacts] logo
      * depois, sem ler o arquivo de novo.
      */
-    var ttmlId: String? = ttml
+    @Volatile var ttmlId: String? = ttml
         set(v) { field = v; ttmlMtime = 0; ttmlFacts = null; ttmlName = null }
-    var lrcId: String? = lrc
+    @Volatile var lrcId: String? = lrc
         set(v) { field = v; lrcMtime = 0; lrcFacts = null; lrcName = null }
 
     /**
@@ -36,16 +36,16 @@ class Track(
      * lugar do TTML; .elrc, .srt, .vtt, .yrc ou .txt no lugar do LRC; ou um nome um pouco diferente
      * ("Música.en.lrc"). Nulo = o nome padrão. Gravar a letra de novo (download) volta ao padrão.
      */
-    var ttmlName: String? = null
-    var lrcName: String? = null
+    @Volatile var ttmlName: String? = null
+    @Volatile var lrcName: String? = null
     val ttmlFile get() = ttmlName ?: "$base.ttml"
     val lrcFile get() = lrcName ?: "$base.lrc"
 
-    var isrc: String? = null
+    @Volatile var isrc: String? = null
     /** O LRCLIB diz que é instrumental ([Instrumentals]); a pill só aparece sem letra. */
     @Volatile var instrumental = false
-    var state: State = State.PENDING
-    var status: String = ""
+    @Volatile var state: State = State.PENDING
+    @Volatile var status: String = ""
 
     /** Pasta escolhida (docId) de onde a música veio. */
     var root: String = ""

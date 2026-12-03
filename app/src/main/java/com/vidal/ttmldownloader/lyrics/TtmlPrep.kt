@@ -1,6 +1,7 @@
 package com.vidal.ttmldownloader.lyrics
 
 import com.vidal.ttmldownloader.util.replaceEach
+import com.vidal.ttmldownloader.util.scan
 
 /**
  * Prepara um TTML de qualquer origem para os leitores do app ([LyricsTimeline], [TtmlInfo] e
@@ -42,7 +43,10 @@ object TtmlPrep {
             }
         }
         t = BR.replace(t, " ")
-        val rates = Rates.of(TT_OPEN.find(t.replace(SINGLE_ATTR) { it.groupValues[1] + "\"" + it.groupValues[2] + "\"" })?.value ?: "")
+        val ttTag = TT_OPEN.find(t)?.value?.let { rawTt ->
+            if (rawTt.contains('\'')) SINGLE_ATTR.replaceEach(rawTt) { it.groupValues[1] + "\"" + it.groupValues[2] + "\"" } else rawTt
+        } ?: ""
+        val rates = Rates.of(ttTag)
         t = OPEN_TAG.replaceEach(t) { m ->
             var attrs = m.groupValues[2]
             if (attrs.isEmpty()) return@replaceEach m.value
@@ -101,7 +105,7 @@ object TtmlPrep {
             val v = m.groupValues[2]
             if (readable(v)) m.value else seconds(v, r)?.let { "${m.groupValues[1]}=\"${TtmlStandard.fmt(it)}\"" } ?: m.value
         }
-        val times = TIME_ATTR.findAll(out).associate { it.groupValues[1] to it.groupValues[2] }
+        val times = TIME_ATTR.scan(out).associate { it.groupValues[1] to it.groupValues[2] }
         if ("end" !in times && "dur" in times && "begin" in times) {
             val b = seconds(times.getValue("begin"), r); val d = seconds(times.getValue("dur"), r)
             if (b != null && d != null) out += " end=\"${TtmlStandard.fmt(b + d)}\""
@@ -123,7 +127,7 @@ object TtmlPrep {
         val stack = ArrayDeque<Pair<Double, Double?>>().apply { addLast(0.0 to null) }
         val out = StringBuilder(text.length)
         var last = 0
-        for (m in TAG.findAll(text)) {
+        for (m in TAG.scan(text)) {
             out.append(text, last, m.range.first); last = m.range.last + 1
             val (closing, name, attrs, self) = m.destructured
             if (closing.isNotEmpty()) { if (stack.size > 1) stack.removeLast(); out.append(m.value); continue }

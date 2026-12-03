@@ -43,6 +43,13 @@ class DownloadService : Service() {
         })
     }
 
+    private fun promoteForeground() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(ID, progressNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            else startForeground(ID, progressNotification())
+        } catch (e: Throwable) { android.util.Log.w("DownloadService", "can't start in the foreground", e) }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             Job.stopNow()
@@ -50,7 +57,11 @@ class DownloadService : Service() {
             notifyProgress()
             return START_NOT_STICKY
         }
-        if (active) return START_NOT_STICKY
+        if (active) {
+            // Se outro startForegroundService chegou enquanto o serviço já rodava, confirma o primeiro plano para evitar timeout do Android
+            promoteForeground()
+            return START_NOT_STICKY
+        }
         active = true
 
         Job.running = true; Job.stop = false; Job.finished = false; Job.paused = false; Net.blocked = false
@@ -62,10 +73,7 @@ class DownloadService : Service() {
         Job.onNotify = { notifyProgress() }
         Job.notifyProgress()
 
-        try {
-            if (Build.VERSION.SDK_INT >= 29) startForeground(ID, progressNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            else startForeground(ID, progressNotification())
-        } catch (e: Throwable) { android.util.Log.w("DownloadService", "can't start in the foreground", e) }
+        promoteForeground()
         // Mantém o processador acordado com a tela apagada (no máximo 6 horas).
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TtmlDownloader:download").apply {
             setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L)

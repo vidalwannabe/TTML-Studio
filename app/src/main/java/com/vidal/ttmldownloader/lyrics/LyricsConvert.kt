@@ -1,5 +1,8 @@
 package com.vidal.ttmldownloader.lyrics
 
+import com.vidal.ttmldownloader.util.replaceEach
+import com.vidal.ttmldownloader.util.scan
+
 /**
  * Conversões das opções Sync preference e Lyrics type (Settings › Downloads). Não depende do
  * Android (dá para testar no computador).
@@ -25,14 +28,14 @@ object LyricsConvert {
     // ------------------------------------------------------------------ sincronia, no mesmo formato
 
     /** TTML por palavra → por linha: os tempos das palavras saem, os das linhas e as vozes ficam. */
-    fun ttmlToLine(ttml: String): String = SPAN_OPEN.replace(ttml) { it.value.replace(TIME_ATTR, "") }
+    fun ttmlToLine(ttml: String): String = SPAN_OPEN.replaceEach(ttml) { it.value.replace(TIME_ATTR, "") }
 
     /**
      * TTML → sem tempos: todos os tempos saem; o texto e as vozes ficam. Antes, as linhas vão para a
      * ordem de tempo (a mesma da letra sincronizada): sem tempos, a ordem é a do arquivo, e linhas
      * que se cruzam (duetos, vozes de fundo em linha própria) às vezes vêm fora de ordem nele.
      */
-    fun ttmlToPlain(ttml: String): String = ANY_OPEN.replace(inTimeOrder(ttml)) { it.value.replace(TIME_ATTR, "") }
+    fun ttmlToPlain(ttml: String): String = ANY_OPEN.replaceEach(inTimeOrder(ttml)) { it.value.replace(TIME_ATTR, "") }
 
     private val DIV = Regex("""<div\b([^>]*)>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
     private val P = Regex("""<p\b([^>]*)>.*?</p>""", RegexOption.DOT_MATCHES_ALL)
@@ -40,12 +43,12 @@ object LyricsConvert {
 
     /** As linhas (<p>) de todos os <div> num <div> só, na ordem de tempo (padrão: p conta do div). */
     private fun inTimeOrder(ttml: String): String {
-        val divs = DIV.findAll(ttml).toList()
+        val divs = DIV.scan(ttml).toList()
         if (divs.isEmpty()) return ttml
         val ps = ArrayList<Pair<Double, String>>()
         for (d in divs) {
             val db = BEGIN.find(d.groupValues[1])?.let { secs(it.groupValues[1]) } ?: 0.0
-            for (p in P.findAll(d.groupValues[2])) ps += (db + (BEGIN.find(p.groupValues[1])?.let { secs(it.groupValues[1]) } ?: 0.0)) to p.value
+            for (p in P.scan(d.groupValues[2])) ps += (db + (BEGIN.find(p.groupValues[1])?.let { secs(it.groupValues[1]) } ?: 0.0)) to p.value
         }
         val sorted = ps.sortedBy { it.first } // estável: o que começa junto fica na ordem do arquivo
         if (sorted.map { it.second } == ps.map { it.second }) return ttml
