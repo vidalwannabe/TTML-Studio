@@ -185,8 +185,9 @@ class Library {
 
     private fun countsLocked(all: List<Track>, filters: List<Filter>): IntArray {
         val out = IntArray(filters.size)
+        val hasQuery = normQuery.isNotEmpty()
         for (t in all) {
-            if (!matchesQueryLocked(t)) continue
+            if (hasQuery && !matchesQueryLocked(t)) continue
             for (i in filters.indices) if (filters[i].test(t)) out[i]++
         }
         return out
@@ -274,10 +275,12 @@ class Library {
 
     private fun buildTreeLocked(all: List<Track>): List<GroupNode> {
         regroup(all)
+        val hasNarrow = narrowed
+        val hasQuery = normQuery.isNotEmpty()
         fun albumNodes(groups: List<Map.Entry<String, List<Track>>>, depth: Int, parent: String?): List<GroupNode> {
             val out = ArrayList<GroupNode>(groups.size)
             for ((key, group) in groups) {
-                val shown = group.filter { matchesLocked(it) }
+                val shown = if (!hasNarrow) group else group.filter { matchesLocked(it) }
                 if (shown.isEmpty()) continue
                 val row = Row.Group(key, group, depth, false, parent, shown, isOpen(key))
                 out += GroupNode(row, emptyList(), shown)
@@ -285,15 +288,37 @@ class Library {
             return out
         }
         if (!byTags) return albumNodes(albumGroups, 0, null)
-        val out = ArrayList<GroupNode>(artistGroups.size)
-        for ((artist, albumsInside) in searchRanked()) {
+        val out = ArrayList<Pair<Int, GroupNode>>(artistGroups.size)
+        for ((artist, albumsInside) in artistGroups) {
             val (key, group) = artist
-            val shown = group.filter { matchesLocked(it) }
-            if (shown.isEmpty()) continue
-            val row = Row.Group(key, group, 0, true, null, shown, isOpen(key))
-            out += GroupNode(row, albumNodes(albumRanked(albumsInside), 1, key), emptyList())
+            val matchedAlbums = ArrayList<GroupNode>(albumsInside.size)
+            val artistShown = if (!hasNarrow) group else ArrayList<Track>(group.size)
+            for ((albumKey, albumGroup) in albumsInside) {
+                val albumShown = if (!hasNarrow) albumGroup else albumGroup.filter { matchesLocked(it) }
+                if (albumShown.isEmpty()) continue
+                if (hasNarrow) (artistShown as ArrayList<Track>).addAll(albumShown)
+                val albumRow = Row.Group(albumKey, albumGroup, 1, false, key, albumShown, isOpen(albumKey))
+                matchedAlbums += GroupNode(albumRow, emptyList(), albumShown)
+            }
+            if (matchedAlbums.isEmpty()) continue
+            val finalAlbums = if (hasQuery) {
+                matchedAlbums.sortedBy { if (it.row.tracks.first().albumSort.contains(normQuery)) 0 else 1 }
+            } else {
+                matchedAlbums
+            }
+            val rank = if (!hasQuery) {
+                0
+            } else {
+                when {
+                    group.first().artistSort.contains(normQuery) -> 0
+                    albumsInside.any { it.value.first().albumSort.contains(normQuery) } -> 1
+                    else -> 2
+                }
+            }
+            val row = Row.Group(key, group, 0, true, null, artistShown, isOpen(key))
+            out += rank to GroupNode(row, finalAlbums, emptyList())
         }
-        return out
+        return if (hasQuery) out.sortedBy { it.first }.map { it.second } else out.map { it.second }
     }
 
     /** Álbuns de um artista na pesquisa: os que têm o termo no nome primeiro. */

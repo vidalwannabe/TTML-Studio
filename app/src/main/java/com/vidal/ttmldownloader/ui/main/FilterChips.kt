@@ -2,8 +2,9 @@ package com.vidal.ttmldownloader.ui.main
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -69,6 +70,7 @@ internal fun FilterChipRows(
     counts: IntArray,
     selectedFilter: Filter,
     multi: List<Filter>,
+    searching: Boolean,
     scanning: Boolean,
     lyricsDone: Boolean,
     infoPercent: Int?,
@@ -99,6 +101,9 @@ internal fun FilterChipRows(
     // Molas firmes sem passagem de alvo para respostas rápidas ao toque.
     // Row com horizontalScroll (sem reciclagem de LazyRow) evita glitches de animateContentSize/placement no fling rápido.
     val rowSpec = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, stiffness = 700f)
+    var prevSearching by remember { mutableStateOf(searching) }
+    SideEffect { prevSearching = searching }
+    val instantHideShow = searching || prevSearching
     val topScroll = rememberScrollState()
     val bottomScroll = rememberScrollState()
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
@@ -116,8 +121,8 @@ internal fun FilterChipRows(
                         val visibleInTop = f.key !in chosenKeys && !(f.hideEmpty && count == 0 && !isLoading(f) && !isSelected(f))
                         AnimatedVisibility(
                             visible = visibleInTop,
-                            enter = expandHorizontally(rowSpec, expandFrom = Alignment.Start) + fadeIn(tween(120)),
-                            exit = shrinkHorizontally(rowSpec, shrinkTowards = Alignment.Start) + fadeOut(tween(90)),
+                            enter = if (instantHideShow) EnterTransition.None else expandHorizontally(rowSpec, expandFrom = Alignment.Start) + fadeIn(tween(120)),
+                            exit = if (instantHideShow) ExitTransition.None else shrinkHorizontally(rowSpec, shrinkTowards = Alignment.Start) + fadeOut(tween(90)),
                         ) {
                             ChipItem(
                                 filter = f,
@@ -254,7 +259,6 @@ private fun ChipItem(
             }
         },
         modifier = modifier
-            .animateContentSize(spring(Spring.DampingRatioNoBouncy, stiffness = 700f))
             .semantics { contentDescription = desc },
     )
 }

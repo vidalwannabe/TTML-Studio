@@ -111,7 +111,8 @@ internal fun PinnedLibraryHeader(
     hasFolders: Boolean,
     scanning: Boolean,
     scanFound: Int,
-    query: String,
+    query: () -> String,
+    searching: Boolean,
     sort: Sort,
     ascending: Boolean,
     byTags: Boolean,
@@ -279,62 +280,13 @@ internal fun PinnedLibraryHeader(
                     Modifier.fillMaxWidth().padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = surfaces.inset,
-                        modifier = Modifier
-                            .weight(1f)
-                            .onGloballyPositioned { onSearchBoundsChanged(it.boundsInWindow()) },
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(painterResource(R.drawable.ic_search), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Box(Modifier.weight(1f).padding(vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
-                                if (query.isEmpty()) {
-                                    Text(
-                                        "Search songs, artists or albums",
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                                        color = colors.onSurfaceVariant.copy(alpha = 0.7f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                BasicTextField(
-                                    value = query,
-                                    onValueChange = onQueryChange,
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, color = colors.onSurface),
-                                    cursorBrush = SolidColor(colors.primary),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .onFocusChanged { onSearchFocusChanged(it.isFocused) },
-                                )
-                            }
-                            val clearEndPad by animateDpAsState(
-                                targetValue = if (query.isEmpty()) 10.dp else 0.dp,
-                                animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
-                                label = "search clear end pad",
-                            )
-                            AnimatedVisibility(
-                                visible = query.isNotEmpty(),
-                                enter = fadeIn(tween(150)) + expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)),
-                                exit = fadeOut(tween(130)) + shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)),
-                            ) {
-                                IconButton(
-                                    onClick = { onQueryChange("") },
-                                    shapes = IconButtonDefaults.shapes(),
-                                    modifier = Modifier.size(40.dp),
-                                ) {
-                                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear search", tint = colors.onSurfaceVariant)
-                                }
-                            }
-                            if (clearEndPad > 0.dp) Spacer(Modifier.width(clearEndPad))
-                        }
-                    }
+                    SearchBarField(
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        onSearchBoundsChanged = onSearchBoundsChanged,
+                        onSearchFocusChanged = onSearchFocusChanged,
+                        modifier = Modifier.weight(1f),
+                    )
                     Spacer(Modifier.width(8.dp))
                     Box {
                         val sortDesc = "Sort: ${sort.label}, " + if (ascending) "ascending" else "descending"
@@ -372,6 +324,7 @@ internal fun PinnedLibraryHeader(
                     counts = filterCounts,
                     selectedFilter = selectedFilter,
                     multi = multi,
+                    searching = searching,
                     scanning = scanning,
                     lyricsDone = lyricsDone,
                     infoPercent = infoPercent,
@@ -380,6 +333,74 @@ internal fun PinnedLibraryHeader(
                     onToggle = onToggleFilter,
                 )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SearchBarField(
+    query: () -> String,
+    onQueryChange: (String) -> Unit,
+    onSearchBoundsChanged: (Rect) -> Unit,
+    onSearchFocusChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val surfaces = LocalAppSurfaces.current
+    val q = query()
+    Surface(
+        shape = CircleShape,
+        color = surfaces.inset,
+        modifier = modifier.onGloballyPositioned { onSearchBoundsChanged(it.boundsInWindow()) },
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_search), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(12.dp))
+            Box(Modifier.weight(1f).padding(vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
+                if (q.isEmpty()) {
+                    Text(
+                        "Search songs, artists or albums",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                        color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = q,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, color = colors.onSurface),
+                    cursorBrush = SolidColor(colors.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { onSearchFocusChanged(it.isFocused) },
+                )
+            }
+            val clearEndPad by animateDpAsState(
+                targetValue = if (q.isEmpty()) 10.dp else 0.dp,
+                animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+                label = "search clear end pad",
+            )
+            AnimatedVisibility(
+                visible = q.isNotEmpty(),
+                enter = fadeIn(tween(150)) + expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)),
+                exit = fadeOut(tween(130)) + shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)),
+            ) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    shapes = IconButtonDefaults.shapes(),
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear search", tint = colors.onSurfaceVariant)
+                }
+            }
+            if (clearEndPad > 0.dp) Spacer(Modifier.width(clearEndPad))
         }
     }
 }

@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
@@ -98,7 +99,7 @@ import com.vidal.ttmldownloader.util.CrashLog
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 /**
@@ -140,6 +141,7 @@ class MainActivity : ComponentActivity() {
     private var settleToken: Any? = null
     private var fadeCountsTrigger by mutableIntStateOf(0)
     private var renderTick by mutableLongStateOf(0L)
+    private var listResetTick by mutableLongStateOf(0L)
     private var handledScanDoneId = 0L
     private var lastInfoRender = 0L
     private var chipsPending = false
@@ -335,6 +337,7 @@ class MainActivity : ComponentActivity() {
     private fun syncTracksFromJob() {
         allTracks = Job.tracksSnapshot()
         rebuildList()
+        listResetTick++
         recountChips()
     }
 
@@ -447,6 +450,7 @@ class MainActivity : ComponentActivity() {
         library.updateByTags(tags)
         byTags = tags
         rebuildList()
+        listResetTick++
         then()
     }
 
@@ -506,6 +510,7 @@ class MainActivity : ComponentActivity() {
             activeFilter = library.filter
             multiFilters = library.multi
             rebuildList()
+            listResetTick++
         }
     }
 
@@ -704,25 +709,28 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = selectedKeys.isNotEmpty()) { clearSelection() }
         BackHandler(enabled = reportCat != null) { reportCat = null }
 
-        LaunchedEffect(query) {
-            if (query.isNotBlank()) delay(80)
-            if (query.trim() == library.query) return@LaunchedEffect
-            var snapTracks = allTracks
-            var snapFilters = filterList
-            var result = withContext(Dispatchers.Default) {
-                library.updateQuery(query)
-                library.buildTreeAndCounts(snapTracks, snapFilters)
-            }
-            if (allTracks !== snapTracks || filterList !== snapFilters) {
-                snapTracks = allTracks
-                snapFilters = filterList
-                result = withContext(Dispatchers.Default) {
-                    library.buildTreeAndCounts(snapTracks, snapFilters)
+        LaunchedEffect(Unit) {
+            snapshotFlow { query }
+                .collectLatest { q ->
+                    if (q.trim() == library.query) return@collectLatest
+                    var snapTracks = allTracks
+                    var snapFilters = filterList
+                    var result = withContext(Dispatchers.Default) {
+                        library.updateQuery(q)
+                        library.buildTreeAndCounts(snapTracks, snapFilters)
+                    }
+                    if (allTracks !== snapTracks || filterList !== snapFilters) {
+                        snapTracks = allTracks
+                        snapFilters = filterList
+                        result = withContext(Dispatchers.Default) {
+                            library.buildTreeAndCounts(snapTracks, snapFilters)
+                        }
+                    }
+                    tree = result.first
+                    filterCounts = result.second
+                    searching = library.query.isNotEmpty()
+                    listResetTick++
                 }
-            }
-            tree = result.first
-            filterCounts = result.second
-            searching = library.query.isNotEmpty()
         }
 
         LaunchedEffect(scanState.done?.id) {
@@ -803,6 +811,7 @@ class MainActivity : ComponentActivity() {
                 byTags = byTags,
                 canSelect = !jobState.running,
                 renderTick = renderTick,
+                listResetTick = listResetTick,
                 nowPlaying = if (npEnabled) nowPlaying else null,
                 covers = covers,
                 onNowPlayingHeightChanged = { h -> npHeightPx = h },
@@ -818,7 +827,8 @@ class MainActivity : ComponentActivity() {
                 hasFolders = folders.isNotEmpty(),
                 scanning = scanning,
                 scanFound = scanState.found,
-                query = query,
+                query = { query },
+                searching = searching,
                 sort = library.effectiveSort,
                 ascending = sortAsc,
                 byTags = byTags,
@@ -842,6 +852,7 @@ class MainActivity : ComponentActivity() {
                         sortAsc = asc
                         prefs.edit().putString("sort", s.key).putBoolean("sortAsc", asc).apply()
                         rebuildList()
+                        listResetTick++
                     }
                 },
                 onToggleFilter = { toggleFilter(it) },
