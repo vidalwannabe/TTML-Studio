@@ -156,6 +156,7 @@ class MainActivity : ComponentActivity() {
     // Diálogos
     private var releaseNotesDialog by mutableStateOf<Pair<String, List<String>>?>(null)
     private var askGroupingDialog by mutableStateOf(false)
+    private var awaitingTagsPerm = false
     private var afterGroupingThen: (() -> Unit)? = null
     private var deleteDialog by mutableStateOf<DeletePrompt?>(null)
     private var sourcesOffDialog by mutableStateOf(false)
@@ -177,7 +178,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private val tagsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        val then = afterGroupingThen ?: {}
+        awaitingTagsPerm = false
+        val then = afterGroupingThen ?: { rescan() }
         afterGroupingThen = null
         if (!ok) toast("Without access to your music, songs are grouped by folders.")
         applyGrouping(ok, then)
@@ -198,7 +200,14 @@ class MainActivity : ComponentActivity() {
         npEnabled = prefs.getBoolean(NowPlaying.PREF, false) && NowPlaying.isGranted(this)
         covers = CoverLoader(this, CoverLoader.listSize(this))
         reloadFolders()
-        if (!prefs.contains("groupAsked") && folders.isNotEmpty()) prefs.edit().putBoolean("groupAsked", true).apply()
+        awaitingTagsPerm = savedInstanceState?.getBoolean("awaitingTagsPerm", false) == true
+        val pendingGrouping = prefs.getBoolean("pendingGrouping", false)
+        if (!prefs.contains("groupAsked") && folders.isNotEmpty() && !pendingGrouping && !Job.needsRescan) {
+            prefs.edit().putBoolean("groupAsked", true).apply()
+        } else if (pendingGrouping && !prefs.getBoolean("groupAsked", false) && folders.isNotEmpty() && !awaitingTagsPerm) {
+            afterGroupingThen = { rescan() }
+            askGroupingDialog = true
+        }
 
         val initialSort = Sort.of(prefs.getString("sort", null) ?: Sort.MODIFIED.key)
         val initialAsc = prefs.getBoolean("sortAsc", initialSort.natural)
@@ -257,6 +266,11 @@ class MainActivity : ComponentActivity() {
         } else if (!busyNow && InfoJob.reader == null) {
             InfoJob.request(this)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("awaitingTagsPerm", awaitingTagsPerm)
     }
 
     override fun onStop() {
@@ -416,13 +430,14 @@ class MainActivity : ComponentActivity() {
             then()
             return
         }
-        prefs.edit().putBoolean("groupAsked", true).apply()
+        prefs.edit().putBoolean("pendingGrouping", true).apply()
         afterGroupingThen = then
         askGroupingDialog = true
     }
 
     private fun applyGrouping(tags: Boolean, then: () -> Unit) {
-        prefs.edit().putBoolean("byTags", tags).apply()
+        awaitingTagsPerm = false
+        prefs.edit().putBoolean("byTags", tags).putBoolean("groupAsked", true).remove("pendingGrouping").apply()
         library.updateByTags(tags)
         byTags = tags
         rebuildList()
@@ -645,10 +660,16 @@ class MainActivity : ComponentActivity() {
         val code = versionCode()
         val upgrade = if (prefs.contains("lastVersion")) prefs.getLong("lastVersion", 0) < code
         else prefs.contains(MusicFolder.KEY) || prefs.contains("welcomed") || prefs.contains("sort")
-        prefs.edit().putLong("lastVersion", code).apply()
-        if (!upgrade) return
+        if (!upgrade) {
+            prefs.edit().putLong("lastVersion", code).apply()
+            return
+        }
         val version = versionName()
-        val notes = ReleaseNotes.of(version) ?: return
+        val notes = ReleaseNotes.of(version)
+        if (notes == null) {
+            prefs.edit().putLong("lastVersion", code).apply()
+            return
+        }
         releaseNotesDialog = version to notes
     }
 
@@ -851,8 +872,12 @@ class MainActivity : ComponentActivity() {
 
         // Diálogos
         releaseNotesDialog?.let { (ver, notes) ->
+            fun closeReleaseNotes() {
+                releaseNotesDialog = null
+                prefs.edit().putLong("lastVersion", versionCode()).apply()
+            }
             AlertDialog(
-                onDismissRequest = { releaseNotesDialog = null },
+                onDismissRequest = { closeReleaseNotes() },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(44.dp))
@@ -878,7 +903,7 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { releaseNotesDialog = null }, shapes = ButtonDefaults.shapes()) { Text("OK") }
+                    TextButton(onClick = { closeReleaseNotes() }, shapes = ButtonDefaults.shapes()) { Text("OK") }
                 },
             )
         }
@@ -899,11 +924,12 @@ class MainActivity : ComponentActivity() {
                     TextButton(
                         onClick = {
                             askGroupingDialog = false
-                            val then = afterGroupingThen ?: {}
+                            val then = afterGroupingThen ?: { rescan() }
                             if (TagIndex.granted(this@MainActivity)) {
                                 afterGroupingThen = null
                                 applyGrouping(true, then)
                             } else {
+                                awaitingTagsPerm = true
                                 tagsPermission.launch(TagIndex.permission())
                             }
                         },
@@ -914,7 +940,7 @@ class MainActivity : ComponentActivity() {
                     TextButton(
                         onClick = {
                             askGroupingDialog = false
-                            val then = afterGroupingThen ?: {}
+                            val then = afterGroupingThen ?: { rescan() }
                             afterGroupingThen = null
                             applyGrouping(false, then)
                         },

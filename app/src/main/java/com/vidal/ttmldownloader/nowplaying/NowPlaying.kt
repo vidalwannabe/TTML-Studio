@@ -122,7 +122,7 @@ object NowPlaying {
     private val labelCache = HashMap<String, String?>()
     private val iconCache = HashMap<String, Bitmap?>()
 
-    private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { watch(it.orEmpty()) }
+    private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { if (manager != null) watch(it.orEmpty()) }
 
     fun addListener(l: (NowPlayingTrack?) -> Unit) { listeners += l }
     fun removeListener(l: (NowPlayingTrack?) -> Unit) { listeners -= l }

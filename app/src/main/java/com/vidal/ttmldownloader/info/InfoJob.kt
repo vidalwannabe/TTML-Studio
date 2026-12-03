@@ -48,7 +48,11 @@ object InfoJob {
     }
 
     /** Para a leitura em andamento (o que já foi lido fica guardado). */
-    fun cancel() { gen.incrementAndGet() }
+    fun cancel() {
+        gen.incrementAndGet()
+        reader = null
+        publish()
+    }
 
     /**
      * Lê o que falta das músicas de [Job.tracks]. Não roda durante o download nem durante o scan
@@ -59,12 +63,13 @@ object InfoJob {
         if (Job.running || ScanJob.running) return
         val list = Job.tracks.toList()
         val pending = list.count { !it.lyricsRead }
-        if (pending == 0 && !ignoreCache) { publish(); return }
+        val toRead = if (ignoreCache) list.size else pending
+        if (toRead == 0) { reader = null; publish(); return }
         val my = gen.incrementAndGet()
         val app = ctx.applicationContext
         val r = TrackInfoReader(app, ignoreCache)
         reader = r
-        val big = pending >= BIG || ignoreCache
+        val big = toRead >= BIG
         if (big) InfoService.start(app)
         publish()
         Thread {
@@ -82,7 +87,7 @@ object InfoJob {
             } finally {
                 Job.main.post {
                     if (reader === r) reader = null
-                    if (my == gen.get()) publish()
+                    publish()
                     if (reader == null) InfoService.stop(app)
                 }
             }

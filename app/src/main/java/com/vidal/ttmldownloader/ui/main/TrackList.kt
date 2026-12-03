@@ -836,15 +836,20 @@ private fun songTitle(t: Track): AnnotatedString {
 internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp, corner: Dp) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
-    val cached = remember(t.albumKey, t.coverId) { covers.cached(t.albumKey, t.coverId) }
-    val bitmap by produceState<Bitmap?>(initialValue = cached, t.albumKey, t.coverId, t.docId, byTags) {
-        covers.cached(t.albumKey, t.coverId)?.let {
-            value = it
+    val key = t.albumKey
+    val coverId = t.coverId
+    val cached = remember(key, coverId) { covers.cached(key, coverId) }
+    val bitmap by produceState<Bitmap?>(initialValue = cached, key, coverId, t.docId, byTags) {
+        if (cached != null) {
+            value = cached
             return@produceState
         }
-        covers.loadBitmap(t.albumKey, t.tree, t.coverId, t.docId, mediaId = t.media?.id?.takeIf { byTags }) {
-            value = it
+        value = null
+        var active = true
+        covers.loadBitmap(key, t.tree, coverId, t.docId, mediaId = t.media?.id?.takeIf { byTags }) {
+            if (active) value = it
         }
+        awaitDispose { active = false }
     }
     // Capa sempre em quadrado com cantos arredondados
     Box(

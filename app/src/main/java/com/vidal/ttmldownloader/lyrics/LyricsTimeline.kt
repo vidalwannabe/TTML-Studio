@@ -323,10 +323,11 @@ object LyricsTimeline {
         val merged = mutableListOf<LB>()
         var i = 0
         while (i < timed.size) {
+            val prevStart = timed.getOrNull(i - 1)?.start
             val a = timed[i]
             val b = timed.getOrNull(i + 1)
             val c = timed.getOrNull(i + 2)
-            if (b != null && b.start == a.start && c?.start != a.start && a.text.isNotEmpty() && b.text.isNotEmpty() && a.text != b.text && b.bg.isEmpty()) {
+            if (prevStart != a.start && b != null && b.start == a.start && c?.start != a.start && a.text.isNotEmpty() && b.text.isNotEmpty() && a.text != b.text && b.bg.isEmpty()) {
                 a.translation = b.text; merged += a; i += 2
             } else { merged += a; i++ }
         }

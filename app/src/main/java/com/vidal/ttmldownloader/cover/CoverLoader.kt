@@ -42,6 +42,7 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
         }
         /** Álbuns sem capa nenhuma (para não tentar de novo a cada rolagem). */
         private val missing = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        private val inFlight = java.util.concurrent.ConcurrentHashMap<String, Any>()
         private val pool = Executors.newFixedThreadPool(2)
 
         /** Tamanho das capas da lista (52 dp), o mesmo da MainActivity. */
@@ -103,9 +104,18 @@ class CoverLoader(private val ctx: Context, private val sizePx: Int) {
         val k = cacheKey(key, coverId)
         cache.get(k)?.let { return it }
         if (k in missing) return null
-        val bmp = fromDisk(k) ?: (fromFile(tree, coverId) ?: mediaThumb(mediaId) ?: embedded(tree, firstTrackId))?.let { square(it) }?.also { toDisk(k, it) }?.let { compact(it) }
-        if (bmp == null) missing += k else cache.put(k, bmp)
-        return bmp
+        val lock = inFlight.computeIfAbsent(k) { Any() }
+        return try {
+            synchronized(lock) {
+                cache.get(k)?.let { return it }
+                if (k in missing) return null
+                val bmp = fromDisk(k) ?: (fromFile(tree, coverId) ?: mediaThumb(mediaId) ?: embedded(tree, firstTrackId))?.let { square(it) }?.also { toDisk(k, it) }?.let { compact(it) }
+                if (bmp == null) missing += k else cache.put(k, bmp)
+                bmp
+            }
+        } finally {
+            inFlight.remove(k, lock)
+        }
     }
 
     /** Capa sem transparência: metade da memória (cabem todas as capas no cache). */

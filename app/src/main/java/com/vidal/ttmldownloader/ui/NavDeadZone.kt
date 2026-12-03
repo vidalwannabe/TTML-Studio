@@ -20,7 +20,10 @@ class NavDeadZone(private val a: Activity) {
     fun swallow(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             val h = a.window.decorView.height
-            blocking = h > 0 && e.rawY >= h - zone()
+            val loc = IntArray(2)
+            a.window.decorView.getLocationOnScreen(loc)
+            val wy = e.rawY - loc[1]
+            blocking = h > 0 && wy >= h - zone()
         }
         val b = blocking
         if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) blocking = false

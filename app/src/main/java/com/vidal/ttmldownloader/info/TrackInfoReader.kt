@@ -65,12 +65,14 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
                 while (!cancelled()) {
                     val t: Track = synchronized(queue) { queue.pollFirst() } ?: break
                     try {
-                        if (!t.lyricsRead) { readLyrics(t); read.incrementAndGet() } else remember(t)
+                        if (!t.lyricsRead) { readLyrics(t, cancelled); read.incrementAndGet() } else remember(t)
                     } catch (e: Throwable) {
                         // Um arquivo com problema não pode travar a leitura: fica marcado como lido, sem informação
                         Log.w(TAG, "can't read ${t.name}", e)
-                        if (t.ttmlId != null && t.ttmlFacts == null) t.ttmlFacts = Track.Facts(Sync.NONE, false, unknown = true)
-                        if (t.lrcId != null && t.lrcFacts == null) t.lrcFacts = Track.Facts(Sync.NONE, false, unknown = true)
+                        if (!cancelled()) {
+                            if (t.ttmlId != null && t.ttmlFacts == null) t.ttmlFacts = Track.Facts(Sync.NONE, false, unknown = true)
+                            if (t.lrcId != null && t.lrcFacts == null) t.lrcFacts = Track.Facts(Sync.NONE, false, unknown = true)
+                        }
                     }
                     done.incrementAndGet()
                     val now = System.currentTimeMillis(); val last = lastReport.get()
@@ -209,18 +211,18 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
             ?.use { com.vidal.ttmldownloader.lyrics.LyricsText.decode(it.readBytes()) } ?: ""
 
     /** Lê o .ttml e o .lrc que ainda não foram lidos (cada um com a própria sincronia). */
-    private fun readLyrics(t: Track) {
+    private fun readLyrics(t: Track, cancelled: () -> Boolean) {
         val ttml = t.ttmlId
-        if (ttml != null && t.ttmlFacts == null) {
+        if (ttml != null && t.ttmlFacts == null && !cancelled()) {
             // Erro ao abrir o arquivo: "Unknown format" agora, mas sem guardar no cache (antes, uma
             // falha passageira deixava a letra como desconhecida até o arquivo mudar)
             val v = try { cached(key(t, ttml), t.ttmlMtime) { code(ttmlFacts(readText(t, ttml))) } } catch (_: Exception) { "N001" }
-            t.ttmlFacts = facts(v)
+            if (!cancelled() && t.ttmlId == ttml && t.ttmlFacts == null) t.ttmlFacts = facts(v)
         }
         val lrc = t.lrcId
-        if (lrc != null && t.lrcFacts == null) {
+        if (lrc != null && t.lrcFacts == null && !cancelled()) {
             val v = try { cached(key(t, lrc), t.lrcMtime) { code(lrcFacts(readText(t, lrc), t.lrcFile)) } } catch (_: Exception) { "N001" }
-            t.lrcFacts = facts(v)
+            if (!cancelled() && t.lrcId == lrc && t.lrcFacts == null) t.lrcFacts = facts(v)
         }
     }
 

@@ -108,7 +108,7 @@ class Downloader(private val ctx: Context) {
                 val finished = try { work(t); true } catch (e: Exception) {
                     // Stop no meio da música (de uma espera ou de uma conexão fechada): ela fica como estava
                     if (Job.stop && e !is LocalError) { Thread.interrupted(); cleanupTemp(t); update(t, State.PENDING, "Stopped"); return }
-                    if (Job.paused) false else throw e
+                    if (e is Paused || e is InterruptedException || Job.paused) false else throw e
                 }
                 Thread.interrupted() // limpa o aviso da pausa, se ele chegou depois da música terminar
                 if (finished) break
@@ -158,7 +158,7 @@ class Downloader(private val ctx: Context) {
                     Thread.sleep(2000L * attempt)
                 } catch (e: Exception) {
                     if (Job.stop && e !is LocalError) throw Stopped()
-                    if (Job.paused) throw Paused()
+                    if (Job.paused || e is InterruptedException) throw Paused()
                     c.errors++; update(t, State.ERROR, "Error: ${e.message}"); break
                 }
             }
@@ -249,7 +249,7 @@ class Downloader(private val ctx: Context) {
                 Thread.sleep(2000L * attempt)
             } catch (e: Exception) {
                 if (Job.stop && e !is LocalError) throw Stopped()
-                if (Job.paused) throw Paused()
+                if (Job.paused || e is InterruptedException) throw Paused()
                 c.errors++; update(t, State.ERROR, "Error: ${e.message}")
                 return
             }
@@ -391,7 +391,7 @@ class Downloader(private val ctx: Context) {
         // No download direto, só consulta LRCLIB se o TTML não for word-sync (sem uncensor automático);
         // no Smart replace, consulta também quando há asteriscos para descensurar.
         val needsLib = if (smart) Decision.needsLrclib(info) else info.sync != Sync.WORD
-        val lib = if (lrclib != null && needsLib) lookup(t) else null
+        val lib = if (lrclib != null && needsLib) optionalLrclib { lookup(t) } else null
 
         var note = via
         val uncensorRecords = mutableListOf<WordFixRecord>()
@@ -406,7 +406,10 @@ class Downloader(private val ctx: Context) {
             if (replaced < info.censored) {
                 val m = meta(t)
                 if (!m.title.isNullOrBlank() && !m.artist.isNullOrBlank()) {
-                    for (src in lrclib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = primary)) {
+                    val alts = optionalLrclib {
+                        lrclib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = primary)
+                    } ?: emptyList()
+                    for (src in alts) {
                         val r = Uncensor.apply(ttml, src)
                         if (r.replaced > 0) {
                             ttml = r.text; replaced += r.replaced; pairs += r.pairs
@@ -427,6 +430,15 @@ class Downloader(private val ctx: Context) {
             is Decision.Choice.Lrc -> writeLrc(t, ch.text, ch.how)
             is Decision.Choice.Keep -> { c.keptLrc++; update(t, State.HAS_LRC, ch.why) }
         }
+    }
+
+        // Busca opcional no LRCLIB (enriquecimento/descensura) não deve descartar um TTML válido do lrc.red nem a letra atual
+    private inline fun <T> optionalLrclib(block: () -> T): T? = try {
+        block()
+    } catch (e: Exception) {
+        if (Job.stop) throw Stopped()
+        if (Job.paused || e is InterruptedException) throw Paused()
+        null
     }
 
     /** Busca no LRCLIB com as tags da música. Devolve null se não achar ou se faltar título ou artista. */
@@ -509,22 +521,34 @@ class Downloader(private val ctx: Context) {
             // As decisões usam o padrão TTML; o formato Apple é aplicado só na hora de gravar.
             // Marca do app ([AppMark]), para a lista mostrar que a letra foi baixada por ele
             val out = AppMark.markTtml(if (apple) TtmlStandard.toApple(body) else body, converted)
-            backupOld(t)
-            t.ttmlId = writeSafely(t, t.base + ".ttml", out.toByteArray(Charsets.UTF_8), t.ttmlId.takeIf { t.ttmlName == null })
+            val backed = backupOld(t)
+            val newId = try {
+                writeSafely(t, t.base + ".ttml", out.toByteArray(Charsets.UTF_8), t.ttmlId.takeIf { t.ttmlName == null })
+            } catch (e: Exception) {
+                restoreBackup(t, backed)
+                throw e
+            }
+            t.ttmlId = newId
             // A sincronia da letra gravada já é conhecida: marca sem ler o arquivo de novo
             t.ttmlFacts = TrackInfoReader.ttmlFacts(out)
             changed += t
-            if (force) t.lrcId = deleteOld(t, t.lrcId, oldLrcName) // a letra nova substitui o .lrc antigo
+            if (force && deleteOld(t, t.lrcId, oldLrcName) == null) t.lrcId = null // a letra nova substitui o .lrc antigo
             c.ttml++
             // Mostra só o formato final do arquivo, sem a conversão intermediária para o padrão
             update(t, State.TTML, "$from, saved in " + (if (apple) "Apple Music format" else "standard TTML format") + how + note)
         } else {
             val out = AppMark.markLrc(if (body.endsWith("\n")) body else body + "\n", converted)
-            backupOld(t)
-            t.lrcId = writeSafely(t, t.base + ".lrc", out.toByteArray(Charsets.UTF_8), t.lrcId.takeIf { t.lrcName == null })
+            val backed = backupOld(t)
+            val newId = try {
+                writeSafely(t, t.base + ".lrc", out.toByteArray(Charsets.UTF_8), t.lrcId.takeIf { t.lrcName == null })
+            } catch (e: Exception) {
+                restoreBackup(t, backed)
+                throw e
+            }
+            t.lrcId = newId
             t.lrcFacts = TrackInfoReader.lrcFacts(out)
             changed += t
-            if (force) t.ttmlId = deleteOld(t, t.ttmlId, oldTtmlName) // a letra nova substitui o .ttml antigo
+            if (force && deleteOld(t, t.ttmlId, oldTtmlName) == null) t.ttmlId = null // a letra nova substitui o .ttml antigo
             if (after == Sync.NONE) c.lrcPlain++ else c.lrcSynced++
             update(t, State.LRC, from + how + note)
         }
@@ -599,7 +623,10 @@ class Downloader(private val ctx: Context) {
             val m = meta(t)
             if (!m.title.isNullOrBlank() && !m.artist.isNullOrBlank()) {
                 val tried = if (!candidateIsTtml) candidateText else null
-                for (src in lrclib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = tried)) {
+                val alts = optionalLrclib {
+                    lrclib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = tried)
+                } ?: emptyList()
+                for (src in alts) {
                     val r = try { Uncensor.apply(cur, src) } catch (_: Exception) { continue }
                     if (initialCensored == 0) initialCensored = r.censored
                     if (r.replaced > 0) {
@@ -708,20 +735,78 @@ class Downloader(private val ctx: Context) {
     private fun doc(t: Track, id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(t.tree, id)
 
     /** Apaga uma letra antiga (no "Download and replace"). Devolve null para limpar o id da música. */
+    private class BackedFile(
+        val backupId: String,
+        val backupDirId: String,
+        val isTtml: Boolean,
+        val originalName: String,
+        val defaultName: String,
+        val facts: Track.Facts?,
+        val mtime: Long,
+    )
+
     /**
      * Com o backup ligado, move as letras que a música tem para "old_lyrics" (na pasta dela) antes
      * de a letra nova ser gravada: a gravação então não acha nada para substituir nem apagar. Uma
      * letra com o mesmo nome já na pasta de backup não é sobrescrita: a nova cópia ganha outro nome.
      */
-    private fun backupOld(t: Track) {
-        if (!backup || (t.ttmlId == null && t.lrcId == null)) return
+    private fun backupOld(t: Track): List<BackedFile> {
+        if (!backup || (t.ttmlId == null && t.lrcId == null)) return emptyList()
+        val moved = mutableListOf<BackedFile>()
         Job.writing = true
         try {
             val dir = backupDir(t)
-            t.ttmlId?.let { id -> moveTo(t, id, t.ttmlFile, dir); t.ttmlId = null }
+            t.ttmlId?.let { id ->
+                val name = t.ttmlFile
+                val customName = t.ttmlName
+                val facts = t.ttmlFacts
+                val mtime = t.ttmlMtime
+                val movedId = moveTo(t, id, name, dir)
+                moved += BackedFile(movedId, dir, isTtml = true, originalName = customName ?: name, defaultName = name, facts = facts, mtime = mtime)
+                t.ttmlId = null
+            }
             // Um .txt, .srt ou .vtt alternativo não é letra baixada pelo app: fica onde está
-            t.lrcId?.takeIf { t.lrcFile.substringAfterLast('.', "").lowercase() in setOf("lrc", "elrc") }?.let { id -> moveTo(t, id, t.lrcFile, dir); t.lrcId = null }
-            changed += t
+            t.lrcId?.takeIf { t.lrcFile.substringAfterLast('.', "").lowercase() in setOf("lrc", "elrc") }?.let { id ->
+                val name = t.lrcFile
+                val customName = t.lrcName
+                val facts = t.lrcFacts
+                val mtime = t.lrcMtime
+                val movedId = moveTo(t, id, name, dir)
+                moved += BackedFile(movedId, dir, isTtml = false, originalName = customName ?: name, defaultName = name, facts = facts, mtime = mtime)
+                t.lrcId = null
+            }
+            if (moved.isNotEmpty()) changed += t
+            return moved
+        } catch (e: Exception) {
+            restoreBackup(t, moved)
+            if (e is LocalError) throw e
+            throw LocalError("Couldn't back up lyrics (${e.message})", e)
+        } finally { Job.writing = false }
+    }
+
+    /** Restaura letras movidas para "old_lyrics" se a gravação da nova letra falhar. */
+    private fun restoreBackup(t: Track, backed: List<BackedFile>) {
+        if (backed.isEmpty()) return
+        Job.writing = true
+        try {
+            for (b in backed) {
+                val restoredId = try {
+                    DocumentsContract.moveDocument(resolver, doc(t, b.backupId), doc(t, b.backupDirId), doc(t, t.dirId))
+                        ?.let { DocumentsContract.getDocumentId(it) }
+                } catch (_: Exception) { null } ?: continue
+                if (b.isTtml) {
+                    t.ttmlId = restoredId
+                    if (b.originalName != t.base + ".ttml") t.ttmlName = b.originalName
+                    t.ttmlFacts = b.facts
+                    t.ttmlMtime = b.mtime
+                } else {
+                    t.lrcId = restoredId
+                    if (b.originalName != t.base + ".lrc") t.lrcName = b.originalName
+                    t.lrcFacts = b.facts
+                    t.lrcMtime = b.mtime
+                }
+            }
+        } catch (_: Exception) {
         } finally { Job.writing = false }
     }
 
@@ -742,16 +827,25 @@ class Downloader(private val ctx: Context) {
 
     /**
      * Move o arquivo [id] para a pasta [dir]. Se mover não der (o Android não move, ou já existe um
-     * arquivo com esse nome lá), copia com um nome livre e apaga o original.
+     * arquivo com esse nome lá), copia com um nome livre e apaga o original. Devolve o id no backup.
      */
-    private fun moveTo(t: Track, id: String, name: String, dir: String) {
+    private fun moveTo(t: Track, id: String, name: String, dir: String): String {
         try {
-            if (DocumentsContract.moveDocument(resolver, doc(t, id), doc(t, t.dirId), doc(t, dir)) != null) return
+            DocumentsContract.moveDocument(resolver, doc(t, id), doc(t, t.dirId), doc(t, dir))?.let {
+                return DocumentsContract.getDocumentId(it)
+            }
         } catch (_: Exception) { }
         val bytes = resolver.openInputStream(doc(t, id))?.use { it.readBytes() } ?: error("can't read $name for the backup")
         val copy = DocumentsContract.createDocument(resolver, doc(t, dir), "application/octet-stream", name) ?: error("can't back up $name")
-        resolver.openOutputStream(copy, "wt")!!.use { it.write(bytes) }
+        try {
+            val out = resolver.openOutputStream(copy, "wt") ?: error("can't write $name for the backup")
+            out.use { it.write(bytes) }
+        } catch (e: Exception) {
+            try { DocumentsContract.deleteDocument(resolver, copy) } catch (_: Exception) { }
+            throw e
+        }
         DocumentsContract.deleteDocument(resolver, doc(t, id))
+        return DocumentsContract.getDocumentId(copy)
     }
 
     /**
@@ -795,6 +889,8 @@ class Downloader(private val ctx: Context) {
         Job.writing = true
         try { return SafeWrite.write(resolver, t.tree, t.dirId, name, data, existingId) }
         catch (e: IOException) { throw LocalError("Couldn't save $name (${e.message})", e) }
+        catch (e: IllegalStateException) { throw LocalError("Couldn't save $name (${e.message})", e) }
+        catch (e: SecurityException) { throw LocalError("Couldn't save $name (${e.message})", e) }
         finally { Job.writing = false }
     }
 

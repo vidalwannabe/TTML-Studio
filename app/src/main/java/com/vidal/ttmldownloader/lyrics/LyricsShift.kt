@@ -56,49 +56,69 @@ object LyricsShift {
             }
         }
 
+        val shiftSec = ms / 1000.0
         val out = StringBuilder(text.length + 64)
         var last = 0
-        // Para cada elemento aberto: true se os tempos de dentro já acompanham um elemento de cima
-        val inside = ArrayDeque<Boolean>().apply { addLast(false) }
+        // Para cada elemento aberto: deslocamento restante em segundos (repassa o que travar em 0s aos filhos)
+        val remaining = ArrayDeque<Double>().apply { addLast(shiftSec) }
         for ((i, m) in tags.withIndex()) {
             out.append(text, last, m.range.first)
             last = m.range.last + 1
             val (closing, _, attrs, self) = m.destructured
             if (closing.isNotEmpty()) {
-                if (inside.size > 1) inside.removeLast()
+                if (remaining.size > 1) remaining.removeLast()
                 out.append(m.value)
                 continue
             }
-            val top = inside.last()
+            val rem = remaining.last()
             val b = BEGIN.find(attrs)
-            var mine = top
-            var doBegin = false; var doEnd = false
+            var childRem = rem
+            var beginShift = 0.0
+            var endShift = 0.0
             when (layout) {
-                TtmlStandard.Layout.ABSOLUTE -> { doBegin = true; doEnd = true }
-                TtmlStandard.Layout.RELATIVE -> if (!top) {
-                    doBegin = true; doEnd = true
-                    if (b != null) mine = true
+                TtmlStandard.Layout.ABSOLUTE -> {
+                    beginShift = shiftSec
+                    endShift = shiftSec
                 }
-                else -> if (!top) { // SAME
-                    if (b != null && container[i] && TtmlStandard.secs(b.groupValues[1]) == 0.0) {
-                        doEnd = true // começa em zero e tem filhos com tempo: só o fim muda
+                TtmlStandard.Layout.RELATIVE -> if (rem != 0.0) {
+                    if (b != null) {
+                        val oldB = TtmlStandard.secs(b.groupValues[1])
+                        val newB = maxOf(0.0, oldB + rem)
+                        val applied = newB - oldB
+                        beginShift = rem
+                        endShift = rem
+                        childRem = rem - applied
                     } else {
-                        doBegin = true; doEnd = true
-                        if (b != null) mine = true
+                        endShift = rem
+                    }
+                }
+                else -> if (rem != 0.0) { // SAME
+                    if (b != null && container[i] && TtmlStandard.secs(b.groupValues[1]) == 0.0) {
+                        endShift = rem // começa em zero e tem filhos com tempo: só o fim muda
+                    } else if (b != null) {
+                        val oldB = TtmlStandard.secs(b.groupValues[1])
+                        val newB = maxOf(0.0, oldB + rem)
+                        val applied = newB - oldB
+                        beginShift = rem
+                        endShift = rem
+                        childRem = rem - applied
+                    } else {
+                        endShift = rem
                     }
                 }
             }
-            if ((doBegin || doEnd) && attrs.isNotEmpty()) {
+            if ((beginShift != 0.0 || endShift != 0.0) && attrs.isNotEmpty()) {
                 val newAttrs = BEGIN_END.replaceEach(attrs) { a ->
                     val which = a.groupValues[1]; val v = a.groupValues[2]
-                    if ((which == "begin" && !doBegin) || (which == "end" && !doEnd)) a.value
-                    else "$which=\"${formatLike(v, TtmlStandard.secs(v) + ms / 1000.0, ms)}\""
+                    val s = if (which == "begin") beginShift else endShift
+                    if (s == 0.0) a.value
+                    else "$which=\"${formatLike(v, TtmlStandard.secs(v) + s, Math.round(s * 1000))}\""
                 }
                 out.append(if (newAttrs == attrs) m.value else m.value.replaceFirst(attrs, newAttrs))
             } else {
                 out.append(m.value)
             }
-            if (self.isEmpty()) inside.addLast(mine)
+            if (self.isEmpty()) remaining.addLast(childRem)
         }
         out.append(text, last, text.length)
         return out.toString()
@@ -170,35 +190,64 @@ object LyricsShift {
 
     // ---------------------------------------------------------------- LRC
 
-    /** Tempos de linha no começo da linha ([01:23.45], um ou mais seguidos). */
-    private val LRC_LEAD = Regex("""(?m)^([ \t]*)((?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?])+)""")
-    private val LRC_LINE_STAMP = Regex("""\[(\d{1,3}):(\d{2})(?:([.:])(\d{1,3}))?]""")
-    /** Tempos de palavra (<01:23.45>), em qualquer lugar da linha. */
-    private val LRC_WORD_STAMP = Regex("""<(\d{1,3}):(\d{2})(?:([.:])(\d{1,3}))?>""")
+    private val LRC_LINE_STAMP = Regex("""\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?]""")
+    /** Tempos de palavra (<01:23.45> ou <01:02:03.450>), em qualquer lugar da linha. */
+    private val LRC_WORD_STAMP = Regex("""<(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?>""")
 
     /**
-     * LRC: desloca os tempos de linha ([01:23.45]) e de palavra (<01:23.45>). Linhas de informação
-     * como [ar:…], [ti:…] e [offset:…] não mudam.
+     * LRC: desloca os tempos de linha ([01:23.45], inclusive com horas e inline) e de palavra
+     * (<01:23.45>). Cabeçalhos como [ar:…], [ti:…] e [offset:…] não mudam, e BOM na linha 1 fica.
      */
     fun shiftLrc(text: String, ms: Long): String {
         if (ms == 0L) return text
-        val lines = LRC_LEAD.replaceEach(text) { m ->
-            m.groupValues[1] + LRC_LINE_STAMP.replaceEach(m.groupValues[2]) { stamp(it, '[', ']', ms) }
-        }
+        val lines = LRC_LINE_STAMP.replaceEach(text) { stamp(it, '[', ']', ms) }
         return LRC_WORD_STAMP.replaceEach(lines) { stamp(it, '<', '>', ms) }
     }
 
     private fun stamp(m: MatchResult, open: Char, close: Char, shiftMs: Long): String {
-        val min = m.groupValues[1]; val sec = m.groupValues[2]; val sep = m.groupValues[3]; val frac = m.groupValues[4]
-        val fracMs = if (frac.isEmpty()) 0L else (frac + "00").take(3).toLong()
-        val total = maxOf(0L, (min.toLong() * 60 + sec.toLong()) * 1000 + fracMs + shiftMs)
-        val d = minOf(3, maxOf(frac.length, needed(shiftMs)))
+        val a = m.groupValues[1]; val b = m.groupValues[2]; val c = m.groupValues[3]
+        val sep = m.groupValues[4]; val frac = m.groupValues[5]
+        val hasHours = c.isNotEmpty() && sep == "."
+        val origSep: String
+        val origFracLen: Int
+        val origMs: Long
+        when {
+            hasHours -> {
+                val fracMs = if (frac.isEmpty()) 0L else (frac + "00").take(3).toLong()
+                origMs = (a.toLong() * 3600 + b.toLong() * 60 + c.toLong()) * 1000 + fracMs
+                origSep = "."
+                origFracLen = frac.length
+            }
+            c.isNotEmpty() -> {
+                val fracMs = (c + "00").take(3).toLong()
+                origMs = (a.toLong() * 60 + b.toLong()) * 1000 + fracMs
+                origSep = ":"
+                origFracLen = c.length
+            }
+            else -> {
+                val fracMs = if (frac.isEmpty()) 0L else (frac + "00").take(3).toLong()
+                origMs = (a.toLong() * 60 + b.toLong()) * 1000 + fracMs
+                origSep = sep
+                origFracLen = frac.length
+            }
+        }
+        val total = maxOf(0L, origMs + shiftMs)
+        val d = minOf(3, maxOf(origFracLen, needed(shiftMs)))
         val scale = pow10(d)
         val u = Math.round(total * scale / 1000.0)
+        if (hasHours) {
+            val hours = u / (3600 * scale)
+            val remH = u % (3600 * scale)
+            val mins = remH / (60 * scale)
+            val remM = remH % (60 * scale)
+            val whole = (remM / scale).toString().padStart(2, '0')
+            val fracOut = if (d == 0) "" else origSep + (remM % scale).toString().padStart(d, '0')
+            return open + hours.toString().padStart(a.length, '0') + ":" + mins.toString().padStart(2, '0') + ":" + whole + fracOut + close
+        }
         val minutes = u / (60 * scale)
         val rest = u % (60 * scale)
         val whole = (rest / scale).toString().padStart(2, '0')
-        val fracOut = if (d == 0) "" else (if (sep.isEmpty()) "." else sep) + (rest % scale).toString().padStart(d, '0')
-        return open + minutes.toString().padStart(min.length, '0') + ":" + whole + fracOut + close
+        val fracOut = if (d == 0) "" else (if (origSep.isEmpty()) "." else origSep) + (rest % scale).toString().padStart(d, '0')
+        return open + minutes.toString().padStart(a.length, '0') + ":" + whole + fracOut + close
     }
 }

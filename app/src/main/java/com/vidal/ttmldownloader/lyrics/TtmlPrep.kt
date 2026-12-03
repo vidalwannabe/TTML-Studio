@@ -61,24 +61,36 @@ object TtmlPrep {
     private fun escape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     /** Taxas de quadros e ticks do arquivo (padrões do TTML: 30 quadros, 1 subquadro). */
-    private class Rates(val frame: Double, val sub: Double, val tick: Double) {
+    class Rates(val frame: Double, val sub: Double, val tick: Double) {
         companion object {
-            private fun attr(tag: String, name: String) = Regex("""\bttp:$name="([^"]*)"""").find(tag)?.groupValues?.get(1)?.trim()
+            private val FRAME_RATE = Regex("""\bttp:frameRate="([^"]*)"""")
+            private val FRAME_MULT = Regex("""\bttp:frameRateMultiplier="([^"]*)"""")
+            private val SUB_FRAME = Regex("""\bttp:subFrameRate="([^"]*)"""")
+            private val TICK_RATE = Regex("""\bttp:tickRate="([^"]*)"""")
+            private val WS = Regex("\\s+")
+            private fun attr(tag: String, r: Regex) = r.find(tag)?.groupValues?.get(1)?.trim()
             fun of(tt: String): Rates {
-                val base = attr(tt, "frameRate")?.toDoubleOrNull()?.takeIf { it > 0 } ?: 30.0
-                val mult = attr(tt, "frameRateMultiplier")?.split(Regex("\\s+"))?.mapNotNull { it.toDoubleOrNull() }
+                val base = attr(tt, FRAME_RATE)?.toDoubleOrNull()?.takeIf { it > 0 } ?: 30.0
+                val mult = attr(tt, FRAME_MULT)?.split(WS)?.mapNotNull { it.toDoubleOrNull() }
                     ?.takeIf { it.size == 2 && it[1] != 0.0 }?.let { it[0] / it[1] } ?: 1.0
                 val frame = base * mult
-                val sub = attr(tt, "subFrameRate")?.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0
-                val tick = attr(tt, "tickRate")?.toDoubleOrNull()?.takeIf { it > 0 }
-                    ?: if (attr(tt, "frameRate") != null) frame * sub else 1.0
+                val sub = attr(tt, SUB_FRAME)?.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0
+                val tick = attr(tt, TICK_RATE)?.toDoubleOrNull()?.takeIf { it > 0 }
+                    ?: if (attr(tt, FRAME_RATE) != null) frame * sub else 1.0
                 return Rates(frame, sub, tick)
             }
         }
     }
 
+    fun ratesOf(input: String): Rates {
+        val ttTag = TT_OPEN.find(input)?.value?.let { rawTt ->
+            if (rawTt.contains('\'')) SINGLE_ATTR.replaceEach(rawTt) { it.groupValues[1] + "\"" + it.groupValues[2] + "\"" } else rawTt
+        } ?: ""
+        return Rates.of(ttTag)
+    }
+
     /** Segundos de um tempo do TTML em qualquer formato; nulo se não der para ler. */
-    private fun seconds(value: String, r: Rates): Double? {
+    fun seconds(value: String, r: Rates): Double? {
         val v = value.trim()
         CLOCK.find(v)?.let { m ->
             val (h, mi, s, frac, frames, subs) = m.destructured

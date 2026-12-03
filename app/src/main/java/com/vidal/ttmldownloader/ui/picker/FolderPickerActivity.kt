@@ -192,21 +192,35 @@ class FolderPickerActivity : ComponentActivity() {
     }
 
     /**
-     * Entra numa subpasta. Se ela ainda não foi lida, lê primeiro e só depois troca a tela, para
-     * não mostrar uma lista vazia por um instante.
+     * Entra numa subpasta. Se já foi lida nesta visita, abre na hora; senão tenta cache em disco
+     * e lê em segundo plano antes de trocar a tela.
      */
     private fun enter(s: Sub) {
         if (opening != null) return
         val t = tree ?: return
-        // Já lida (nesta visita ou numa anterior): abre na hora e confere em segundo plano
-        if (listings.containsKey(s.docId) || lister.cached(t, s.docId) != null) { path += Level(s.docId, s.name); load(); faded++; return }
+        if (listings.containsKey(s.docId)) { path += Level(s.docId, s.name); load(); faded++; return }
         opening = s.docId
         Thread {
+            val cached = lister.cached(t, s.docId)
+            if (cached != null) {
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    opening = null
+                    if (tree != t) return@runOnUiThread
+                    listings[s.docId] = cached
+                    path += Level(s.docId, s.name)
+                    load()
+                    faded++
+                }
+                return@Thread
+            }
             val found = lister.readLevel(t, s.docId, null)
+            lister.remember(t, s.docId, found)
             runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
                 opening = null
                 if (tree != t) return@runOnUiThread
-                store(t, s.docId, found)
+                store(s.docId, found)
                 path += Level(s.docId, s.name)
                 load()
                 faded++
@@ -214,10 +228,9 @@ class FolderPickerActivity : ComponentActivity() {
         }.start()
     }
 
-    private fun store(t: Uri, dir: String, subs: List<Sub>) {
+    private fun store(dir: String, subs: List<Sub>) {
         listings[dir] = subs
         fresh += dir
-        lister.remember(t, dir, subs)
     }
 
     /**
@@ -227,16 +240,26 @@ class FolderPickerActivity : ComponentActivity() {
     private fun load() {
         val t = tree ?: return
         val dir = path.last().docId
-        if (!listings.containsKey(dir)) lister.cached(t, dir)?.let { listings[dir] = it }
         shown++
-        if (dir in fresh) return
+        if (dir in fresh) {
+            loading = false
+            return
+        }
         val before = listings[dir]
         loading = true
         Thread {
-            val found = lister.readLevel(t, dir, before)
+            val cached = before ?: lister.cached(t, dir)
+            if (before == null && cached != null) {
+                runOnUiThread {
+                    if (isDestroyed || tree != t) return@runOnUiThread
+                    if (!listings.containsKey(dir)) listings[dir] = cached
+                }
+            }
+            val found = lister.readLevel(t, dir, cached)
+            lister.remember(t, dir, found)
             runOnUiThread {
-                if (tree != t) return@runOnUiThread
-                store(t, dir, found)
+                if (isDestroyed || tree != t) return@runOnUiThread
+                store(dir, found)
                 if (path.last().docId == dir) loading = false
             }
         }.start()

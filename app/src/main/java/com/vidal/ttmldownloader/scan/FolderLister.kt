@@ -76,13 +76,21 @@ class FolderLister(private val resolver: ContentResolver, cacheFile: File) {
 
     /**
      * O cache em disco: um objeto JSON com uma lista por pasta ("árvore|pasta"), cada subpasta como
-     * [id, nome, data, pastas, músicas, arquivos].
+     * [id, nome, data, pastas, músicas, arquivos]. Carregado sob demanda (fora da thread da tela).
      */
     private class DiskCache(private val file: File) {
-        private val map: MutableMap<String, List<Sub>> = load()
+        private var map: MutableMap<String, List<Sub>>? = null
 
-        fun get(key: String): List<Sub>? = map[key]
-        fun put(key: String, subs: List<Sub>) { map[key] = subs }
+        @Synchronized
+        private fun ensureLoaded(): MutableMap<String, List<Sub>> {
+            map?.let { return it }
+            val loaded = load()
+            map = loaded
+            return loaded
+        }
+
+        fun get(key: String): List<Sub>? = ensureLoaded()[key]
+        fun put(key: String, subs: List<Sub>) { ensureLoaded()[key] = subs }
 
         private fun load(): MutableMap<String, List<Sub>> = try {
             val o = org.json.JSONObject(file.readText())
@@ -97,16 +105,20 @@ class FolderLister(private val resolver: ContentResolver, cacheFile: File) {
             out
         } catch (_: Exception) { mutableMapOf() }
 
+        @Synchronized
         fun save() {
-            val o = org.json.JSONObject()
-            for ((k, subs) in map) {
-                val arr = org.json.JSONArray()
-                for (s in subs) arr.put(org.json.JSONArray().put(s.docId).put(s.name).put(s.mtime).put(s.folders).put(s.songs).put(s.files))
-                o.put(k, arr)
-            }
-            val tmp = File(file.path + ".part")
-            tmp.writeText(o.toString())
-            tmp.renameTo(file)
+            val cur = ensureLoaded()
+            try {
+                val o = org.json.JSONObject()
+                for ((k, subs) in cur) {
+                    val arr = org.json.JSONArray()
+                    for (s in subs) arr.put(org.json.JSONArray().put(s.docId).put(s.name).put(s.mtime).put(s.folders).put(s.songs).put(s.files))
+                    o.put(k, arr)
+                }
+                val tmp = File(file.path + ".part")
+                tmp.writeText(o.toString())
+                if (!tmp.renameTo(file)) tmp.delete()
+            } catch (_: Exception) { }
         }
     }
 

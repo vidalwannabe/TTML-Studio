@@ -240,18 +240,23 @@ internal fun NowPlayingCard(
 private fun NowPlayingCover(np: NowPlayingTrack, track: Track, byTags: Boolean, covers: CoverLoader) {
     val surfaces = LocalAppSurfaces.current
     val colors = MaterialTheme.colorScheme
-    val bitmap by produceState<Bitmap?>(initialValue = np.artwork ?: covers.cached(track.albumKey, track.coverId), np.key, np.artwork != null, track.key, byTags) {
+    val initial = np.artwork ?: remember(track.albumKey, track.coverId) { covers.cached(track.albumKey, track.coverId) }
+    val bitmap by produceState<Bitmap?>(initialValue = initial, np.key, np.artwork != null, track.key, byTags) {
         if (np.artwork != null) {
             value = np.artwork
             return@produceState
         }
-        covers.cached(track.albumKey, track.coverId)?.let {
-            value = it
+        val cached = covers.cached(track.albumKey, track.coverId)
+        if (cached != null) {
+            value = cached
             return@produceState
         }
+        value = null
+        var active = true
         covers.loadBitmap(track.albumKey, track.tree, track.coverId, track.docId, mediaId = track.media?.id?.takeIf { byTags }) {
-            value = it
+            if (active) value = it
         }
+        awaitDispose { active = false }
     }
     // Capa sempre em quadrado com cantos arredondados
     Box(

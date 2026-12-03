@@ -21,7 +21,8 @@ import javax.xml.parsers.DocumentBuilderFactory
 object TtmlStandard {
 
     private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*"[^"]*")*)\s*(/?)>""")
-    private val APPLE = Regex("""\s+xmlns:itunes="http://music\.apple\.com/lyric-ttml-internal"|\s+itunes:timing="\w+"""")
+    private val ITUNES_KEY = Regex("""\bitunes:(key=")""")
+    private val APPLE = Regex("""\s+xmlns:itunes="http://music\.apple\.com/lyric-ttml-internal"|\s+itunes:[A-Za-z_][\w.-]*="[^"]*"""")
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")
     private val BEGIN_END = Regex("""\b(begin|end)="([^"]+)"""")
@@ -104,7 +105,7 @@ object TtmlStandard {
         if (text.contains("music.apple.com/lyric-ttml-internal")) return Layout.ABSOLUTE
         // Para cada elemento aberto: begin e end (como estão escritos) do elemento de cima com tempo.
         val stack = ArrayDeque<Pair<Double, Double?>?>().apply { addLast(null) }
-        var timed = 0; var absOnly = 0; var relOnly = 0; var both = 0
+        var timed = 0; var absOnly = 0; var relOnly = 0; var both = 0; var neither = 0
         for (m in TAG.scan(text)) {
             val (closing, _, attrs, selfClose) = m.destructured
             if (closing.isNotEmpty()) {
@@ -130,7 +131,8 @@ object TtmlStandard {
                     when {
                         abs && !rel -> absOnly++
                         rel && !abs -> relOnly++
-                        else -> both++
+                        abs && rel -> both++
+                        else -> neither++
                     }
                 }
             }
@@ -140,7 +142,9 @@ object TtmlStandard {
             timed == 0 -> Layout.UNTIMED
             absOnly > 0 && relOnly == 0 -> Layout.ABSOLUTE
             relOnly > 0 && absOnly == 0 -> Layout.RELATIVE
-            absOnly == 0 && relOnly == 0 && both == 0 -> Layout.SAME
+            absOnly == 0 && relOnly == 0 && neither == 0 && both == 0 -> Layout.SAME
+            // Todos os filhos cabem nas duas contagens (ex.: div 5..30 com único <p> 7..10 após padronizar)
+            absOnly == 0 && relOnly == 0 && neither == 0 && both > 0 -> Layout.RELATIVE
             else -> Layout.UNKNOWN
         }
     }
@@ -160,7 +164,8 @@ object TtmlStandard {
      * [shift], os tempos continuam contados como estão e só muda o formato.
      */
     fun convert(input: String, shift: Boolean = true): String {
-        val text = APPLE.replace(input, "")
+        // Preserva itunes:key como key= (usado pelas traduções/romanizações) antes de remover xmlns:itunes e demais atributos itunes:*
+        val text = APPLE.replace(ITUNES_KEY.replace(input, "$1"), "")
         val stack = ArrayDeque<Double>().apply { addLast(0.0) } // início absoluto do elemento de cima com tempo
         val out = StringBuilder(text.length + text.length / 8)
         var last = 0

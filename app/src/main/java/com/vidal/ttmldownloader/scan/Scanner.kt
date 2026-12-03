@@ -77,7 +77,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         for (f in folders) {
             val before = tracks.size
             try {
-                if (!walk(f.tree, f.docId, listOf(f.name), tracks, useCacheOnly)) return null
+                if (!walk(f.tree, f.docId, listOf(f.name), tracks, useCacheOnly, errors)) return null
             } catch (e: Exception) {
                 errors += "${f.path}: ${e.message}"
             }
@@ -176,13 +176,25 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
     }
 
     /** Lê uma pasta (ou usa a cópia guardada) e desce nas subpastas. Devolve false se faltar cache. */
-    private fun walk(tree: Uri, dirId: String, path: List<String>, out: MutableList<Track>, cacheOnly: Boolean): Boolean {
+    private fun walk(
+        tree: Uri,
+        dirId: String,
+        path: List<String>,
+        out: MutableList<Track>,
+        cacheOnly: Boolean,
+        errors: MutableList<String>,
+    ): Boolean {
         val k = key(tree, dirId)
         val cached = old[k]
-        val dir = when {
-            cacheOnly -> cached ?: return false
-            // Já lida em paralelo por prefetch (que segue a mesma regra de reaproveitar o guardado)
-            else -> prefetched[k] ?: error(failed[k] ?: "can't read the folder")
+        val dir = if (cacheOnly) {
+            cached ?: return false
+        } else {
+            // Já lida em paralelo por prefetch; em erro de subpasta, preserva o cache antigo e segue para as irmãs
+            prefetched[k] ?: run {
+                if (cached != null) fresh[k] = cached
+                errors += "${path.joinToString("/")}: ${failed[k] ?: "can't read the folder"}"
+                return true
+            }
         }
         fresh[k] = dir
         val files = dir.entries.filter { !it.isDir }
@@ -197,7 +209,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         for (e in dir.entries.sortedBy { it.name.lowercase() }) {
             if (e.isDir) {
                 if (skipDir(e.name)) continue
-                if (!walk(tree, e.id, path + e.name, out, cacheOnly)) return false
+                if (!walk(tree, e.id, path + e.name, out, cacheOnly, errors)) return false
             } else if (Tags.isAudio(e.name)) {
                 val base = e.name.substringBeforeLast('.')
                 val baseKey = base.lowercase()
@@ -220,7 +232,9 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
             DocumentsContract.Document.COLUMN_LAST_MODIFIED,
         )
         val entries = mutableListOf<Entry>()
-        ctx.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirId), cols, null, null, null)?.use { c ->
+        val cursor = ctx.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirId), cols, null, null, null)
+            ?: throw java.io.IOException("can't open folder")
+        cursor.use { c ->
             while (c.moveToNext()) {
                 val name = c.getString(1) ?: continue
                 entries += Entry(c.getString(0), name, c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR, if (c.isNull(3)) 0 else c.getLong(3))

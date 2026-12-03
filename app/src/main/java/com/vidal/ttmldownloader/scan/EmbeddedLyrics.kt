@@ -167,14 +167,19 @@ object EmbeddedLyrics {
 
     /** Comentários Vorbis: a letra com tempo (SYNCEDLYRICS, ou LYRICS em LRC) antes da sem tempo. */
     private fun vorbis(b: ByteArray): String? {
+        if (b.size < 4) return null
         var p = 0
-        val vendor = le32(b, p); p += 4 + vendor
+        val vendor = le32(b, p)
+        if (vendor < 0 || vendor > b.size - 8) return null
+        p += 4 + vendor
         val count = le32(b, p); p += 4
+        if (count < 0) return null
         val found = mutableListOf<String>()
-        repeat(count) {
-            if (p + 4 > b.size) return@repeat
-            val l = le32(b, p); p += 4
-            if (l < 0 || p + l > b.size) return@repeat
+        for (i in 0 until count) {
+            if (p + 4 > b.size) break
+            val l = le32(b, p)
+            if (l < 0 || l > b.size - (p + 4)) break
+            p += 4
             val c = String(b, p, l, Charsets.UTF_8); p += l
             val eq = c.indexOf('=')
             if (eq > 0 && c.substring(0, eq).uppercase() in setOf("LYRICS", "SYNCEDLYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS")) found += c.substring(eq + 1)

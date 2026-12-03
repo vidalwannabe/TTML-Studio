@@ -27,9 +27,9 @@ class Track(
      * depois, sem ler o arquivo de novo.
      */
     @Volatile var ttmlId: String? = ttml
-        set(v) { field = v; ttmlMtime = 0; ttmlFacts = null; ttmlName = null }
+        set(v) { if (field == v) return; field = v; ttmlMtime = 0; ttmlFacts = null; ttmlName = null }
     @Volatile var lrcId: String? = lrc
-        set(v) { field = v; lrcMtime = 0; lrcFacts = null; lrcName = null }
+        set(v) { if (field == v) return; field = v; lrcMtime = 0; lrcFacts = null; lrcName = null }
 
     /**
      * Nome do arquivo de letra quando não é "<música>.ttml" / "<música>.lrc" ([Scanner]): .xml no
@@ -102,7 +102,7 @@ class Track(
 
     fun setMedia(m: Media?) {
         if (m == media) return
-        media = m; group = null
+        media = m; group = null; mediaSearchText = null
     }
 
     /** Artista (do álbum; sem ele, o da faixa) e álbum das tags. */
@@ -151,8 +151,24 @@ class Track(
 
     val hasLyrics get() = ttmlId != null || lrcId != null
 
-    /** Título e pasta sem acentos e em minúsculas, calculado uma vez, para a busca e a ordem. */
-    val searchText by lazy { norm(title + "\n" + folder) }
+    /** Título e pasta (e tags do MediaStore com "Group using tags") sem acentos e em minúsculas. */
+    private val fileSearchText by lazy { norm(title + "\n" + folder) }
+    @Volatile private var mediaSearchText: String? = null
+    val searchText: String
+        get() {
+            if (!useTags) return fileSearchText
+            val m = media ?: return fileSearchText
+            mediaSearchText?.let { return it }
+            val built = buildString {
+                append(fileSearchText)
+                m.title?.let { append('\n').append(norm(it)) }
+                m.artist?.let { append('\n').append(norm(it)) }
+                m.albumArtist?.let { append('\n').append(norm(it)) }
+                m.album?.let { append('\n').append(norm(it)) }
+            }
+            mediaSearchText = built
+            return built
+        }
     /** Nome do álbum e do artista sem acentos e em minúsculas, calculados uma vez (agrupar e ordenar a lista). */
     val albumSort get() = group().albumSort
     val artistSort get() = group().artistSort

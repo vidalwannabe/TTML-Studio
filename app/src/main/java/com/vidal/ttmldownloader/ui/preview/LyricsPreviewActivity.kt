@@ -289,10 +289,11 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var showTitle by mutableStateOf(false)
     private var smartReplaceEnabled by mutableStateOf(false)
 
-    // A tela só aparece pronta ([waitUntilReady]): título da tag lido e capa carregada (ou sem capa).
+    // A tela só aparece pronta ([waitUntilReady]): título da tag lido, letra carregada e capa carregada (ou sem capa).
     // [shown]: já apareceu (só depois disso as trocas têm fade)
     private var titleReady = false
     private var coverReady = false
+    private var lyricsReady by mutableStateOf(false)
     private var shown by mutableStateOf(false)
 
     /** Linha em que a tela fica: a do momento ou, com linhas que se cruzam, a de cima ainda cantada. */
@@ -321,12 +322,12 @@ class LyricsPreviewActivity : ComponentActivity() {
             if (followed?.controller == null) { finish(); return }
         }
         val audio = DocumentsContract.buildDocumentUriUsingTree(tree, audioId)
-        val info = loadLyrics(audio)
-        showLines(info.lines)
-        loaded = info
-        hasFileNow = info.hasFile
-        hasLyricsNow = info.text != null
-        hasTiming = info.synced && !info.unreadable
+        val audioName = intent.getStringExtra("audioName") ?: ""
+        val initLyricsId = lyricsId
+        val initLyricsName = lyricsName
+        val initDirId = dirId
+        val startAt = intent.getLongExtra("startAt", -1L)
+        val autoPlay = intent.getBooleanExtra("autoPlay", false)
         smartReplaceEnabled = prefs.getBoolean("smartReplace", false)
         // Título do nome do arquivo até a tag chegar ([loadTagTitle])
         title = intent.getStringExtra("title") ?: ""
@@ -336,42 +337,78 @@ class LyricsPreviewActivity : ComponentActivity() {
         val indexed = intent.getStringExtra("tagTitle")?.takeIf { it.isNotBlank() }
         if (indexed != null) { title = indexed; titleReady = true } else loadTagTitle(audio)
 
-        playback = if (follow) RemotePlayback(followed!!.controller!!) else try {
-            LocalPlayback(MediaPlayer().apply {
-                setAudioAttributes(LocalPlayback.MEDIA_AUDIO_ATTRIBUTES)
-                setDataSource(this@LyricsPreviewActivity, audio)
-                setOnCompletionListener {
-                    (playback as? LocalPlayback)?.onCompleted()
-                    playing = false
-                }
-                prepare()
-            }, this) { isPlayingNow ->
-                runOnUiThread { if (!isDestroyed) playing = isPlayingNow }
-            }
-        } catch (_: Exception) { null }
-        duration = playback?.duration() ?: 0L
-        // Reaberta com a letra nova ([reopenWith]): a música continua do mesmo ponto
-        if (!follow) intent.getLongExtra("startAt", -1L).takeIf { it > 0 }?.let { playback?.seekTo(it) }
-        if (!follow && intent.getBooleanExtra("autoPlay", false) && playback?.isPlaying() == false) togglePlay(haptic = false)
-        if (playback == null) timeText = "Can't play this file"
         if (follow) {
-            npStarted = NowPlaying.start(this)
-            NowPlaying.addListener(npListener)
+            val rp = RemotePlayback(followed!!.controller!!)
+            playback = rp
+            duration = rp.duration()
         }
+
+        // Lê a letra e prepara o MediaPlayer em segundo plano para nunca travar a thread principal
+        Thread {
+            val info = readLyrics(audio, initLyricsId, initLyricsName, initDirId, audioName)
+            var mp: MediaPlayer? = null
+            val localPb = if (follow) null else try {
+                mp = MediaPlayer().apply {
+                    setAudioAttributes(LocalPlayback.MEDIA_AUDIO_ATTRIBUTES)
+                    setDataSource(this@LyricsPreviewActivity, audio)
+                    prepare()
+                }
+                LocalPlayback(mp, this) { isPlayingNow ->
+                    runOnUiThread { if (!isDestroyed) playing = isPlayingNow }
+                }.also { lp ->
+                    mp.setOnCompletionListener {
+                        lp.onCompleted()
+                        playing = false
+                    }
+                }
+            } catch (_: Exception) {
+                try { mp?.release() } catch (_: Exception) { }
+                null
+            }
+            handler.post {
+                if (isDestroyed) {
+                    if (localPb != null) Thread { try { localPb.release() } catch (_: Exception) { } }.start()
+                    return@post
+                }
+                rawText = info.rawText
+                shiftName = info.shiftName
+                animate = info.animate
+                showLines(info.lines)
+                loaded = info
+                hasFileNow = info.hasFile
+                hasLyricsNow = info.text != null
+                hasTiming = info.synced && !info.unreadable
+                lyricsReady = true
+                if (!follow) {
+                    playback = localPb
+                    duration = localPb?.duration() ?: 0L
+                    // Reaberta com a letra nova: a música continua do mesmo ponto
+                    if (startAt > 0) localPb?.seekTo(startAt)
+                    if (autoPlay && resumedNow && localPb?.isPlaying() == false) togglePlay(haptic = false)
+                    if (localPb == null) timeText = "Can't play this file"
+                }
+                update()
+                if (resumedNow && playback != null) {
+                    handler.removeCallbacks(tick)
+                    handler.post(tick)
+                }
+            }
+        }.start()
+
         setContent { AppTheme(look) { Screen(); UpdateDialog() } }
         waitUntilReady()
     }
 
     /**
      * Segura o primeiro desenho da tela até ela estar pronta ([titleReady], [coverReady],
-     * [sideReady]), no máximo 800 ms: a tela aparece já com o título, a capa e o tamanho certos.
+     * [lyricsReady]), no máximo 800 ms: a tela aparece já com o título, a capa e a letra certos.
      */
     private fun waitUntilReady() {
         val content = findViewById<android.view.View>(android.R.id.content)
         val start = SystemClock.uptimeMillis()
         content.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
-                val ready = (titleReady && coverReady) || SystemClock.uptimeMillis() - start > 800
+                val ready = (titleReady && coverReady && lyricsReady) || SystemClock.uptimeMillis() - start > 800
                 if (!ready) return false
                 content.viewTreeObserver.removeOnPreDrawListener(this)
                 shown = true
@@ -433,7 +470,7 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- letra
 
-    /** O que a tela precisa saber da letra aberta ([loadLyrics]). */
+    /** O que a tela precisa saber da letra aberta ([readLyrics]). */
     private class Loaded(
         val hasFile: Boolean, val text: String?, val isTtml: Boolean, val synced: Boolean,
         val words: Boolean, val unreadable: Boolean, val kind: String, val format: String,
@@ -486,15 +523,6 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
         val format = if (!hasFile) "Embedded" else when (ext) { "ttml", "xml" -> "TTML"; "lrc" -> "LRC"; else -> ext.uppercase() }
         return Loaded(hasFile, decoded, isTtml, synced, words, unreadable, kind, format, parsed, decoded, computedShift, computedAnimate)
-    }
-
-    /** Lê a letra atual na abertura da tela e aplica [rawText], [shiftName] e [animate]. */
-    private fun loadLyrics(audio: Uri): Loaded {
-        val info = readLyrics(audio, lyricsId, lyricsName, dirId, intent.getStringExtra("audioName") ?: "")
-        rawText = info.rawText
-        shiftName = info.shiftName
-        animate = info.animate
-        return info
     }
 
     /** Troca as linhas da tela e volta o destaque ao começo (depois de salvar o ajuste ou com a letra nova). */
@@ -1042,12 +1070,35 @@ class LyricsPreviewActivity : ComponentActivity() {
         smartReplaceEnabled = prefs.getBoolean("smartReplace", false)
         // Sem player (arquivo que não toca), nada muda na tela: o relógio não roda
         if (playback != null) handler.post(tick)
-        if (playerChangedWhileAway) { playerChangedWhileAway = false; onPlayerChanged(NowPlaying.current) }
+        if (follow) {
+            val cur = NowPlaying.current
+            if (playerChangedWhileAway || (cur != null && cur.key != followed?.key)) {
+                playerChangedWhileAway = false
+                onPlayerChanged(cur)
+            }
+        }
     }
 
-    override fun onStart() { super.onStart(); Updater.onScreenStart(this) }
+    override fun onStart() {
+        super.onStart()
+        Updater.onScreenStart(this)
+        if (follow) {
+            NowPlaying.addListener(npListener)
+            npStarted = NowPlaying.start(this)
+        }
+    }
 
-    override fun onStop() { super.onStop(); Updater.onScreenStop(this) }
+    override fun onStop() {
+        super.onStop()
+        Updater.onScreenStop(this)
+        if (follow) {
+            NowPlaying.removeListener(npListener)
+            if (npStarted) {
+                npStarted = false
+                NowPlaying.stop()
+            }
+        }
+    }
 
     override fun onPause() {
         super.onPause()
@@ -1066,7 +1117,10 @@ class LyricsPreviewActivity : ComponentActivity() {
         if (pb != null) Thread { try { pb.release() } catch (_: Exception) { } }.start()
         if (follow) {
             NowPlaying.removeListener(npListener)
-            if (npStarted) NowPlaying.stop()
+            if (npStarted) {
+                npStarted = false
+                NowPlaying.stop()
+            }
         }
     }
 
@@ -1729,7 +1783,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = 0f, endY = fadePx), blendMode = BlendMode.DstIn)
                 },
         ) {
-            if (lines.isEmpty()) item(key = "empty") {
+            if (lines.isEmpty() && lyricsReady) item(key = "empty") {
                 Text(
                     if (rawText == null && lyricsId.isEmpty()) "No lyrics for this song." else "Couldn't read these lyrics.",
                     style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2558,8 +2612,9 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
         val tagScroll = rememberScrollState()
         var snapToEnd by remember { mutableStateOf(false) }
-        LaunchedEffect(snapToEnd, tagScroll.maxValue) {
+        LaunchedEffect(snapToEnd) {
             if (snapToEnd) {
+                withFrameNanos { }
                 if (tagScroll.maxValue > 0) tagScroll.animateScrollTo(tagScroll.maxValue)
                 snapToEnd = false
             }

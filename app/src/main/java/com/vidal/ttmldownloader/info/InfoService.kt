@@ -30,10 +30,16 @@ class InfoService : Service() {
             true
         } catch (e: Throwable) { android.util.Log.w("InfoService", "can't start in the foreground", e); false }
         // Sem primeiro plano, para na hora (a leitura continua sem a notificação)
-        if (!ok) { foreground = false; started = false; stopSelf(); return START_NOT_STICKY }
+        if (!ok) {
+            foreground = false
+            started = false
+            try { getSystemService(NotificationManager::class.java).cancel(ID) } catch (_: Exception) { }
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         foreground = true
         // A leitura já terminou (ou nunca precisou dele): para agora, já em primeiro plano
-        if (InfoJob.reader == null || !started) { foreground = false; stopSelf() }
+        if (InfoJob.reader == null || !started) { foreground = false; stopSelf(startId) }
         return START_NOT_STICKY
     }
 
@@ -87,7 +93,7 @@ class InfoService : Service() {
 
         /** Atualiza a porcentagem da notificação (no máximo a cada segundo). */
         fun update(ctx: Context) {
-            if (!started) return
+            if (!started || !foreground) return
             val now = System.currentTimeMillis()
             if (now - lastUpdate < 1000) return
             lastUpdate = now

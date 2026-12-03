@@ -173,6 +173,7 @@ class SettingsActivity : ComponentActivity() {
     /** Seletor de pastas: as pastas escolhidas entram na lista. */
     private val folderPicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode != RESULT_OK) return@registerForActivityResult
+        if (Job.running) { toast("Wait until the download finishes to change the folders, or tap Stop."); return@registerForActivityResult }
         val added = r.data?.getStringArrayListExtra(FolderPickerActivity.EXTRA_ADDED).orEmpty().mapNotNull { MusicFolder.decode(it) }
         folders = MusicFolder.normalize(folders + added)
         commit()
@@ -221,16 +222,19 @@ class SettingsActivity : ComponentActivity() {
      */
     private fun commit() {
         val newFolders = foldersChanged()
-        if (newFolders && Job.running) { toast("Wait until the download finishes to change the folders, or tap Stop."); return }
-        // Auto update acabou de ser ligado: procura uma versão nova agora (e avisa o resultado)
-        val updateTurnedOn = autoUpdate && !prefs.getBoolean("autoUpdate", false)
-        if (newFolders) {
+        if (newFolders && Job.running) {
+            // Não deixa pastas alteradas travarem o salvamento das demais opções durante o download
+            toast("Wait until the download finishes to change the folders, or tap Stop.")
+            folders = MusicFolder.load(prefs)
+        } else if (newFolders) {
             MusicFolder.save(prefs, folders)
             MusicFolder.releaseUnused(contentResolver, prefs)
             val kept = folders.map { it.docId }.toSet()
             Job.folderCounts.keys.retainAll(kept)
             Job.needsRescan = true
         }
+        // Auto update acabou de ser ligado: procura uma versão nova agora (e avisa o resultado)
+        val updateTurnedOn = autoUpdate && !prefs.getBoolean("autoUpdate", false)
         prefs.edit()
             .putBoolean("lrcred", lrcred)
             .putBoolean("lrclib", lrclib)

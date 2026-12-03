@@ -160,6 +160,16 @@ private fun testConverter() {
     test("XML quebrado é recusado (não grava)") {
         yes(runCatching { TtmlStandard.standardize(RAW_WORD.dropLast(8).toByteArray()) }.isFailure, "devia lançar erro")
     }
+    test("Apple com div antes do 1º p (ambíguo abs/rel) e itunes:key/songPart converte sem UNKNOWN") {
+        val apple = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Line"><head><metadata><iTunesMetadata><translations><translation xml:lang="pt"><text for="L1">Oi</text></translation></translations></iTunesMetadata></metadata></head><body><div begin="5s" end="30s" itunes:songPart="Verse"><p begin="12s" end="15s" itunes:key="L1">Hello</p></div></body></tt>"""
+        val out = std(apple)
+        yes(!out.contains("xmlns:itunes") && !out.contains("itunes:"), "sem prefixo itunes solto")
+        yes(out.contains("key=\"L1\""), "preservou key para tradução")
+        eq(TtmlStandard.layout(out), TtmlStandard.Layout.RELATIVE)
+        val parsed = LyricsTimeline.parseText("a.ttml", out)
+        eq(parsed.first().startMs, 12000L)
+        eq(parsed.first().translation, "Oi")
+    }
 }
 
 private fun testInfo() {
@@ -204,6 +214,11 @@ private fun testUncensor() {
     test("funciona em letra só por linha (texto direto no <p>)") {
         val line = std(RAW_LINE).replace("In the dark depths", "In the f***ing dark")
         val r = Uncensor.apply(line, "Take a look in the pool\nIn the fucking dark\nCan't you see them")
+        eq(r.pairs, listOf("f***ing" to "fucking"))
+    }
+    test("PROF ignora palavras comuns (pass/hello/title) e lê <p> com <br/> e tradução") {
+        val ttml = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div><p begin="1s" end="3s">In the p***<br/>f***ing h****<span ttm:role="x-translation"><span>Extra</span></span></p><p begin="3s" end="5s">Open the t****</p></div></body></tt>"""
+        val r = Uncensor.apply(ttml, "In the pass fucking hello Open the title")
         eq(r.pairs, listOf("f***ing" to "fucking"))
     }
 }
@@ -596,13 +611,17 @@ private fun testNewFormats() {
         eq(LyricsText.decode("Olá".toByteArray(Charsets.ISO_8859_1)), "Olá")
         eq(LyricsText.decode(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "[00:01.00]A".toByteArray()), "[00:01.00]A")
     }
-    test("Letra embutida: comentário LYRICS do FLAC") {
+    test("Letra embutida: comentário LYRICS do FLAC e Vorbis com count corrompido não trava") {
         val comment = "LYRICS=[00:01.00]Hi".toByteArray()
         val vendor = "x".toByteArray()
         fun le(n: Int) = byteArrayOf(n.toByte(), (n shr 8).toByte(), (n shr 16).toByte(), (n shr 24).toByte())
         val block = le(vendor.size) + vendor + le(1) + le(comment.size) + comment
         val header = byteArrayOf((0x80 or 4).toByte(), (block.size shr 16).toByte(), (block.size shr 8).toByte(), block.size.toByte())
         eq(EmbeddedLyrics.read("a.flac", ("fLaC".toByteArray() + header + block).inputStream()), "[00:01.00]Hi")
+
+        val corrupt = le(vendor.size) + vendor + le(Int.MAX_VALUE) + le(comment.size) + comment
+        val cHeader = byteArrayOf((0x80 or 4).toByte(), (corrupt.size shr 16).toByte(), (corrupt.size shr 8).toByte(), corrupt.size.toByte())
+        eq(EmbeddedLyrics.read("a.flac", ("fLaC".toByteArray() + cHeader + corrupt).inputStream()), "[00:01.00]Hi")
     }
 }
 
@@ -729,6 +748,22 @@ private fun testShift() {
     }
     test("letra sem tempo: não salva") {
         yes(runCatching { LyricsShift.shiftTtml(RAW_NONE, 100) }.isFailure, "devia falhar")
+    }
+    test("TTML relativo com deslocamento negativo além de div.begin repassa a sobra aos filhos") {
+        val rel = """<tt xmlns="http://www.w3.org/ns/ttml"><body dur="20.000"><div begin="00:00:01.000" end="00:00:10.000"><p begin="00:00:04.000" end="00:00:09.000">Line</p></div></body></tt>"""
+        val out = LyricsShift.shiftTtml(rel, -3000)
+        eq(attr(out, "div", 0, "begin"), "00:00:00.000")
+        eq(attr(out, "div", 0, "end"), "00:00:07.000")
+        eq(attr(out, "p", 0, "begin"), "00:00:02.000")
+        eq(attr(out, "p", 0, "end"), "00:00:07.000")
+        val lines = LyricsTimeline.parseText("a.ttml", out)
+        eq(lines[0].startMs, 2000L)
+        eq(lines[0].endMs, 7000L)
+    }
+    test("LRC com horas, BOM na linha 1 e word-sync [mm:ss.xx] inline desloca tudo") {
+        val lrc = "\uFEFF[00:10.00]Hi [00:10.50]there\n[01:02:03.50]Late\n"
+        val out = LyricsShift.shiftLrc(lrc, 500)
+        eq(out, "\uFEFF[00:10.50]Hi [00:11.00]there\n[01:02:04.00]Late\n")
     }
 }
 
@@ -1134,6 +1169,25 @@ private fun testVoiceEdit() {
         val fLines = LyricsTimeline.parseText("x.lrc", firstBg)
         eq(fLines.size, 2, "1ª linha do LRC não sumiu")
         eq(fLines[0].text, "First line")
+    }
+    test("LRC >= 60min ao promover [bg:] não soma +1h e multi-timestamp preserva tradução") {
+        val lrc65 = "[65:10.00]Main line\n[bg: (echo)]\n"
+        val promoted = LyricsVoiceEdit.apply("x.lrc", lrc65, emptyMap(), mapOf(0 to LyricsVoiceEdit.VoiceTag.V2))
+        val lines = LyricsTimeline.parseText("x.lrc", promoted)
+        eq(lines.size, 2)
+        eq(lines[1].startMs, 65L * 60_000 + 10_010L)
+
+        val lrcMulti = "[00:10.00][00:40.00]Sample chorus\n[00:40.00]Tradução\n"
+        val edited = LyricsVoiceEdit.apply("x.lrc", lrcMulti, mapOf(0 to LyricsVoiceEdit.VoiceTag.V2))
+        val eLines = LyricsTimeline.parseText("x.lrc", edited)
+        eq(eLines.size, 2)
+        eq(eLines[1].translation, "Tradução")
+    }
+    test("TTML com comentário contendo <p> e tempos em frames edita a linha certa") {
+        val tt = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttp="http://www.w3.org/ns/ttml#parameter" ttp:frameRate="30"><body><div><!-- <p>fake</p> --><p begin="30f" end="60f">First</p><p begin="90f" end="120f">Second</p></div></body></tt>"""
+        val ed = LyricsVoiceEdit.apply("x.ttml", tt, mapOf(1 to LyricsVoiceEdit.VoiceTag.V2))
+        val lines = LyricsTimeline.parseText("x.ttml", ed)
+        eq(lines.map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT))
     }
 }
 
