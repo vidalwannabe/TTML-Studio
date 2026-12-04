@@ -10,6 +10,7 @@ import com.vidal.ttmldownloader.lyrics.LyricsFormat
 import com.vidal.ttmldownloader.lyrics.Sync
 import com.vidal.ttmldownloader.lyrics.TtmlInfo
 import com.vidal.ttmldownloader.model.Track
+import com.vidal.ttmldownloader.scan.EmbeddedLyrics
 import java.io.File
 import java.util.LinkedList
 import java.util.concurrent.ConcurrentHashMap
@@ -73,6 +74,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
                         if (!cancelled()) {
                             if (t.ttmlId != null && t.ttmlFacts == null) t.ttmlFacts = Track.Facts(Sync.NONE, false, unknown = true)
                             if (t.lrcId != null && t.lrcFacts == null) t.lrcFacts = Track.Facts(Sync.NONE, false, unknown = true)
+                            t.embeddedChecked = true
                         }
                     }
                     done.incrementAndGet()
@@ -118,6 +120,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         fun cacheFile(ctx: Context) = File(ctx.filesDir, "info_cache.json")
 
         fun key(t: Track, id: String) = t.tree.toString() + "|" + id
+        fun embeddedKey(t: Track) = t.tree.toString() + "|" + t.docId + "|emb"
 
         /**
          * Valor guardado: "W", "L" ou "N" (sincronia), "1" se tiver asteriscos, "1" se foi gravado
@@ -134,6 +137,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         // "4": a 3.73 guarda também se a letra foi convertida
         // "5": guarda também se as vozes foram editadas pelo usuário
         private const val CODE_VERSION = "5"
+        private const val NO_EMBEDDED = "-" + CODE_VERSION
         private fun current(v: String) = v.length >= 7 && v.substring(6) == CODE_VERSION
 
         /** Lê o valor guardado (de [code]). */
@@ -152,14 +156,20 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         fun ttmlFacts(text: String): Track.Facts {
             val unknown = LyricsFormat.ttmlUnknown(text)
             val info = runCatching { TtmlInfo.of(com.vidal.ttmldownloader.lyrics.TtmlPrep.prepare(text)) }.getOrNull()
-            return Track.Facts(info?.sync ?: Sync.NONE, (info?.censored ?: 0) > 0, AppMark.inTtml(text), unknown || info == null, AppMark.convertedTtml(text), AppMark.voicesEditedTtml(text))
+            return Track.Facts(info?.sync ?: Sync.NONE, (info?.censored ?: 0) > 0, AppMark.inTtml(text), unknown || info == null, AppMark.convertedTtml(text), AppMark.editedTtml(text))
         }
 
         /** .lrc e os outros formatos no lugar dele (.elrc, .srt, .vtt, .yrc, .txt): a sincronia vem da leitura completa. */
         fun lrcFacts(text: String, name: String = "x.lrc"): Track.Facts {
             val sync = runCatching { com.vidal.ttmldownloader.lyrics.LyricsTimeline.syncOf(com.vidal.ttmldownloader.lyrics.LyricsTimeline.parseText(name, text)) }
                 .getOrElse { LrcInfo.of(text).sync }
-            return Track.Facts(sync, lrcCensored(text), AppMark.inLrc(text), sync == Sync.NONE && LyricsFormat.lrcUnknown(text), AppMark.convertedLrc(text), AppMark.voicesEditedLrc(text))
+            return Track.Facts(sync, lrcCensored(text), AppMark.inLrc(text), sync == Sync.NONE && LyricsFormat.lrcUnknown(text), AppMark.convertedLrc(text), AppMark.editedLrc(text))
+        }
+
+        fun embeddedFacts(text: String): Track.Facts {
+            if (text.contains("<tt") && text.contains("</")) return ttmlFacts(text)
+            val name = if (EmbeddedLyrics.looksSynced(text)) "embedded.lrc" else "embedded.txt"
+            return lrcFacts(text, name)
         }
 
         /**
@@ -180,6 +190,18 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
                     val e = old[key(t, lrc)]
                     if (e != null && e.first == t.lrcMtime && current(e.second)) t.lrcFacts = facts(e.second)
                 }
+                if (!t.embeddedChecked && t.mtime > 0) {
+                    val e = old[embeddedKey(t)]
+                    if (e != null && e.first == t.mtime) {
+                        if (e.second == NO_EMBEDDED) {
+                            t.embeddedFacts = null
+                            t.embeddedChecked = true
+                        } else if (current(e.second)) {
+                            t.embeddedFacts = facts(e.second)
+                            t.embeddedChecked = true
+                        }
+                    }
+                }
             }
         }
 
@@ -193,6 +215,11 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
     private fun remember(t: Track) {
         t.ttmlId?.let { id -> store(key(t, id), t.ttmlMtime, t.ttmlFacts) }
         t.lrcId?.let { id -> store(key(t, id), t.lrcMtime, t.lrcFacts) }
+        if (t.embeddedChecked && t.mtime > 0) {
+            fresh[embeddedKey(t)] = t.mtime to (t.embeddedFacts?.let { code(it) } ?: NO_EMBEDDED)
+        } else if (t.mtime > 0) {
+            old[embeddedKey(t)]?.let { fresh[embeddedKey(t)] = it }
+        }
     }
 
     private fun store(k: String, mtime: Long, f: Track.Facts?) {
@@ -203,7 +230,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
     private fun cached(k: String, mtime: Long, compute: () -> String): String {
         if (mtime > 0) {
             val e = old[k]
-            if (e != null && e.first == mtime && current(e.second)) { fresh[k] = e; return e.second }
+            if (e != null && e.first == mtime && (e.second == NO_EMBEDDED || current(e.second))) { fresh[k] = e; return e.second }
         }
         val v = compute()
         if (mtime > 0) fresh[k] = mtime to v
@@ -214,7 +241,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         ctx.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(t.tree, id))
             ?.use { com.vidal.ttmldownloader.lyrics.LyricsText.decode(it.readBytes()) } ?: ""
 
-    /** Lê o .ttml e o .lrc que ainda não foram lidos (cada um com a própria sincronia). */
+    /** Lê o .ttml, o .lrc e a letra embutida que ainda não foram lidos (cada um com a própria sincronia). */
     private fun readLyrics(t: Track, cancelled: () -> Boolean) {
         val ttml = t.ttmlId
         if (ttml != null && t.ttmlFacts == null && !cancelled()) {
@@ -227,6 +254,19 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         if (lrc != null && t.lrcFacts == null && !cancelled()) {
             val v = try { cached(key(t, lrc), t.lrcMtime) { code(lrcFacts(readText(t, lrc), t.lrcFile)) } } catch (_: Exception) { "N00100" }
             if (!cancelled() && t.lrcId == lrc && t.lrcFacts == null) t.lrcFacts = facts(v)
+        }
+        if (!t.embeddedChecked && !cancelled()) {
+            val v = try {
+                cached(embeddedKey(t), t.mtime) {
+                    val text = ctx.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(t.tree, t.docId))
+                        ?.use { EmbeddedLyrics.read(t.name, it) }
+                    if (text != null) code(embeddedFacts(text)) else NO_EMBEDDED
+                }
+            } catch (_: Exception) { null }
+            if (!cancelled() && !t.embeddedChecked) {
+                t.embeddedFacts = if (v != null && v != NO_EMBEDDED) facts(v) else null
+                t.embeddedChecked = true
+            }
         }
     }
 

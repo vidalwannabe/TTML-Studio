@@ -332,7 +332,7 @@ internal fun RoundReportContent(
                             items(items, key = { it.key }) { t ->
                                 Surface(
                                     onClick = { onOpenPreview(t) },
-                                    enabled = t.hasLyrics,
+                                    enabled = t.hasLyrics || t.hasEmbedded,
                                     shape = RoundedCornerShape(16.dp),
                                     color = surfaces.inset,
                                     modifier = Modifier.fillMaxWidth(),

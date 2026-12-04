@@ -48,6 +48,15 @@ object Job {
 
     fun tracksSnapshot(): List<Track> = synchronized(tracks) { tracks.toList() }
 
+    /** Músicas da rodada na ordem escolhida pelo usuário (ou todas de [only] em fallback). */
+    fun roundList(): List<Track> {
+        val round = roundTracks
+        if (round.isNotEmpty()) return round
+        val snap = tracksSnapshot()
+        val o = only ?: return snap
+        return snap.filter { it.key in o }
+    }
+
     @Volatile var running = false
     @Volatile var stop = false
     @Volatile var finished = false

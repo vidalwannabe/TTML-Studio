@@ -16,7 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 class AppFonts(
     /** Títulos grandes ("Songs", "Settings", título da música): 'wght' 800, 'wdth' 125. */
     val display: FontFamily,
-    /** Título principal da home ("Libretto Studio"): 'wght' 800, 'wdth' 120, 'slnt' -10. */
+    /** Título principal da home ("TTML Studio"): 'wght' 800, 'wdth' 120, 'slnt' -10. */
     val displayItalic: FontFamily,
     /** Números em destaque (porcentagem do download, contagens, ajuste de tempo): 'wght' 750, 'wdth' 100. */
     val numbers: FontFamily,

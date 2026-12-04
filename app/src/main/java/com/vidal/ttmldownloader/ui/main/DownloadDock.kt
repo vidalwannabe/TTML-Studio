@@ -293,6 +293,9 @@ private fun LyricsFilePickerContent(
     data class Option(val id: String, val fileName: String, val format: String, val kind: String, val facts: Track.Facts?)
 
     val options = buildList {
+        if (track.hasEmbedded) {
+            add(Option("", "Embedded lyrics", "Embedded", "Embedded", track.embeddedFacts))
+        }
         track.ttmlId?.let { id ->
             add(Option(id, track.ttmlFile, formatLabel(track.ttmlName, "TTML"), "TTML", track.ttmlFacts))
         }
@@ -358,7 +361,7 @@ private fun LyricsFilePickerContent(
                                     "by app",
                                     colors.primary.copy(alpha = 0.12f),
                                     colors.primary,
-                                    modifier = Modifier.semantics { contentDescription = "Downloaded by Libretto Studio" },
+                                    modifier = Modifier.semantics { contentDescription = "Downloaded by TTML Studio" },
                                 )
                             }
                             if (opt.facts?.voicesEdited == true) {

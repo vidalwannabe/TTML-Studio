@@ -13,6 +13,8 @@ package com.vidal.ttmldownloader.lyrics
  *   letra mostra "Converted to …".
  * - Vozes editadas pelo usuário: no .lrc, a linha `[#:Voices edited]`; no .ttml, o comentário
  *   `<!-- Voices edited -->`.
+ * - Tempo editado pelo usuário: no .lrc, a linha `[#:Timing edited]`; no .ttml, o comentário
+ *   `<!-- Timing edited -->`.
  */
 object AppMark {
     const val NAME = "TTML Downloader"
@@ -28,6 +30,10 @@ object AppMark {
     const val LRC_VOICES_EDITED = "[#:Voices edited]"
     private val LRC_VOICES_EDITED_LINE = Regex("""(?m)^[ \t]*\[#:Voices edited\]""")
 
+    const val TTML_TIMING_EDITED = "<!-- Timing edited -->"
+    const val LRC_TIMING_EDITED = "[#:Timing edited]"
+    private val LRC_TIMING_EDITED_LINE = Regex("""(?m)^[ \t]*\[#:Timing edited\]""")
+
     fun inTtml(text: String) = text.contains(TTML_COMMENT)
 
     fun convertedTtml(text: String) = text.contains(TTML_CONVERTED)
@@ -37,6 +43,14 @@ object AppMark {
     fun voicesEditedTtml(text: String) = text.contains(TTML_VOICES_EDITED)
 
     fun voicesEditedLrc(text: String) = LRC_VOICES_EDITED_LINE.containsMatchIn(text.removePrefix("\uFEFF"))
+
+    fun timingEditedTtml(text: String) = text.contains(TTML_TIMING_EDITED)
+
+    fun timingEditedLrc(text: String) = LRC_TIMING_EDITED_LINE.containsMatchIn(text.removePrefix("\uFEFF"))
+
+    fun editedTtml(text: String) = voicesEditedTtml(text) || timingEditedTtml(text)
+
+    fun editedLrc(text: String) = voicesEditedLrc(text) || timingEditedLrc(text)
 
     /** Marca do app e, se a letra veio de um .lrc convertido, a marca da conversão. */
     fun markTtml(text: String, converted: Boolean): String {
@@ -71,29 +85,41 @@ object AppMark {
         return bom + LRC_TAG + "\n" + text.removePrefix("\uFEFF")
     }
 
-    /** Marca que as vozes desta letra TTML foram editadas pelo usuário. */
-    fun markVoicesEditedTtml(text: String): String {
-        if (voicesEditedTtml(text)) return text
-        if (inTtml(text)) return text.replaceFirst(TTML_COMMENT, TTML_COMMENT + "\n" + TTML_VOICES_EDITED)
+    private fun insertTtmlComment(text: String, comment: String): String {
+        if (inTtml(text)) return text.replaceFirst(TTML_COMMENT, TTML_COMMENT + "\n" + comment)
         val bom = if (text.startsWith("\uFEFF")) "\uFEFF" else ""
         val body = text.removePrefix("\uFEFF")
         if (body.startsWith("<?xml")) {
             val end = body.indexOf("?>")
-            if (end >= 0) return bom + body.substring(0, end + 2) + "\n" + TTML_VOICES_EDITED + body.substring(end + 2)
+            if (end >= 0) return bom + body.substring(0, end + 2) + "\n" + comment + body.substring(end + 2)
         }
-        return bom + TTML_VOICES_EDITED + "\n" + body
+        return bom + comment + "\n" + body
     }
 
-    /** Marca que as vozes desta letra LRC foram editadas pelo usuário. */
-    fun markVoicesEditedLrc(text: String): String {
-        if (voicesEditedLrc(text)) return text
+    private fun insertLrcComment(text: String, tag: String): String {
         val bom = if (text.startsWith("\uFEFF")) "\uFEFF" else ""
         val body = text.removePrefix("\uFEFF")
         val appLine = LRC_LINE.find(body)
         if (appLine != null) {
             val pos = appLine.range.last + 1
-            return bom + body.substring(0, pos) + "\n" + LRC_VOICES_EDITED + body.substring(pos)
+            return bom + body.substring(0, pos) + "\n" + tag + body.substring(pos)
         }
-        return bom + LRC_VOICES_EDITED + "\n" + body
+        return bom + tag + "\n" + body
     }
+
+    /** Marca que as vozes desta letra TTML foram editadas pelo usuário. */
+    fun markVoicesEditedTtml(text: String): String =
+        if (voicesEditedTtml(text)) text else insertTtmlComment(text, TTML_VOICES_EDITED)
+
+    /** Marca que as vozes desta letra LRC foram editadas pelo usuário. */
+    fun markVoicesEditedLrc(text: String): String =
+        if (voicesEditedLrc(text)) text else insertLrcComment(text, LRC_VOICES_EDITED)
+
+    /** Marca que o tempo desta letra TTML foi editado pelo usuário. */
+    fun markTimingEditedTtml(text: String): String =
+        if (timingEditedTtml(text)) text else insertTtmlComment(text, TTML_TIMING_EDITED)
+
+    /** Marca que o tempo desta letra LRC foi editado pelo usuário. */
+    fun markTimingEditedLrc(text: String): String =
+        if (timingEditedLrc(text)) text else insertLrcComment(text, LRC_TIMING_EDITED)
 }

@@ -814,7 +814,7 @@ class SettingsActivity : ComponentActivity() {
             onDismissRequest = { close(); switchNowPlaying(false) },
             title = { Text("Allow notification access") },
             text = {
-                Text("Android only shares what other apps are playing with apps that have notification access. Libretto Studio doesn't read your notifications.\n\nIf Android says the setting is restricted, open App info, tap ⋮ and choose Allow restricted settings, then try again.")
+                Text("Android only shares what other apps are playing with apps that have notification access. TTML Studio doesn't read your notifications.\n\nIf Android says the setting is restricted, open App info, tap ⋮ and choose Allow restricted settings, then try again.")
             },
             confirmButton = {
                 TextButton(onClick = { close(); npPending = true; NowPlaying.openSettings(this) }, shapes = ButtonDefaults.shapes()) { Text("Open settings") }

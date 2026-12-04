@@ -78,8 +78,7 @@ class Downloader(private val ctx: Context) {
     private val changed = mutableSetOf<Track>()
 
     fun run() {
-        val only = Job.only
-        val list = Job.tracksSnapshot().filter { only == null || it.key in only }
+        val list = Job.roundList()
         eachPausable(list) { processWithRetry(it) }
         Job.current = null
         refreshCache()
@@ -143,8 +142,7 @@ class Downloader(private val ctx: Context) {
      * censurada, a letra fica como está ("couldn't fix").
      */
     fun runFix() {
-        val only = Job.only
-        val list = Job.tracksSnapshot().filter { only == null || it.key in only }
+        val list = Job.roundList()
         // O Fix é pedido de propósito: usa o LRCLIB mesmo com o toggle dele desligado
         val lib = lrclib ?: Lrclib(LRCLIB_UA)
         eachPausable(list) { t ->

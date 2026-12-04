@@ -26,6 +26,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -37,10 +39,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -83,8 +88,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -98,16 +105,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.lyrics.Sync
 import com.vidal.ttmldownloader.model.Library
+import com.vidal.ttmldownloader.model.Sort
 import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.model.Track
 import com.vidal.ttmldownloader.nowplaying.NowPlayingTrack
 import com.vidal.ttmldownloader.cover.CoverLoader
+import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import com.vidal.ttmldownloader.ui.theme.groupItemColors
@@ -182,6 +192,16 @@ private fun findGroupNode(tree: List<Library.GroupNode>, key: String): Library.G
     return null
 }
 
+private fun hasClosedPrevSibling(tree: List<Library.GroupNode>, key: String): Boolean {
+    for ((i, n) in tree.withIndex()) {
+        if (n.row.key == key) return i > 0 && !tree[i - 1].row.open
+        for ((j, c) in n.children.withIndex()) {
+            if (c.row.key == key) return j > 0 && !n.children[j - 1].row.open
+        }
+    }
+    return false
+}
+
 private fun buildNodeChildren(node: Library.GroupNode, maxItems: Int): List<FlatItem> {
     val out = ArrayList<FlatItem>(minOf(maxItems, 16))
     if (node.row.artist) {
@@ -232,6 +252,7 @@ internal fun TrackList(
     selectedKeys: Set<String>,
     filtered: Boolean,
     byTags: Boolean,
+    effectiveSort: Sort,
     canSelect: Boolean,
     renderTick: Long,
     listResetTick: Long,
@@ -255,7 +276,15 @@ internal fun TrackList(
     var autoScrolling by remember { mutableStateOf(false) }
     var scrollToGroupKey by remember { mutableStateOf<String?>(null) }
     var scrollToGroupToken by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(listResetTick) { curtain = null }
+    var collapseGapKey by remember { mutableStateOf<String?>(null) }
+    var collapseGapToken by remember { mutableLongStateOf(0L) }
+    val collapseGapExtraPx = remember { Animatable(0f) }
+    val collapseExtraInitPx = with(density) { 7.dp.toPx() }
+    LaunchedEffect(listResetTick) {
+        curtain = null
+        collapseGapKey = null
+        collapseGapExtraPx.snapTo(0f)
+    }
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress && !autoScrolling && curtain != null) curtain = null
     }
@@ -270,9 +299,20 @@ internal fun TrackList(
                 val sessionId = if (curtain?.key == key) curtain!!.sessionId else nextToken
                 ActiveCurtain(key, opening, closingChildren, nextToken, sessionId)
             } else null
-            if (opening && (!byTags || node.row.artist)) {
-                scrollToGroupKey = key
+            if (opening) {
+                collapseGapKey = null
+                scrollToGroupKey = if (!byTags || node.row.artist) key else null
                 scrollToGroupToken++
+            } else {
+                // Cancela qualquer rolagem de abertura em curso imediatamente ao colapsar
+                scrollToGroupKey = null
+                scrollToGroupToken++
+                if (hasClosedPrevSibling(tree, key)) {
+                    collapseGapKey = key
+                    collapseGapToken++
+                } else {
+                    collapseGapKey = null
+                }
             }
         }
         onToggleOpen(key)
@@ -336,6 +376,25 @@ internal fun TrackList(
         out
     }
 
+    LaunchedEffect(collapseGapToken) {
+        if (collapseGapToken == 0L || collapseGapKey == null) return@LaunchedEffect
+        collapseGapExtraPx.snapTo(collapseExtraInitPx)
+        var prev = collapseExtraInitPx
+        try {
+            collapseGapExtraPx.animateTo(
+                0f,
+                spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium, visibilityThreshold = 0.25f),
+            ) {
+                val step = prev - value
+                prev = value
+                if (step > 0f) listState.dispatchRawDelta(-step)
+            }
+        } finally {
+            collapseGapKey = null
+            collapseGapExtraPx.snapTo(0f)
+        }
+    }
+
     LaunchedEffect(scrollToGroupToken) {
         if (scrollToGroupToken == 0L) return@LaunchedEffect
         val key = scrollToGroupKey ?: return@LaunchedEffect
@@ -346,15 +405,26 @@ internal fun TrackList(
         val gapOffset = if (flatIdx == 0) 0 else with(density) { 10.dp.roundToPx() }
         autoScrolling = true
         try {
+            suspend fun smoothDelta(totalDelta: Float, stiffness: Float) {
+                if (abs(totalDelta) <= 1f) return
+                val anim = Animatable(0f)
+                var prev = 0f
+                anim.animateTo(
+                    totalDelta,
+                    spring(Spring.DampingRatioNoBouncy, stiffness, visibilityThreshold = 0.5f),
+                ) {
+                    if (listState.isScrollInProgress) throw kotlinx.coroutines.CancellationException()
+                    val step = value - prev
+                    prev = value
+                    if (step != 0f) listState.dispatchRawDelta(step)
+                }
+            }
             val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
             if (visible != null) {
-                val delta = (visible.offset + gapOffset).toFloat()
-                if (abs(delta) > 1f) {
-                    listState.animateScrollBy(delta, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow))
-                }
+                smoothDelta((visible.offset + gapOffset).toFloat(), Spring.StiffnessMediumLow)
                 val after = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
                 if (after != null && after.offset + gapOffset > 4 && listState.canScrollForward) {
-                    listState.animateScrollBy((after.offset + gapOffset).toFloat(), spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))
+                    smoothDelta((after.offset + gapOffset).toFloat(), Spring.StiffnessMedium)
                 }
             } else {
                 listState.animateScrollToItem(targetIndex, gapOffset)
@@ -364,77 +434,60 @@ internal fun TrackList(
         }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            top = topDp,
-            end = 16.dp,
-            bottom = maxOf(bottomDp + 4.dp, 100.dp),
-        ),
-    ) {
-        item(key = "now_playing") {
-            val showNp = npState.visible && npState.np != null && npState.track != null
-            AnimatedVisibility(
-                visible = showNp,
-                enter = expandVertically(
-                    animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
-                    expandFrom = Alignment.Top,
-                    clip = true,
-                ) + fadeIn(tween(200)),
-                exit = shrinkVertically(
-                    animationSpec = tween(200, easing = FastOutSlowInEasing),
-                    shrinkTowards = Alignment.Top,
-                    clip = true,
-                ) + fadeOut(tween(150)),
-            ) {
-                val np = npState.np
-                val track = npState.track
-                if (np != null && track != null) {
-                    Box(Modifier.fillMaxWidth()) {
-                        NowPlayingCard(
-                            np = np,
-                            track = track,
-                            tracks = allTracks,
-                            byTags = byTags,
-                            renderTick = renderTick,
-                            covers = covers,
-                            onDismiss = { npState.dismiss(it) },
-                            onOpenLyrics = { t -> onOpenLyrics(t, true) },
-                        )
+    val scope = rememberCoroutineScope()
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                top = topDp,
+                end = 16.dp,
+                bottom = maxOf(bottomDp + 4.dp, 100.dp),
+            ),
+        ) {
+            item(key = "now_playing") {
+                val showNp = npState.visible && npState.np != null && npState.track != null
+                AnimatedVisibility(
+                    visible = showNp,
+                    enter = expandVertically(
+                        animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+                        expandFrom = Alignment.Top,
+                        clip = true,
+                    ) + fadeIn(tween(200)),
+                    exit = shrinkVertically(
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        shrinkTowards = Alignment.Top,
+                        clip = true,
+                    ) + fadeOut(tween(150)),
+                ) {
+                    val np = npState.np
+                    val track = npState.track
+                    if (np != null && track != null) {
+                        Box(Modifier.fillMaxWidth()) {
+                            NowPlayingCard(
+                                np = np,
+                                track = track,
+                                tracks = allTracks,
+                                byTags = byTags,
+                                renderTick = renderTick,
+                                covers = covers,
+                                onDismiss = { npState.dismiss(it) },
+                                onOpenLyrics = { t -> onOpenLyrics(t, true) },
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        itemsIndexed(flatItems, key = { _, it -> it.stableKey }, contentType = { _, it -> it.contentType }) { _, item ->
-            when (item) {
-                is FlatItem.Group, is FlatItem.Song -> {
-                    RenderFlatRow(
-                        item = item,
-                        library = library,
-                        selectedKeys = selectedKeys,
-                        selecting = selecting,
-                        filtered = filtered,
-                        byTags = byTags,
-                        canSelect = canSelect,
-                        renderTick = renderTick,
-                        covers = covers,
-                        onToggleOpen = ::handleToggleOpen,
-                        onToggleSong = onToggleSong,
-                        onToggleGroup = onToggleGroup,
-                        onOpenLyrics = onOpenLyrics,
-                        modifier = Modifier,
-                    )
-                }
-                is FlatItem.Curtain -> {
-                    CurtainSlot(
-                        item = item,
-                        onDone = { tok -> if (curtain?.token == tok) curtain = null },
-                    ) { child ->
+            itemsIndexed(flatItems, key = { _, it -> it.stableKey }, contentType = { _, it -> it.contentType }) { _, item ->
+                val overrideTopGapPx = if (item is FlatItem.Group && item.row.key == collapseGapKey && collapseGapExtraPx.value > 0f) {
+                    with(density) { 3.dp.toPx() } + collapseGapExtraPx.value
+                } else null
+                when (item) {
+                    is FlatItem.Group, is FlatItem.Song -> {
                         RenderFlatRow(
-                            item = child,
+                            item = item,
                             library = library,
                             selectedKeys = selectedKeys,
                             selecting = selecting,
@@ -443,6 +496,7 @@ internal fun TrackList(
                             canSelect = canSelect,
                             renderTick = renderTick,
                             covers = covers,
+                            overrideTopGapPx = overrideTopGapPx,
                             onToggleOpen = ::handleToggleOpen,
                             onToggleSong = onToggleSong,
                             onToggleGroup = onToggleGroup,
@@ -450,22 +504,240 @@ internal fun TrackList(
                             modifier = Modifier,
                         )
                     }
+                    is FlatItem.Curtain -> {
+                        CurtainSlot(
+                            item = item,
+                            onDone = { tok -> if (curtain?.token == tok) curtain = null },
+                        ) { child ->
+                            RenderFlatRow(
+                                item = child,
+                                library = library,
+                                selectedKeys = selectedKeys,
+                                selecting = selecting,
+                                filtered = filtered,
+                                byTags = byTags,
+                                canSelect = canSelect,
+                                renderTick = renderTick,
+                                covers = covers,
+                                overrideTopGapPx = null,
+                                onToggleOpen = ::handleToggleOpen,
+                                onToggleSong = onToggleSong,
+                                onToggleGroup = onToggleGroup,
+                                onOpenLyrics = onOpenLyrics,
+                                modifier = Modifier,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!hasFolders || flatItems.isEmpty()) {
+                item(key = "empty") {
+                    EmptyLibraryFooter(
+                        noFolders = !hasFolders,
+                        scanning = scanning,
+                        hasAnyTracks = allTracks.isNotEmpty(),
+                        onPickFolders = onPickFolders,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = motion.defaultEffectsSpec(),
+                            placementSpec = PLACE_SPEC,
+                            fadeOutSpec = tween(140),
+                        ),
+                    )
                 }
             }
         }
 
-        if (!hasFolders || flatItems.isEmpty()) {
-            item(key = "empty") {
-                EmptyLibraryFooter(
-                    noFolders = !hasFolders,
-                    scanning = scanning,
-                    hasAnyTracks = allTracks.isNotEmpty(),
-                    onPickFolders = onPickFolders,
-                    modifier = Modifier.animateItem(
-                        fadeInSpec = motion.defaultEffectsSpec(),
-                        placementSpec = PLACE_SPEC,
-                        fadeOutSpec = tween(140),
-                    ),
+        if (flatItems.isNotEmpty() && (listState.canScrollForward || listState.canScrollBackward)) {
+            FastScrollbar(
+                listState = listState,
+                flatItems = flatItems,
+                byTags = byTags,
+                effectiveSort = effectiveSort,
+                topPad = topDp + 4.dp,
+                bottomPad = maxOf(bottomDp + 8.dp, 20.dp),
+                onJump = { idx ->
+                    curtain = null
+                    scope.launch { listState.scrollToItem(idx) }
+                },
+                modifier = Modifier.align(Alignment.TopEnd),
+            )
+        }
+    }
+}
+
+private fun letterForFlatItem(item: FlatItem, byTags: Boolean, sort: Sort): String {
+    val t = when (item) {
+        is FlatItem.Group -> item.row.tracks.firstOrNull()
+        is FlatItem.Song -> item.track
+        is FlatItem.Curtain -> return "#"
+    } ?: return "#"
+    val s = if (byTags || sort == Sort.ARTIST) t.artistSort else t.albumSort
+    val ch = s.firstOrNull { it.isLetterOrDigit() } ?: s.firstOrNull()
+    return if (ch != null && ch in 'a'..'z') ch.uppercaseChar().toString() else "#"
+}
+
+@Composable
+private fun FastScrollbar(
+    listState: LazyListState,
+    flatItems: List<FlatItem>,
+    byTags: Boolean,
+    effectiveSort: Sort,
+    topPad: Dp,
+    bottomPad: Dp,
+    onJump: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val view = LocalView.current
+
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var trackHeightPx by remember { mutableFloatStateOf(0f) }
+    var lastLetter by remember { mutableStateOf<String?>(null) }
+
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(listState.isScrollInProgress, dragging) {
+        if (listState.isScrollInProgress || dragging) {
+            visible = true
+        } else if (visible) {
+            delay(1400L)
+            visible = false
+        }
+    }
+    val barAlpha by animateFloatAsState(
+        targetValue = if (visible || dragging) 1f else 0f,
+        animationSpec = tween(220),
+        label = "scrollbar alpha",
+    )
+    val thumbW by animateDpAsState(
+        targetValue = if (dragging) 7.dp else 4.dp,
+        animationSpec = tween(140),
+        label = "scrollbar width",
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (dragging) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f),
+        animationSpec = tween(140),
+        label = "scrollbar color",
+    )
+
+    val layoutInfo = listState.layoutInfo
+    val totalItems = layoutInfo.totalItemsCount
+    val visibleItems = layoutInfo.visibleItemsInfo
+    val scrollFraction = if (dragging) {
+        dragFraction
+    } else {
+        val first = visibleItems.firstOrNull()
+        if (first == null || totalItems <= 1) 0f else {
+            val firstFrac = if (first.size > 0) (-first.offset.toFloat() / first.size.toFloat()).coerceIn(0f, 1f) else 0f
+            val exactFirst = first.index + firstFrac
+            val maxFirst = (totalItems - visibleItems.size).coerceAtLeast(1)
+            (exactFirst / maxFirst.toFloat()).coerceIn(0f, 1f)
+        }
+    }
+
+    val thumbHeightPx = with(density) { 48.dp.toPx() }
+    val usablePx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+    val thumbTopPx = (scrollFraction * usablePx).coerceIn(0f, usablePx)
+
+    val isAlpha = effectiveSort == Sort.ALBUM || effectiveSort == Sort.ARTIST
+    val activeFlatIdx = (dragFraction * flatItems.lastIndex.coerceAtLeast(0)).roundToInt().coerceIn(0, flatItems.lastIndex.coerceAtLeast(0))
+    val currentLetter = if (dragging && isAlpha && flatItems.isNotEmpty()) {
+        letterForFlatItem(flatItems[activeFlatIdx], byTags, effectiveSort)
+    } else null
+
+    LaunchedEffect(currentLetter, dragging) {
+        if (dragging && currentLetter != null && currentLetter != lastLetter) {
+            lastLetter = currentLetter
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        } else if (!dragging) {
+            lastLetter = null
+        }
+    }
+
+    fun jumpAt(yPx: Float) {
+        val frac = ((yPx - thumbHeightPx / 2f) / usablePx).coerceIn(0f, 1f)
+        dragFraction = frac
+        val target = when {
+            frac <= 0.001f -> 0
+            frac >= 0.999f -> (totalItems - 1).coerceAtLeast(0)
+            else -> 1 + (frac * flatItems.lastIndex.coerceAtLeast(0)).roundToInt().coerceIn(0, flatItems.lastIndex.coerceAtLeast(0))
+        }
+        onJump(target)
+    }
+
+    Box(
+        modifier
+            .fillMaxHeight()
+            .padding(top = topPad, bottom = bottomPad),
+    ) {
+        if (dragging && isAlpha && currentLetter != null) {
+            val bubbleSizePx = with(density) { 52.dp.roundToPx() }
+            val bubbleY = ((thumbTopPx + thumbHeightPx / 2f) - bubbleSizePx / 2f)
+                .roundToInt()
+                .coerceIn(0, (trackHeightPx.roundToInt() - bubbleSizePx).coerceAtLeast(0))
+            Surface(
+                shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 26.dp, bottomEnd = 6.dp),
+                color = colors.primary,
+                contentColor = colors.onPrimary,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 26.dp)
+                    .offset { IntOffset(0, bubbleY) }
+                    .size(52.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        currentLetter,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontFamily = LocalAppFonts.current.display,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .fillMaxHeight()
+                .width(28.dp)
+                .onSizeChanged { trackHeightPx = it.height.toFloat() }
+                .pointerInput(flatItems.size, totalItems) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        dragging = true
+                        jumpAt(down.position.y)
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                change.consume()
+                                jumpAt(change.position.y)
+                            }
+                        } finally {
+                            dragging = false
+                        }
+                    }
+                },
+        ) {
+            if (barAlpha > 0.005f) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 3.dp)
+                        .offset { IntOffset(0, thumbTopPx.roundToInt()) }
+                        .width(thumbW)
+                        .height(48.dp)
+                        .graphicsLayer { alpha = barAlpha }
+                        .background(thumbColor, CircleShape),
                 )
             }
         }
@@ -483,6 +755,7 @@ private fun RenderFlatRow(
     canSelect: Boolean,
     renderTick: Long,
     covers: CoverLoader,
+    overrideTopGapPx: Float?,
     onToggleOpen: (String) -> Unit,
     onToggleSong: (Track) -> Unit,
     onToggleGroup: (List<Track>) -> Unit,
@@ -495,6 +768,7 @@ private fun RenderFlatRow(
             segIdx = item.segIdx,
             segCount = item.segCount,
             topGap = item.topGap,
+            overrideTopGapPx = overrideTopGapPx,
             library = library,
             selectedKeys = selectedKeys,
             selecting = selecting,
@@ -632,6 +906,7 @@ private fun GroupRow(
     segIdx: Int,
     segCount: Int,
     topGap: Dp,
+    overrideTopGapPx: Float?,
     library: Library,
     selectedKeys: Set<String>,
     selecting: Boolean,
@@ -716,10 +991,11 @@ private fun GroupRow(
     val vPad = if (row.artist) 8.dp else 6.dp
 
     val scope = rememberCoroutineScope()
-    val interactionSource = remember(scope) { DelayedPressInteractionSource(scope, delayMs = 200L) }
-    SideEffect { interactionSource.delayMs = if (selecting) 0L else 200L }
+    val interactionSource = remember(scope) { DelayedPressInteractionSource(scope, delayMs = 120L) }
+    SideEffect { interactionSource.delayMs = if (selecting) 0L else 120L }
 
-    val gap by animateDpAsState(topGap, GROUP_GAP_SPEC, label = "group top gap")
+    val animGap by animateDpAsState(topGap, GROUP_GAP_SPEC, label = "group top gap")
+    val gap = if (overrideTopGapPx != null) with(LocalDensity.current) { overrideTopGapPx.toDp() } else animGap
     Box(modifier.fillMaxWidth().padding(start = (10 * row.depth).dp, top = gap.coerceAtLeast(0.dp))) {
         SegmentedListItem(
             onClick = { if (selecting) onToggleGroup() else onToggleOpen() },
@@ -847,7 +1123,7 @@ private fun SongRow(
     renderTick
 
     val (iconRes, badgeBg, badgeFg, statusDesc) = songLook(t)
-    val instrumental = !t.hasLyrics && (t.instrumental || t.state == State.INSTRUMENTAL)
+    val instrumental = !t.hasLyrics && !t.hasEmbedded && (t.instrumental || t.state == State.INSTRUMENTAL)
     val desc = "${t.shownTitle}, $statusDesc" + (if (isSelected) ", selected" else "") + ". Tap to open lyrics. Long press to select"
 
     val selFg = remember(surfaces.selection, surfaces.onSelection) { contrastOn(surfaces.selection, surfaces.onSelection) }
@@ -922,12 +1198,15 @@ private fun SongRow(
                         )
                     }
                 }
-                if (t.hasLyrics || instrumental) {
+                if (t.hasLyrics || t.hasEmbedded || instrumental) {
                     FlowRow(
                         modifier = Modifier.padding(top = 3.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        if (t.hasEmbedded) {
+                            SongLyricPill("Embedded", "Embedded", t.embeddedFacts)
+                        }
                         if (t.ttmlId != null) {
                             SongLyricPill(formatLabel(t.ttmlName, "TTML"), "TTML", t.ttmlFacts)
                         }
@@ -945,7 +1224,7 @@ private fun SongRow(
                                     "by app",
                                     markBg,
                                     markFg,
-                                    modifier = Modifier.semantics { contentDescription = "Downloaded by Libretto Studio" },
+                                    modifier = Modifier.semantics { contentDescription = "Downloaded by TTML Studio" },
                                 )
                             }
                             if (t.voicesEdited) {
@@ -1038,7 +1317,7 @@ private fun SongEditPill(container: Color, content: Color, modifier: Modifier = 
     Surface(
         shape = CircleShape,
         color = container,
-        modifier = modifier.size(songPillHeight()).semantics { contentDescription = "Voices edited" },
+        modifier = modifier.size(songPillHeight()).semantics { contentDescription = "Lyrics edited" },
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = content, modifier = Modifier.size(12.dp))
@@ -1112,8 +1391,10 @@ private fun songLook(t: Track): SongLook {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
     val tones = LocalAppTones.current
-    val (lyricBg, lyricFg) = if (t.unknownFormat) surfaces.inset to colors.onSurfaceVariant else syncColors(
-        t.lyricSync?.let { Track.Facts(it, false) },
+    val effectiveSync = t.lyricSync ?: t.embeddedFacts?.sync
+    val effectiveUnknown = if (t.hasLyrics) t.unknownFormat else t.embeddedFacts?.unknown == true
+    val (lyricBg, lyricFg) = if (effectiveUnknown) surfaces.inset to colors.onSurfaceVariant else syncColors(
+        effectiveSync?.let { Track.Facts(it, false) },
         colors.onSurfaceVariant,
         surfaces.inset,
     )
@@ -1121,6 +1402,7 @@ private fun songLook(t: Track): SongLook {
         State.PENDING -> when {
             t.ttmlId != null -> SongLook(R.drawable.ic_check, lyricBg, lyricFg, "has TTML")
             t.lrcId != null -> SongLook(R.drawable.ic_lyrics, lyricBg, lyricFg, "has LRC")
+            t.hasEmbedded -> SongLook(R.drawable.ic_lyrics, lyricBg, lyricFg, "has embedded lyrics")
             t.instrumental -> SongLook(R.drawable.ic_music, tones.pinkContainer, tones.pink, "instrumental")
             else -> SongLook(R.drawable.ic_music, surfaces.inset, colors.onSurfaceVariant, "no lyrics")
         }

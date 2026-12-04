@@ -57,11 +57,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -155,7 +157,7 @@ internal fun NowPlayingCard(
     val view = LocalView.current
 
     val desc = "Now playing: ${np.title}" + (np.artist?.let { ", $it" } ?: "") + when {
-        track.hasLyrics -> ". Tap to see the lyrics"
+        track.hasLyrics || track.hasEmbedded -> ". Tap to see the lyrics"
         else -> ". No lyrics yet. Tap to open"
     } + ". Swipe sideways to dismiss"
     val slidePx = with(LocalDensity.current) { 12.dp.roundToPx() }
@@ -202,11 +204,12 @@ internal fun NowPlayingCard(
                     ) {
                         NowPlayingCover(activeNp, currentTrack, byTags, covers)
                         Spacer(Modifier.width(13.dp))
-                        Column(
-                            Modifier.weight(1f).heightIn(min = 110.dp),
-                            verticalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(Modifier.fillMaxWidth()) {
+                        val sub = listOfNotNull(activeNp.artist, activeNp.album).joinToString("  ·  ")
+                        CoverAlignedTextLayout(
+                            height = 110.dp,
+                            gap = 2.dp,
+                            modifier = Modifier.weight(1f),
+                            title = {
                                 BasicText(
                                     activeNp.title,
                                     style = MaterialTheme.typography.headlineMediumEmphasized.copy(
@@ -215,28 +218,85 @@ internal fun NowPlayingCard(
                                         fontWeight = FontWeight.ExtraBold,
                                         letterSpacing = (-0.01).em,
                                         lineHeight = 1.05.em,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
                                     ),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 24.sp, stepSize = 1.sp),
+                                    autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 24.sp, stepSize = 0.5.sp),
                                 )
-                                val sub = listOfNotNull(activeNp.artist, activeNp.album).joinToString("  ·  ")
+                            },
+                            subtitle = {
                                 if (sub.isNotEmpty()) {
                                     Text(
                                         sub,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 14.sp),
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 14.sp,
+                                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                        ),
                                         color = colors.onSecondaryContainer.copy(alpha = 0.8f),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
-                            }
-                            Box(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                            },
+                            pills = {
                                 NowPlayingStatus(activeNp, currentTrack, renderTick)
-                            }
-                        }
+                            },
+                        )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CoverAlignedTextLayout(
+    height: Dp,
+    gap: Dp,
+    modifier: Modifier = Modifier,
+    title: @Composable () -> Unit,
+    subtitle: @Composable () -> Unit,
+    pills: @Composable () -> Unit,
+) {
+    Layout(
+        contents = listOf(title, subtitle, pills),
+        modifier = modifier,
+    ) { (titleMeasurables, subMeasurables, pillMeasurables), constraints ->
+        val heightPx = height.roundToPx()
+        val gapPx = gap.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val pillPlaceables = pillMeasurables.map { it.measure(loose.copy(maxHeight = heightPx)) }
+        val pillsH = pillPlaceables.sumOf { it.height }
+        val subMaxH = (heightPx - pillsH - if (pillsH > 0) gapPx else 0).coerceAtLeast(0)
+        val subPlaceables = subMeasurables.map { it.measure(loose.copy(maxHeight = subMaxH)) }
+        val subH = subPlaceables.sumOf { it.height }
+        val usedBySub = if (subH > 0) gapPx + subH else 0
+        val usedByPills = if (pillsH > 0) gapPx + pillsH else 0
+        val titleMaxH = (heightPx - usedBySub - usedByPills).coerceAtLeast(0)
+        val titlePlaceables = titleMeasurables.map { it.measure(loose.copy(maxHeight = titleMaxH)) }
+        val titleH = titlePlaceables.sumOf { it.height }
+        val layoutH = maxOf(heightPx, titleH + usedBySub + usedByPills)
+        val layoutW = constraints.maxWidth
+        layout(layoutW, layoutH) {
+            var y = 0
+            for (p in titlePlaceables) {
+                p.placeRelative(0, y)
+                y += p.height
+            }
+            if (subH > 0) {
+                var sy = titleH + gapPx
+                for (p in subPlaceables) {
+                    p.placeRelative(0, sy)
+                    sy += p.height
+                }
+            }
+            if (pillsH > 0) {
+                var py = layoutH - pillsH
+                for (p in pillPlaceables) {
+                    p.placeRelative(0, py)
+                    py += p.height
                 }
             }
         }
@@ -292,7 +352,8 @@ private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long
     val surfaces = LocalAppSurfaces.current
     val sKey = remember(track.key, renderTick) {
         when {
-            track.hasLyrics -> listOf(
+            track.hasLyrics || track.hasEmbedded -> listOf(
+                track.hasEmbedded, track.embeddedFacts?.sync, track.embeddedFacts?.unknown, track.embeddedFacts?.voicesEdited,
                 track.ttmlId != null, track.ttmlName, track.ttmlFacts?.sync, track.ttmlFacts?.unknown, track.ttmlFacts?.converted,
                 track.lrcId != null, track.lrcName, track.lrcFacts?.sync, track.lrcFacts?.unknown, track.lrcFacts?.converted,
                 track.byApp, track.voicesEdited,
@@ -329,6 +390,11 @@ private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (playerIcon != null) PlayerIconPill(playerIcon, iconDesc, pillH)
+                    if (track.hasEmbedded) {
+                        val (bg, fg) = syncColors(track.embeddedFacts, colors.onSurfaceVariant, surfaces.inset)
+                        val sync = syncLabel(track.embeddedFacts, "Embedded")
+                        LyricPillBadge("Embedded", sync, bg, fg)
+                    }
                     if (track.ttmlId != null) {
                         val fmt = formatLabel(track.ttmlName, "TTML")
                         val (bg, fg) = syncColors(track.ttmlFacts, colors.onSurfaceVariant, surfaces.inset)
@@ -346,7 +412,7 @@ private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long
                             "by app",
                             colors.primary.copy(alpha = 0.14f),
                             colors.primary,
-                            modifier = Modifier.semantics { contentDescription = "Downloaded by Libretto Studio" },
+                            modifier = Modifier.semantics { contentDescription = "Downloaded by TTML Studio" },
                         )
                     }
                     if (track.voicesEdited) {
@@ -426,7 +492,7 @@ internal fun EditedPill(container: Color, content: Color, modifier: Modifier = M
     Surface(
         shape = CircleShape,
         color = container,
-        modifier = modifier.size(pillHeight()).semantics { contentDescription = "Voices edited" },
+        modifier = modifier.size(pillHeight()).semantics { contentDescription = "Lyrics edited" },
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = content, modifier = Modifier.size(13.dp))

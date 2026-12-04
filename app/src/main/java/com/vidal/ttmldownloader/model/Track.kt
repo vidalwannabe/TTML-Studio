@@ -7,7 +7,7 @@ import com.vidal.ttmldownloader.lyrics.Sync
 class Track(
     val tree: Uri,
     val dirId: String,
-    val docId: String,
+    @Volatile var docId: String,
     val name: String,
     /** Pasta da música, para mostrar na lista ("Artista · Álbum"). */
     val folder: String,
@@ -16,7 +16,7 @@ class Track(
     /** Imagem de capa na pasta do álbum (cover.jpg e parecidas), se houver. */
     val coverId: String? = null,
     /** Data de modificação do arquivo de música (ms), para ordenar por data. */
-    val mtime: Long = 0,
+    @Volatile var mtime: Long = 0,
     /** Data de modificação do .ttml e do .lrc quando a pasta foi lida (0 = desconhecida). */
     @Volatile var ttmlMtime: Long = 0,
     @Volatile var lrcMtime: Long = 0,
@@ -68,9 +68,12 @@ class Track(
     // etiquetas de sincronia e os filtros mais lentos. Nulo = ainda não se sabe (ou não há o arquivo).
     @Volatile var ttmlFacts: Facts? = null
     @Volatile var lrcFacts: Facts? = null
+    @Volatile var embeddedChecked: Boolean = false
+    @Volatile var embeddedFacts: Facts? = null
+    val hasEmbedded get() = embeddedFacts != null
 
     /** As letras que a música tem já foram lidas ([lyricSync] e [censored] valem). */
-    val lyricsRead get() = (ttmlId == null || ttmlFacts != null) && (lrcId == null || lrcFacts != null)
+    val lyricsRead get() = (ttmlId == null || ttmlFacts != null) && (lrcId == null || lrcFacts != null) && embeddedChecked
     /** Fatos da letra principal: o .ttml, ou o .lrc se não houver .ttml. */
     private val mainFacts get() = if (ttmlId != null) ttmlFacts else lrcFacts
     /** Sincronia da letra principal; nulo sem letra (ou ainda não lida). */
@@ -81,8 +84,8 @@ class Track(
     val censored get() = mainFacts?.censored == true
     /** Alguma das letras foi gravada por este app. */
     val byApp get() = ttmlFacts?.byApp == true || lrcFacts?.byApp == true
-    /** Alguma das letras teve a voz editada pelo usuário. */
-    val voicesEdited get() = ttmlFacts?.voicesEdited == true || lrcFacts?.voicesEdited == true
+    /** Alguma das letras foi editada pelo usuário (vozes ou tempo). */
+    val voicesEdited get() = ttmlFacts?.voicesEdited == true || lrcFacts?.voicesEdited == true || embeddedFacts?.voicesEdited == true
 
     val base get() = name.substringBeforeLast('.')
 

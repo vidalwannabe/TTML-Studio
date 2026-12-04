@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+base {
+    archivesName.set("ttml_studio")
+}
+
 android {
     namespace = "com.vidal.ttmldownloader"
     // Só o compileSdk sobe (o Compose 1.13 pede o 37.1); o targetSdk fica em 34 durante o port
@@ -13,9 +17,9 @@ android {
         applicationId = "com.vidal.ttmldownloader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 89
-        versionName = "4.166"
-        resValue("string", "app_name", "Libretto Studio")
+        versionCode = 90
+        versionName = "4.181"
+        resValue("string", "app_name", "TTML Studio")
         // Branch compose: sem Auto update (o release da main instalaria o app antigo). No merge, true
         buildConfigField("boolean", "UPDATES", "false")
     }
@@ -29,12 +33,12 @@ android {
             // de debug (instala por cima do TTML Compose, sem tocar no app da main). No merge, tirar
             signingConfig = signingConfigs.getByName("debug")
             applicationIdSuffix = ".compose"
-            resValue("string", "app_name", "Libretto Studio")
+            resValue("string", "app_name", "TTML Studio")
         }
         // Branch compose: instala ao lado do app da main, com outro nome. No merge, tirar
         debug {
             applicationIdSuffix = ".compose"
-            resValue("string", "app_name", "Libretto Studio")
+            resValue("string", "app_name", "TTML Studio")
         }
     }
     buildFeatures {

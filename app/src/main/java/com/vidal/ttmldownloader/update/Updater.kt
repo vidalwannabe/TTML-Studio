@@ -164,7 +164,7 @@ object Updater {
     fun download(ctx: Context, r: Release, onProgress: (Int) -> Unit): File {
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() } // APKs antigos
-        val file = File(dir, "ttml_downloader_${r.version}.apk")
+        val file = File(dir, "ttml_studio_${r.version}.apk")
         val part = File(file.path + ".part")
         var url = URL(r.apkUrl)
         var con = (url.openConnection() as HttpURLConnection).apply {

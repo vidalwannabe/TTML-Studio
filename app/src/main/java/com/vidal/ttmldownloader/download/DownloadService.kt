@@ -65,9 +65,8 @@ class DownloadService : Service() {
         active = true
 
         Job.running = true; Job.stop = false; Job.finished = false; Job.paused = false; Net.blocked = false
-        // Só as músicas selecionadas, se houver seleção
-        val only = Job.only
-        val list = Job.tracksSnapshot().filter { only == null || it.key in only }
+        // Só as músicas selecionadas, na ordem atual da lista
+        val list = Job.roundList()
         Job.done = 0; Job.total = list.size; Job.counts = Counts(); Job.current = null
         for (t in list) { t.status = ""; t.state = State.PENDING }
         Job.onNotify = { notifyProgress() }

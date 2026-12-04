@@ -13,7 +13,7 @@ K=2.4.21
 STD=$(find "$C/org.jetbrains.kotlin/kotlin-stdlib/$K" -name "kotlin-stdlib-$K.jar" | head -1)
 # Classes do app compiladas pelo Kotlin embutido do AGP 9 (antes: build/tmp/kotlin-classes/debug)
 APPC=$ROOT/app/build/intermediates/built_in_kotlinc/debug/compileDebugKotlin/classes
-APK=$ROOT/app/build/outputs/apk/debug/app-debug.apk
+APK=$ROOT/app/build/outputs/apk/debug/ttml_studio-debug.apk
 OUT="${TMPDIR:-/tmp}/ttml-device-check"; rm -rf "$OUT"; mkdir -p "$OUT"
 javac -nowarn -source 8 -target 8 -cp "$T/sdk/platforms/android-34/android.jar:$APPC:$STD" -d "$OUT/classes" DevCheck.java 2>&1 | grep -v '^Note:' || true
 "$T/sdk/build-tools/34.0.0/d8" --min-api 26 --output "$OUT" --lib "$T/sdk/platforms/android-34/android.jar" --classpath "$APPC" --classpath "$STD" "$OUT"/classes/DevCheck*.class 2>&1 | grep -iv warn || true

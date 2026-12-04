@@ -90,6 +90,30 @@ class Library {
         opening
     }
 
+    /** Atualiza apenas o nó alterado em [current] sem reconstruir a árvore inteira nem reordenar. */
+    fun toggleOpenInTree(current: List<GroupNode>, key: String): Pair<Boolean, List<GroupNode>> = synchronized(lock) {
+        val opened = toggleOpen(key)
+        val updated = current.map { artist ->
+            when {
+                artist.row.key == key -> {
+                    val r = artist.row
+                    GroupNode(Row.Group(r.key, r.tracks, r.depth, r.artist, r.parent, r.shown, opened), artist.children, artist.songs)
+                }
+                artist.children.any { it.row.key == key } -> {
+                    val newChildren = artist.children.map { child ->
+                        if (child.row.key == key) {
+                            val r = child.row
+                            GroupNode(Row.Group(r.key, r.tracks, r.depth, r.artist, r.parent, r.shown, opened), child.children, child.songs)
+                        } else child
+                    }
+                    GroupNode(artist.row, newChildren, artist.songs)
+                }
+                else -> artist
+            }
+        }
+        opened to updated
+    }
+
     fun updateQuery(v: String): Boolean = synchronized(lock) {
         val t = v.trim()
         if (t == query) return@synchronized false
@@ -130,8 +154,26 @@ class Library {
     }
 
     fun keyOf(t: Track) = t.key
-    fun selectedTracks(all: List<Track>) = all.filter { it.key in selected }
-    fun visibleTracks(all: List<Track>) = all.filter { matches(it) }
+    fun selectedTracks(all: List<Track>) = orderedTracks(all).filter { it.key in selected }
+    fun visibleTracks(all: List<Track>) = orderedTracks(all).filter { matches(it) }
+
+    /** Todas as músicas de [all] na ordem exata da lista (sort + busca/agrupamento atuais). */
+    fun orderedTracks(all: List<Track>): List<Track> = synchronized(lock) {
+        regroup(all)
+        val out = ArrayList<Track>(all.size)
+        if (byTags) {
+            for ((_, albumsInside) in searchRanked()) {
+                for ((_, group) in albumRanked(albumsInside)) {
+                    out.addAll(group)
+                }
+            }
+        } else {
+            for ((_, group) in albumGroups) {
+                out.addAll(group)
+            }
+        }
+        out
+    }
 
     fun clearSelection(): Boolean {
         if (selected.isEmpty()) return false

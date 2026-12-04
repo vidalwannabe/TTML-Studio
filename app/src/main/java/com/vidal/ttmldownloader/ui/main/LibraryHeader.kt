@@ -17,6 +17,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -98,7 +99,7 @@ import java.text.NumberFormat
 import kotlinx.coroutines.launch
 
 /**
- * Cabeçalho fixo da tela inicial (logo + "Libretto Studio" com Rescan e Settings na mesma linha,
+ * Cabeçalho fixo da tela inicial (logo + "TTML Studio" com Rescan e Settings na mesma linha,
  * busca, botão de ordenação e chips de filtro).
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -170,7 +171,7 @@ internal fun PinnedLibraryHeader(
         ) {
             Image(
                 painterResource(R.drawable.ic_logo),
-                contentDescription = "Libretto Studio",
+                contentDescription = "TTML Studio",
                 modifier = Modifier.size(40.dp),
             )
             Spacer(Modifier.width(12.dp))
@@ -183,7 +184,7 @@ internal fun PinnedLibraryHeader(
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 BasicText(
-                    "Libretto Studio",
+                    "TTML Studio",
                     style = MaterialTheme.typography.displaySmallEmphasized.copy(
                         fontFamily = LocalAppFonts.current.displayItalic,
                         color = colors.onSurface,
@@ -408,44 +409,46 @@ private fun HeaderButtonGroup(
     ) {
         customItem(
             buttonGroupContent = {
-                val leadingBtnShapes = ButtonDefaults.shapes(shape = leading.shape, pressedShape = leading.pressedShape)
-                FilledTonalButton(
+                val pressed by iRescan.collectIsPressedAsState()
+                val rescanShape = if (pressed) leading.pressedShape else leading.shape
+                Surface(
                     onClick = onRescan,
                     enabled = !scanning,
-                    shapes = leadingBtnShapes,
+                    shape = rescanShape,
+                    color = rescanBg,
+                    contentColor = rescanFg,
                     interactionSource = iRescan,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = rescanBg,
-                        contentColor = rescanFg,
-                        disabledContainerColor = rescanBg,
-                        disabledContentColor = rescanFg,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                    modifier = Modifier.animateWidth(iRescan).height(48.dp).widthIn(min = 52.dp),
+                    modifier = Modifier
+                        .animateWidth(iRescan)
+                        .height(48.dp)
+                        .widthIn(min = 52.dp)
+                        .semantics { contentDescription = "Rescan all folders" },
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            painterResource(R.drawable.ic_refresh),
-                            contentDescription = "Rescan all folders",
-                            modifier = Modifier.graphicsLayer { rotationZ = spinDegrees() },
-                        )
-                        AnimatedVisibility(
-                            visible = scanning && scanFound >= 0,
-                            enter = expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Start) + fadeIn(tween(150)),
-                            exit = shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Start) + fadeOut(tween(110)),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    nf.format(scanFound),
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontFamily = LocalAppFonts.current.numbers,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    maxLines = 1,
-                                )
+                    Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                painterResource(R.drawable.ic_refresh),
+                                contentDescription = null,
+                                modifier = Modifier.graphicsLayer { rotationZ = spinDegrees() },
+                            )
+                            AnimatedVisibility(
+                                visible = scanning && scanFound >= 0,
+                                enter = expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Start) + fadeIn(tween(150)),
+                                exit = shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Start) + fadeOut(tween(110)),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        nf.format(scanFound),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontFamily = LocalAppFonts.current.numbers,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
                     }

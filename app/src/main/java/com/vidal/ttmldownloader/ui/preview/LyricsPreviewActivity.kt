@@ -37,6 +37,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -92,6 +93,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -125,6 +127,7 @@ import com.vidal.ttmldownloader.scan.ScanJob
 import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.NavDeadZone
 import com.vidal.ttmldownloader.ui.UpdateDialog
+import com.vidal.ttmldownloader.ui.main.CoverAlignedTextLayout
 import com.vidal.ttmldownloader.ui.main.ProgressPanel
 import com.vidal.ttmldownloader.ui.main.RoundReportContent
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
@@ -184,6 +187,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     // Arquivo de letra aberto
     private lateinit var tree: Uri
     private var audioId: String = ""
+    private var audioName: String = ""
     private var lyricsId: String = ""
     private var dirId: String? = null
     private var lyricsName = ""
@@ -237,6 +241,11 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     // Ajuste de tempo e editor de vozes
     private data class LineTarget(val index: Int, val bg: Boolean = false)
+    private data class EditSnapshot(
+        val offsetMs: Long,
+        val voiceEdits: Map<Int, LyricsVoiceEdit.VoiceTag>,
+        val bgVoiceEdits: Map<Int, LyricsVoiceEdit.VoiceTag>,
+    )
     private var offsetMs by mutableLongStateOf(0L)
     private var saving by mutableStateOf(false)
     private var saveProgress by mutableFloatStateOf(0f)
@@ -247,6 +256,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var origTags by mutableStateOf<List<LyricsVoiceEdit.VoiceTag>>(emptyList())
     private var voiceEdits by mutableStateOf<Map<Int, LyricsVoiceEdit.VoiceTag>>(emptyMap())
     private var bgVoiceEdits by mutableStateOf<Map<Int, LyricsVoiceEdit.VoiceTag>>(emptyMap())
+    private var undoStack by mutableStateOf<List<EditSnapshot>>(emptyList())
+    private var timingDragging = false
     private var selectedTargets by mutableStateOf<Set<LineTarget>>(emptySet())
     private val hasPendingEdits get() = offsetMs != 0L || voiceEdits.isNotEmpty() || bgVoiceEdits.isNotEmpty()
     private var pendingPlayerChange: NowPlayingTrack? = null
@@ -328,7 +339,8 @@ class LyricsPreviewActivity : ComponentActivity() {
             if (followed?.controller == null) { finish(); return }
         }
         val audio = DocumentsContract.buildDocumentUriUsingTree(tree, audioId)
-        val audioName = intent.getStringExtra("audioName") ?: ""
+        audioName = intent.getStringExtra("audioName") ?: ""
+        val curAudioName = audioName
         val initLyricsId = lyricsId
         val initLyricsName = lyricsName
         val initDirId = dirId
@@ -351,7 +363,7 @@ class LyricsPreviewActivity : ComponentActivity() {
 
         // Lê a letra e prepara o MediaPlayer em segundo plano para nunca travar a thread principal
         Thread {
-            val info = readLyrics(audio, initLyricsId, initLyricsName, initDirId, audioName)
+            val info = readLyrics(audio, initLyricsId, initLyricsName, initDirId, curAudioName)
             var mp: MediaPlayer? = null
             val localPb = if (follow) null else try {
                 mp = MediaPlayer().apply {
@@ -385,6 +397,15 @@ class LyricsPreviewActivity : ComponentActivity() {
                 hasLyricsNow = info.text != null
                 hasTiming = info.synced && !info.unreadable
                 lyricsReady = true
+                if (!info.hasFile && info.text != null) {
+                    Job.tracksSnapshot().firstOrNull { it.tree == tree && it.docId == audioId }?.let { tr ->
+                        if (!tr.embeddedChecked || tr.embeddedFacts == null) {
+                            tr.embeddedFacts = TrackInfoReader.embeddedFacts(info.text)
+                            tr.embeddedChecked = true
+                            Job.notifyTrackChanged()
+                        }
+                    }
+                }
                 if (!follow) {
                     playback = localPb
                     duration = localPb?.duration() ?: 0L
@@ -502,7 +523,13 @@ class LyricsPreviewActivity : ComponentActivity() {
             decoded = try {
                 contentResolver.openInputStream(audio)?.let { EmbeddedLyrics.read(audioName, it) }
             } catch (_: Exception) { null }
-            parseName = if (decoded?.let { EmbeddedLyrics.looksSynced(it) } == true) "embedded.lrc" else "embedded.txt"
+            val isEmbTtml = decoded?.let { it.contains("<tt") && it.contains("</") } == true
+            parseName = when {
+                decoded == null -> "embedded.txt"
+                isEmbTtml -> "embedded.ttml"
+                EmbeddedLyrics.looksSynced(decoded) -> "embedded.lrc"
+                else -> "embedded.txt"
+            }
         }
         val ext = parseName.substringAfterLast('.', "").lowercase()
         val parsed = try { if (decoded != null) LyricsTimeline.parseText(parseName, decoded) else emptyList() } catch (_: Exception) { unreadable = true; emptyList() }
@@ -510,8 +537,12 @@ class LyricsPreviewActivity : ComponentActivity() {
         val synced = parsed.any { it.startMs != null }
         // Tempos que o app não lê (TTML que não abre, LRC com tempos em outro formato): "Unknown format"
         if (!unreadable && decoded != null && hasFile) unreadable = if (isTtml) LyricsFormat.ttmlUnknown(decoded) else !synced && LyricsFormat.lrcUnknown(decoded)
+        val audioExt = audioName.substringAfterLast('.', "").lowercase()
+        val canWriteEmbedded = !hasFile && decoded != null && !unreadable && fileDirId != null &&
+            audioExt in setOf("mp3", "flac", "m4a", "ogg", "opus")
         val computedShift = when {
-            !hasFile || fileDirId == null -> null
+            fileDirId == null -> null
+            !hasFile -> if (canWriteEmbedded) (if (isTtml) "x.ttml" else "x.lrc") else null
             isTtml -> "x.ttml"
             ext == "lrc" || ext == "elrc" || (ext == "txt" && synced) -> "x.lrc"
             else -> null
@@ -532,11 +563,14 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun showLines(l: List<LyricsTimeline.Line>) {
         swapping = false
         lines = l
-        origTags = if (rawText != null && shiftName != null) {
-            try { LyricsVoiceEdit.readTags(lyricsName, rawText!!) } catch (_: Exception) { emptyList() }
+        val tagReadName = shiftName ?: lyricsName
+        origTags = if (rawText != null && tagReadName.isNotEmpty()) {
+            try { LyricsVoiceEdit.readTags(tagReadName, rawText!!) } catch (_: Exception) { emptyList() }
         } else emptyList()
         voiceEdits = emptyMap()
         bgVoiceEdits = emptyMap()
+        undoStack = emptyList()
+        timingDragging = false
         selectedTargets = emptySet()
         models = buildModels(l)
         current = -2
@@ -615,6 +649,10 @@ class LyricsPreviewActivity : ComponentActivity() {
         selectedTargets = if (target in selectedTargets) selectedTargets - target else selectedTargets + target
     }
 
+    private fun pushUndoSnapshot() {
+        undoStack = undoStack + EditSnapshot(offsetMs, voiceEdits, bgVoiceEdits)
+    }
+
     private fun applyVoiceTag(tag: LyricsVoiceEdit.VoiceTag) {
         if (selectedTargets.isEmpty()) return
         val nextMain = LinkedHashMap(voiceEdits)
@@ -638,18 +676,25 @@ class LyricsPreviewActivity : ComponentActivity() {
         if (blockedFirstLrcBg) {
             Toast.makeText(this, "The first line of an LRC can't be a background vocal", Toast.LENGTH_SHORT).show()
         }
+        if (nextMain == voiceEdits && nextBg == bgVoiceEdits) return
+        pushUndoSnapshot()
         voiceEdits = nextMain
         bgVoiceEdits = nextBg
         models = buildModels(lines)
+        if (!hasPendingEdits) undoStack = emptyList()
         // Mantém a seleção ativa para o usuário poder testar outras tags sem selecionar de novo
     }
 
-    /** Descarta todas as alterações pendentes (vozes e timing) sem sair da tela nem limpar seleção. */
-    private fun discardEdits() {
-        voiceEdits = emptyMap()
-        bgVoiceEdits = emptyMap()
+    /** Desfaz a última alteração feita no editor (uma etapa por vez), sem limpar a seleção. */
+    private fun undoLastEdit() {
+        val prev = undoStack.lastOrNull() ?: return
+        undoStack = undoStack.dropLast(1)
+        timingDragging = false
+        voiceEdits = prev.voiceEdits
+        bgVoiceEdits = prev.bgVoiceEdits
         models = buildModels(lines)
-        if (offsetMs != 0L) setOffset(0L)
+        if (offsetMs != prev.offsetMs) setOffset(prev.offsetMs)
+        if (!hasPendingEdits) undoStack = emptyList()
         flushPendingPlayerChange()
     }
 
@@ -794,7 +839,13 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- ajuste de tempo
 
-    private fun nudge(by: Long) = setOffset(offsetMs + by)
+    private fun nudge(by: Long) {
+        val target = (offsetMs + by).coerceIn(-maxOffset, maxOffset)
+        if (target == offsetMs) return
+        pushUndoSnapshot()
+        setOffset(target)
+        if (!hasPendingEdits) undoStack = emptyList()
+    }
 
     /** Muda o ajuste (só na tela): a linha do momento pode mudar com ele. */
     private fun setOffset(ms: Long) {
@@ -813,11 +864,15 @@ class LyricsPreviewActivity : ComponentActivity() {
         val text = rawText
         val dir = dirId
         val format = shiftName
+        val isEmbedded = !hasFileNow
         val fileName = lyricsName
         val curLyricsId = lyricsId
+        val curAudioId = audioId
+        val curAudioName = audioName
         if ((ms == 0L && edits.isEmpty() && bgEdits.isEmpty()) || saving) return
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
         if (text == null || dir == null || format == null) { toast("Can't save these lyrics."); return }
+        if (isEmbedded && curAudioName.isEmpty()) { toast("Can't save these lyrics."); return }
         val appCtx = applicationContext
         val appResolver = appCtx.contentResolver
         saving = true
@@ -826,6 +881,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         Thread {
             var saved: String? = null
             var newId: String? = null
+            var newMtime = 0L
             var error: String? = null
             try {
                 var out = text
@@ -839,9 +895,34 @@ class LyricsPreviewActivity : ComponentActivity() {
                     out = try { LyricsShift.shift(format, out, ms) } catch (e: Exception) {
                         if (format == "x.ttml") LyricsShift.shift(format, com.vidal.ttmldownloader.lyrics.TtmlPrep.prepare(out), ms) else throw e
                     }
+                    out = if (format == "x.ttml") AppMark.markTimingEditedTtml(out) else AppMark.markTimingEditedLrc(out)
                 }
                 handler.post { if (!isDestroyed) saveProgress = 0.55f }
-                newId = SafeWrite.write(appResolver, tree, dir, fileName, out.toByteArray(Charsets.UTF_8), curLyricsId)
+                if (isEmbedded) {
+                    val audioUri = DocumentsContract.buildDocumentUriUsingTree(tree, curAudioId)
+                    val writtenId = SafeWrite.writeStream(
+                        resolver = appResolver,
+                        tree = tree,
+                        dirId = dir,
+                        name = curAudioName,
+                        existingId = curAudioId,
+                        writer = { os ->
+                            (appResolver.openInputStream(audioUri) ?: error("Can't read $curAudioName")).use { ins ->
+                                EmbeddedLyrics.write(curAudioName, ins, os, out)
+                            }
+                        },
+                        verify = { partUri ->
+                            appResolver.openInputStream(partUri)?.let { EmbeddedLyrics.read(curAudioName, it) } == out.trim()
+                        },
+                    )
+                    val mtimes = try {
+                        com.vidal.ttmldownloader.scan.Scanner(appCtx).refreshDirs(listOf(tree to dir))
+                    } catch (_: Exception) { emptyMap() }
+                    newMtime = mtimes["$tree|$writtenId"] ?: 0L
+                    newId = writtenId
+                } else {
+                    newId = SafeWrite.write(appResolver, tree, dir, fileName, out.toByteArray(Charsets.UTF_8), curLyricsId)
+                }
                 saved = out
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName
@@ -856,7 +937,11 @@ class LyricsPreviewActivity : ComponentActivity() {
                     return@post
                 }
                 // Atualiza a lista mesmo se o usuário já tiver voltado para a home
-                updateTrackId(id, out)
+                if (isEmbedded) {
+                    updateEmbeddedTrack(curAudioId, id, newMtime, out)
+                } else {
+                    updateTrackId(id, out)
+                }
                 Toast.makeText(appCtx, if (edits.isNotEmpty() || bgEdits.isNotEmpty()) "Lyrics saved" else "Timing saved", Toast.LENGTH_SHORT).show()
                 if (isDestroyed) {
                     saving = false
@@ -865,9 +950,21 @@ class LyricsPreviewActivity : ComponentActivity() {
                 }
                 saveProgress = 1f
                 saveWaving = false
-                lyricsId = id
+                if (isEmbedded) {
+                    audioId = id
+                    intent.putExtra("audio", id)
+                } else {
+                    lyricsId = id
+                }
                 rawText = out
-                val newLines = try { LyricsTimeline.parseText(fileName, out) } catch (_: Exception) { lines }
+                val parseName = if (isEmbedded) {
+                    when {
+                        loaded?.isTtml == true -> "embedded.ttml"
+                        EmbeddedLyrics.looksSynced(out) -> "embedded.lrc"
+                        else -> "embedded.txt"
+                    }
+                } else fileName
+                val newLines = try { LyricsTimeline.parseText(parseName, out) } catch (_: Exception) { lines }
                 loaded?.let { cur ->
                     loaded = Loaded(cur.hasFile, out, cur.isTtml, cur.synced, cur.words, cur.unreadable, cur.kind, cur.format, newLines, out, cur.shiftName, cur.animate)
                 }
@@ -894,6 +991,17 @@ class LyricsPreviewActivity : ComponentActivity() {
             if (t.lrcId != id) { val n = t.lrcName; t.lrcId = id; t.lrcName = n }
             t.lrcFacts = TrackInfoReader.lrcFacts(savedText, t.lrcFile)
         }
+        Job.notifyTrackChanged()
+    }
+
+    /** Atualiza os fatos da letra embutida e o id/mtime do arquivo de áudio na lista após gravar. */
+    private fun updateEmbeddedTrack(oldAudioId: String, newAudioId: String, newMtime: Long, savedText: String) {
+        val t = Job.tracksSnapshot().firstOrNull { it.tree == tree && (it.docId == oldAudioId || it.docId == newAudioId) } ?: return
+        t.docId = newAudioId
+        if (newMtime > 0L) t.mtime = newMtime
+        t.embeddedFacts = TrackInfoReader.embeddedFacts(savedText)
+        t.embeddedChecked = true
+        Job.notifyTrackChanged()
     }
 
     // ---------------------------------------------------------------- apagar e baixar
@@ -922,6 +1030,8 @@ class LyricsPreviewActivity : ComponentActivity() {
                 following = true
                 voiceEdits = emptyMap()
                 bgVoiceEdits = emptyMap()
+                undoStack = emptyList()
+                timingDragging = false
                 selectedTargets = emptySet()
                 offsetMs = 0L
                 dockReport = false
@@ -1447,24 +1557,28 @@ class LyricsPreviewActivity : ComponentActivity() {
                 }
             }
             Spacer(Modifier.width(13.dp))
-            Column(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = side),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column {
-                    val compactText = voiceEditorOpen || editProgress > 0.15f
-                    val titleMaxSp = (26f - 4f * editProgress).sp
+            val compactText = voiceEditorOpen || editProgress > 0.15f
+            val titleMaxSp = (26f - 4f * editProgress).sp
+            val album = intent.getStringExtra("album") ?: ""
+            CoverAlignedTextLayout(
+                height = side,
+                gap = 2.dp,
+                modifier = Modifier.weight(1f),
+                title = {
                     Crossfade(title, animationSpec = if (shown) tween(180) else snap(), label = "title") { t ->
                         BasicText(
                             t,
                             style = MaterialTheme.typography.headlineMediumEmphasized.copy(
-                                color = colors.onSurface, fontFamily = LocalAppFonts.current.display, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.01).em, lineHeight = 1.05.em,
+                                color = colors.onSurface,
+                                fontFamily = LocalAppFonts.current.display,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.01).em,
+                                lineHeight = 1.05.em,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
                             ),
                             maxLines = if (compactText) 1 else 2,
                             overflow = TextOverflow.Ellipsis,
-                            autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = titleMaxSp, stepSize = 0.5.sp),
+                            autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = titleMaxSp, stepSize = 0.5.sp),
                             modifier = Modifier.combinedClickable(
                                 interactionSource = null, indication = null,
                                 onLongClick = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); showTitle = true },
@@ -1472,21 +1586,26 @@ class LyricsPreviewActivity : ComponentActivity() {
                             ),
                         )
                     }
-                    val album = intent.getStringExtra("album") ?: ""
-                    // Artista e álbum colados ao título
+                },
+                subtitle = {
                     if (album.isNotEmpty()) Text(
                         album,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 14.sp),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 11.5.sp,
+                            lineHeight = 14.sp,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        ),
                         color = colors.onSurfaceVariant,
                         maxLines = if (compactText) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
                     )
-                }
-                if (info?.text != null) {
-                    Pills(info, Modifier.padding(top = lerp(6.dp, 2.dp, editProgress)))
-                }
-            }
+                },
+                pills = {
+                    if (info?.text != null) {
+                        Pills(info, Modifier)
+                    }
+                },
+            )
         }
     }
 
@@ -1509,7 +1628,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
         val converted = info.hasFile && if (info.isTtml) AppMark.convertedTtml(text) else AppMark.convertedLrc(text)
         val byApp = info.hasFile && if (info.isTtml) AppMark.inTtml(text) else AppMark.inLrc(text)
-        val voicesEdited = info.hasFile && if (info.isTtml) AppMark.voicesEditedTtml(text) else AppMark.voicesEditedLrc(text)
+        val edited = if (info.isTtml) AppMark.editedTtml(text) else AppMark.editedLrc(text)
         val sync = info.kind + if (converted) "  ·  Converted to ${info.format}" else ""
         val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
         val pillHeight = with(LocalDensity.current) { pillText.lineHeight.toDp() } + 8.dp
@@ -1537,15 +1656,15 @@ class LyricsPreviewActivity : ComponentActivity() {
                     Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (byApp) Surface(shape = CircleShape, color = colors.primary.copy(alpha = 0.12f), modifier = Modifier.height(pillHeight).semantics { contentDescription = "Downloaded by Libretto Studio" }) {
+            if (byApp) Surface(shape = CircleShape, color = colors.primary.copy(alpha = 0.12f), modifier = Modifier.height(pillHeight).semantics { contentDescription = "Downloaded by TTML Studio" }) {
                 Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                     Text("by app", style = pillText.copy(fontWeight = FontWeight.Medium), color = colors.primary, maxLines = 1)
                 }
             }
-            if (voicesEdited) Surface(
+            if (edited) Surface(
                 shape = CircleShape,
                 color = colors.primary.copy(alpha = 0.12f),
-                modifier = Modifier.size(pillHeight).semantics { contentDescription = "Voices edited" },
+                modifier = Modifier.size(pillHeight).semantics { contentDescription = "Lyrics edited" },
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = colors.primary, modifier = Modifier.size(13.dp))
@@ -1832,17 +1951,26 @@ class LyricsPreviewActivity : ComponentActivity() {
     @Composable
     private fun voiceTagColors(tag: LyricsVoiceEdit.VoiceTag): Pair<Color, Color> {
         val colors = MaterialTheme.colorScheme
-        val tones = LocalAppTones.current
         val isDark = colors.background.luminance() < 0.5f
         return when (tag) {
-            LyricsVoiceEdit.VoiceTag.V1 -> colors.primary to colors.onPrimary
-            LyricsVoiceEdit.VoiceTag.V2 -> tones.infoContainer to tones.info
-            LyricsVoiceEdit.VoiceTag.V3 -> tones.violetContainer to tones.violet
-            LyricsVoiceEdit.VoiceTag.V4 -> tones.warningContainer to tones.warning
-            LyricsVoiceEdit.VoiceTag.V5 -> colors.secondary to colors.onSecondary
-            LyricsVoiceEdit.VoiceTag.GP -> tones.successContainer to tones.success
-            LyricsVoiceEdit.VoiceTag.BG -> tones.pinkContainer to tones.pink
+            LyricsVoiceEdit.VoiceTag.V1 -> Color(0xFF121212) to Color(0xFFFFFFFF)
+            LyricsVoiceEdit.VoiceTag.V2 -> Color(0xFFFFFFFF) to Color(0xFF121212)
+            LyricsVoiceEdit.VoiceTag.V3 -> Color(0xFF1E6BE3) to Color(0xFFFFFFFF)
+            LyricsVoiceEdit.VoiceTag.V4 -> Color(0xFFF4C419) to Color(0xFF1A1600)
+            LyricsVoiceEdit.VoiceTag.V5 -> Color(0xFF8B3DFF) to Color(0xFFFFFFFF)
+            LyricsVoiceEdit.VoiceTag.GP -> Color(0xFF1FA64C) to Color(0xFFFFFFFF)
+            LyricsVoiceEdit.VoiceTag.BG -> Color(0xFFE03131) to Color(0xFFFFFFFF)
             LyricsVoiceEdit.VoiceTag.NONE -> if (isDark) Color(0xFF45484C) to Color(0xFFD6D9DE) else Color(0xFFDFE2E6) to Color(0xFF52565B)
+        }
+    }
+
+    @Composable
+    private fun voiceTagBorder(tag: LyricsVoiceEdit.VoiceTag): BorderStroke? {
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        return when {
+            tag == LyricsVoiceEdit.VoiceTag.V1 && isDark -> BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
+            tag == LyricsVoiceEdit.VoiceTag.V2 && !isDark -> BorderStroke(1.dp, Color.Black.copy(alpha = 0.18f))
+            else -> null
         }
     }
 
@@ -1866,6 +1994,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             onClick = onClick,
             shape = CircleShape,
             color = bg,
+            border = voiceTagBorder(tag),
             modifier = modifier.size(26.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -2344,12 +2473,12 @@ class LyricsPreviewActivity : ComponentActivity() {
                         Surface(
                             onClick = {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                discardEdits()
+                                undoLastEdit()
                             },
                             shape = CircleShape,
                             color = colors.errorContainer,
                             shadowElevation = 4.dp,
-                            modifier = Modifier.size(32.dp).semantics { contentDescription = "Discard changes" },
+                            modifier = Modifier.size(32.dp).semantics { contentDescription = "Undo last change" },
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -2708,6 +2837,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                             enabled = hasSel,
                             shape = CircleShape,
                             color = bg,
+                            border = voiceTagBorder(tag),
                             modifier = Modifier.size(26.dp).alpha(rowAlpha),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -2742,7 +2872,21 @@ class LyricsPreviewActivity : ComponentActivity() {
                     // Slider do M3 Expressive em passos de 50 ms: o meio é "sem ajuste"
                     Slider(
                         value = offsetMs.toFloat(),
-                        onValueChange = { v -> setOffset(Math.round(v / STEP) * STEP) },
+                        onValueChange = { v ->
+                            if (!timingDragging) {
+                                timingDragging = true
+                                pushUndoSnapshot()
+                            }
+                            setOffset(Math.round(v / STEP) * STEP)
+                        },
+                        onValueChangeFinished = {
+                            timingDragging = false
+                            val top = undoStack.lastOrNull()
+                            if (top != null && top.offsetMs == offsetMs && top.voiceEdits == voiceEdits && top.bgVoiceEdits == bgVoiceEdits) {
+                                undoStack = undoStack.dropLast(1)
+                            }
+                            if (!hasPendingEdits) undoStack = emptyList()
+                        },
                         valueRange = (-maxOffset).toFloat()..maxOffset.toFloat(),
                         modifier = Modifier.weight(1f).height(34.dp).padding(horizontal = 4.dp).semantics { contentDescription = "Lyrics timing" },
                     )

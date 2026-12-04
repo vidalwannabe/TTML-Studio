@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
@@ -16,6 +17,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -23,10 +33,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -35,21 +47,26 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -57,14 +74,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.DownloadMode
 import com.vidal.ttmldownloader.download.DownloadService
@@ -485,7 +507,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleGroupOpen(key: String) {
-        val opened = library.toggleOpen(key)
+        val (opened, nextTree) = library.toggleOpenInTree(tree, key)
         if (opened) {
             fun findShown(nodes: List<Library.GroupNode>): List<Track>? {
                 for (n in nodes) {
@@ -494,9 +516,9 @@ class MainActivity : ComponentActivity() {
                 }
                 return null
             }
-            findShown(tree)?.let { InfoJob.reader?.prioritize(it) }
+            findShown(nextTree)?.let { InfoJob.reader?.prioritize(it) }
         }
-        rebuildList()
+        tree = nextTree
     }
 
     // ---------------------------------------------------------------- seleção, download e exclusão
@@ -681,7 +703,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openPreview(t: Track, follow: Boolean = false) {
-        if (t.ttmlId != null && t.lrcId != null) {
+        val count = (if (t.hasEmbedded) 1 else 0) + (if (t.ttmlId != null) 1 else 0) + (if (t.lrcId != null) 1 else 0)
+        if (count > 1) {
             lyricsPickTarget = t to follow
         } else {
             lyricsPickTarget = null
@@ -756,8 +779,13 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = lyricsPickTarget != null) { lyricsPickTarget = null }
 
         LaunchedEffect(Unit) {
+            var initialized = false
             snapshotFlow { query }
                 .collectLatest { q ->
+                    if (!initialized) {
+                        initialized = true
+                        return@collectLatest
+                    }
                     if (q.trim() == library.query) return@collectLatest
                     var snapTracks = allTracks
                     var snapFilters = filterList
@@ -776,6 +804,7 @@ class MainActivity : ComponentActivity() {
                     filterCounts = result.second
                     searching = library.query.isNotEmpty()
                     listResetTick++
+                    listState.scrollToItem(0)
                 }
         }
 
@@ -813,6 +842,22 @@ class MainActivity : ComponentActivity() {
 
         val scanning = scanState.running || deleting || settling
         val lyricsDone = remember(allTracks, renderTick) { allTracks.all { it.lyricsRead } }
+        val scope = rememberCoroutineScope()
+        val density = LocalDensity.current
+        val view = LocalView.current
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val dockGap = with(density) { dockHeightPx.toDp() }
+        val scrollTopBottom by animateDpAsState(
+            targetValue = if (dockHeightPx > 0) dockGap + 8.dp else navBottom + 16.dp,
+            animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+            label = "scroll top bottom",
+        )
+        val showScrollToTop by remember {
+            derivedStateOf {
+                listState.canScrollBackward &&
+                    (listState.firstVisibleItemIndex > 1 || (listState.firstVisibleItemIndex == 1 && listState.firstVisibleItemScrollOffset > 120))
+            }
+        }
 
         Box(Modifier.fillMaxSize().background(surfaces.screen)) {
             TrackList(
@@ -827,6 +872,7 @@ class MainActivity : ComponentActivity() {
                 selectedKeys = selectedKeys,
                 filtered = library.narrowed,
                 byTags = byTags,
+                effectiveSort = library.effectiveSort,
                 canSelect = !jobState.running,
                 renderTick = renderTick,
                 listResetTick = listResetTick,
@@ -877,6 +923,35 @@ class MainActivity : ComponentActivity() {
 
             // Faixa opaca atrás da barra de status (a linha do nome do app passa por baixo dela)
             Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(surfaces.screen).zIndex(3f))
+
+            AnimatedVisibility(
+                visible = showScrollToTop && folders.isNotEmpty() && reportCat == null && lyricsPickTarget == null,
+                enter = fadeIn(tween(150)) + scaleIn(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), initialScale = 0.8f),
+                exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.8f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = scrollTopBottom)
+                    .zIndex(2.5f),
+            ) {
+                Surface(
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        scope.launch {
+                            if (listState.firstVisibleItemIndex > 12) listState.scrollToItem(12)
+                            listState.animateScrollToItem(0)
+                        }
+                    },
+                    shape = CircleShape,
+                    color = colors.secondaryContainer,
+                    contentColor = colors.onSecondaryContainer,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.size(44.dp).semantics { contentDescription = "Scroll to top" },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(painterResource(R.drawable.ic_arrow_up), contentDescription = null, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
 
             DownloadDock(
                 hasFolders = folders.isNotEmpty(),
