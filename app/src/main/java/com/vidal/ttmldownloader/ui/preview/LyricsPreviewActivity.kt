@@ -1283,6 +1283,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         if (askReplace) {
             val backup = prefs.getBoolean("backup", false)
             val clean = askReplaceClean
+            val fmt = if (prefs.getBoolean("apple", false)) "Apple Music format" else "standard TTML"
             ConfirmDialog(
                 title = when {
                     clean -> "Clean download lyrics?"
@@ -1290,11 +1291,11 @@ class LyricsPreviewActivity : ComponentActivity() {
                     else -> "Download lyrics?"
                 },
                 text = when {
-                    clean && hasFileNow -> "This downloads fresh lyrics as they came from the source and replaces $lyricsName, without applying any fixes other than converting between standard and Apple Music format" +
-                        (if (backup) ". Replaced lyrics go to the old_lyrics folder." else ". If nothing is found, the current lyrics stay.")
-                    clean -> "This downloads fresh lyrics for this song as they came from the source, without applying any fixes other than converting between standard and Apple Music format."
-                    hasFileNow -> "This downloads lyrics again and replaces $lyricsName only if sync and voices aren't worse, keeping missing voices, translations and uncensored words" +
-                        (if (backup) ". Replaced lyrics go to the old_lyrics folder." else ". If nothing is found, the current lyrics stay.")
+                    clean && hasFileNow -> "This downloads fresh lyrics straight from the source, replaces the current file, and converts them to $fmt if needed." +
+                        (if (backup) " Replaced lyrics go to the old_lyrics folder." else " If nothing is found, the current lyrics stay.")
+                    clean -> "This downloads fresh lyrics straight from the source and converts them to $fmt if needed."
+                    hasFileNow -> "This downloads new lyrics and replaces the current file if sync and voices aren't worse, keeping or adding voices, translations, and uncensored words, and converts them to $fmt if needed." +
+                        (if (backup) " Replaced lyrics go to the old_lyrics folder." else " If nothing is found, the current lyrics stay.")
                     else -> "This downloads lyrics for this song and fixes censored words using LRCLIB when available."
                 },
                 confirm = if (clean) "Clean download" else "Download",

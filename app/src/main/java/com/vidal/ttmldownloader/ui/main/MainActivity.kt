@@ -503,7 +503,7 @@ class MainActivity : ComponentActivity() {
                 done()
                 return@loadAsync
             }
-            for (t in r.reread.filter { it.coverId == null }.distinctBy { it.albumKey }) covers.forget(t.albumKey, null)
+            covers.forgetAll(r.reread.asSequence().filter { it.coverId == null }.map { it.albumKey }.distinct().map { it to null }.toList())
             if (!settling) {
                 val snapshot = Job.tracksSnapshot()
                 val filtersSnap = filterList
@@ -901,7 +901,16 @@ class MainActivity : ComponentActivity() {
             lastInfoRender = now
             if (library.effectiveSort == Sort.MISSING) library.invalidate()
             if (library.slowFilter || library.effectiveSort == Sort.MISSING) rebuildList() else renderTick++
-            recountChips()
+            val tracksSnap = allTracks
+            val filtersSnap = filterList
+            val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                library.counts(tracksSnap, filtersSnap)
+            }
+            if (allTracks === tracksSnap && filterList === filtersSnap) {
+                filterCounts = built
+            } else {
+                recountChips()
+            }
         }
 
         LaunchedEffect(jobState.trackTick) {
@@ -1190,7 +1199,7 @@ class MainActivity : ComponentActivity() {
                 title = { Text("How should songs be grouped?") },
                 text = {
                     Text(
-                        "Use MediaStore: songs are grouped by the artist and album tags of each file, read from Android's music index. The app asks for access to your music.\n\n" +
+                        "Organize with MediaStore: songs are grouped by the artist and album tags of each file, read from Android's music index. The app asks for access to your music.\n\n" +
                             "By folders: each folder is one group. The app doesn't use MediaStore or ask for more access.\n\n" +
                             "You can change this anytime in Settings › Music folders.",
                     )
@@ -1209,7 +1218,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         shapes = ButtonDefaults.shapes(),
-                    ) { Text("Use MediaStore") }
+                    ) { Text("Organize with MediaStore") }
                 },
                 dismissButton = {
                     TextButton(

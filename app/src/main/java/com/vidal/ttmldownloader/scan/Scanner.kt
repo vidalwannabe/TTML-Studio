@@ -170,13 +170,18 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
     private fun alternate(files: List<Entry>, base: String, audioBases: Set<String>, exts: List<String>, near: List<String>): Entry? {
         for (ext in exts) files.firstOrNull { it.name.equals(base + ext, ignoreCase = true) }?.let { return it }
         val baseLower = base.lowercase()
-        return files.filter { f ->
-            val stem = f.name.substringBeforeLast('.').lowercase()
-            f.name.startsWith("$base.", ignoreCase = true) && near.any { f.name.endsWith(it, ignoreCase = true) } &&
-                stem !in audioBases &&
-                audioBases.none { other -> other != baseLower && stem.startsWith("$other.") } &&
-                f.name.length > base.length + 1
-        }.minByOrNull { it.name.length }
+        var best: Entry? = null
+        for (f in files) {
+            val n = f.name
+            if (n.length <= base.length + 1 || n[base.length] != '.') continue
+            if (best != null && n.length >= best.name.length) continue
+            if (!n.startsWith(base, ignoreCase = true)) continue
+            if (near.none { n.endsWith(it, ignoreCase = true) }) continue
+            val stem = n.substringBeforeLast('.').lowercase()
+            if (stem in audioBases || audioBases.any { other -> other != baseLower && stem.startsWith("$other.") }) continue
+            best = f
+        }
+        return best
     }
 
     /** Lê uma pasta (ou usa a cópia guardada) e desce nas subpastas. Devolve false se faltar cache. */

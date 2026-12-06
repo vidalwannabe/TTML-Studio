@@ -51,15 +51,33 @@ class Library {
 
     private val lock = Any()
 
+    private class ViewSnap(
+        val effectiveSort: Sort,
+        val activeKeys: Set<String>,
+        val slowFilter: Boolean,
+        val narrowed: Boolean,
+    )
+
+    @Volatile
+    private var viewSnap = ViewSnap(Sort.ALBUM, setOf(Filter.ALL.key), false, false)
+
+    private fun refreshSnapLocked() {
+        val effSort = if (byTags && sort == Sort.ARTIST) Sort.ALBUM else sort
+        val keys = if (multi.isEmpty()) setOf(filter.key) else multi.mapTo(LinkedHashSet()) { it.key }
+        val slow = filter.slow || multi.any { it.slow }
+        val isNarrowed = filter.key != Filter.ALL.key || multi.isNotEmpty() || normQuery.isNotEmpty()
+        viewSnap = ViewSnap(effSort, keys, slow, isNarrowed)
+    }
+
     /**
      * Ordem usada de fato: com a lista por artista, a opção Artist some do menu e, se era a
      * escolhida, a lista fica por nome (a preferência guardada não muda).
      */
-    val effectiveSort: Sort get() = synchronized(lock) { if (byTags && sort == Sort.ARTIST) Sort.ALBUM else sort }
+    val effectiveSort: Sort get() = viewSnap.effectiveSort
 
-    val activeKeys: Set<String> get() = synchronized(lock) { if (multi.isEmpty()) setOf(filter.key) else multi.map { it.key }.toSet() }
-    val slowFilter: Boolean get() = synchronized(lock) { filter.slow || multi.any { it.slow } }
-    val narrowed: Boolean get() = synchronized(lock) { filter.key != Filter.ALL.key || multi.isNotEmpty() || normQuery.isNotEmpty() }
+    val activeKeys: Set<String> get() = viewSnap.activeKeys
+    val slowFilter: Boolean get() = viewSnap.slowFilter
+    val narrowed: Boolean get() = viewSnap.narrowed
 
     private val expanded = mutableSetOf<String>()
     private val searchClosed = mutableSetOf<String>()
@@ -139,6 +157,7 @@ class Library {
         // Pesquisa nova: reseta os estados manuais da busca
         searchClosed.clear()
         searchOpened.clear()
+        refreshSnapLocked()
         true
     }
 
@@ -147,6 +166,7 @@ class Library {
         filter = f
         multi = m
         multiGrouped = if (m.isEmpty()) emptyList() else m.groupBy { it.group }.values.map { it.toList() }
+        refreshSnapLocked()
         true
     }
 
@@ -154,6 +174,7 @@ class Library {
         if (s == sort && asc == ascending) return@synchronized false
         sort = s
         ascending = asc
+        refreshSnapLocked()
         true
     }
 
@@ -162,6 +183,7 @@ class Library {
         byTags = v
         Track.useTags = v
         version++
+        refreshSnapLocked()
         true
     }
 
@@ -169,6 +191,7 @@ class Library {
         byTags = v
         Track.useTags = v
         version++
+        refreshSnapLocked()
     }
 
     fun keyOf(t: Track) = t.key

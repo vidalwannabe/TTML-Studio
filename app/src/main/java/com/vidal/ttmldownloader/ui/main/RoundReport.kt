@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +94,7 @@ internal fun RoundReportContent(
     val surfaces = LocalAppSurfaces.current
     val motion = MaterialTheme.motionScheme
     val view = LocalView.current
+    val coverVersion by CoverLoader.version.collectAsState()
 
     val c = jobState.counts
     val (badgeIcon, badgeBg, badgeFg) = if (c.errors > 0) {
@@ -338,7 +340,7 @@ internal fun RoundReportContent(
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        TrackCover(t, byTags, covers, size = 36.dp, corner = 8.dp)
+                                        TrackCover(t, byTags, covers, size = 36.dp, corner = 8.dp, coverVersion = coverVersion)
                                         Spacer(Modifier.width(10.dp))
                                         Column(Modifier.weight(1f)) {
                                             Text(

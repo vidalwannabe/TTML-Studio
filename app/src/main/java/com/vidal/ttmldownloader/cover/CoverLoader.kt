@@ -185,6 +185,21 @@ class CoverLoader(context: Context, private val sizePx: Int) {
      * Android releu a música e a capa embutida pode ter mudado).
      */
     fun forget(key: String, coverId: String?) {
+        forgetLocked(key, coverId)
+        _version.update { it + 1 }
+    }
+
+    /** Esquece várias capas de uma vez e emite apenas uma notificação para a interface. */
+    fun forgetAll(items: Iterable<Pair<String, String?>>) {
+        var any = false
+        for ((key, coverId) in items) {
+            forgetLocked(key, coverId)
+            any = true
+        }
+        if (any) _version.update { it + 1 }
+    }
+
+    private fun forgetLocked(key: String, coverId: String?) {
         val prefix = "$key|${coverId ?: ""}|"
         val toRemove = (synchronized(knownKeys) { knownKeys.filter { it.startsWith(prefix) } } + cacheKey(key, coverId)).distinct()
         for (k in toRemove) {
@@ -200,7 +215,6 @@ class CoverLoader(context: Context, private val sizePx: Int) {
                 inFlight.remove(k, lock)
             }
         }
-        _version.update { it + 1 }
     }
 
     private fun embedded(tree: Uri, trackId: String): Bitmap? {

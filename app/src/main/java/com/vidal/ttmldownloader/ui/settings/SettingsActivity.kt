@@ -184,7 +184,7 @@ class SettingsActivity : ComponentActivity() {
 
     /** Resposta ao pedido de acesso às músicas ("Use MediaStore"). Negado: a chave volta a desligar. */
     private val tagsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (!ok) toast("Use MediaStore needs access to your music files.")
+        if (!ok) toast("Organize with MediaStore needs access to your music files.")
         byTags = ok
         commit()
     }
@@ -401,11 +401,11 @@ class SettingsActivity : ComponentActivity() {
                             lyricsType = typeValues[i]; commit()
                         }
                     }
-                    item { SwitchRow("Download and replace", force, it, AnnotatedString("Replace existing lyrics in every case instead of skipping them.")) { v -> force = v; commit() } }
+                    item { SwitchRow("Download and replace", force, it, AnnotatedString("Replaces existing lyrics instead of skipping them. Fills in missing details (voices, uncensored words) and converts them according to the format setting.")) { v -> force = v; commit() } }
                     item {
                         SwitchRow(
                             "Clean download", cleanDownload, it,
-                            AnnotatedString("Adds a button next to Download. Downloads fresh lyrics as they came from the source, without applying any fixes other than converting between standard and Apple Music format."),
+                            AnnotatedString("Adds a button next to Download. Downloads fresh lyrics straight from the source, only converting them according to the format setting."),
                         ) { v -> cleanDownload = v; commit() }
                     }
                     // Backup vale quando "Download and replace" ou "Clean download" está ligado
@@ -749,10 +749,10 @@ class SettingsActivity : ComponentActivity() {
             // Cartão próprio no mesmo grupo das pastas (como lrc.red e LRCLIB em Sources)
             item { shapes ->
                 SwitchRow(
-                    "Use MediaStore",
+                    "Organize with MediaStore",
                     byTags,
                     shapes,
-                    AnnotatedString("Group the list by the artist and album tags of your songs, read from Android's music index (MediaStore). Off: one group per folder."),
+                    AnnotatedString("Group the list by artist and album tags. Off: one group per folder."),
                 ) { on ->
                     if (on && !TagIndex.granted(this@SettingsActivity)) tagsPermission.launch(TagIndex.permission())
                     else { byTags = on; commit() }
@@ -835,16 +835,13 @@ class SettingsActivity : ComponentActivity() {
             onDismissRequest = { close(); switchNowPlaying(false) },
             title = { Text("Allow notification access") },
             text = {
-                Text("Android only shares what other apps are playing with apps that have notification access. TTML Studio doesn't read your notifications.\n\nIf Android says the setting is restricted, open App info, tap ⋮ and choose Allow restricted settings, then try again.")
+                Text("Android only shares what other apps are playing with apps that have notification access. TTML Studio doesn't read your notifications.")
             },
             confirmButton = {
                 TextButton(onClick = { close(); npPending = true; NowPlaying.openSettings(this) }, shapes = ButtonDefaults.shapes()) { Text("Open settings") }
             },
             dismissButton = {
-                Row {
-                    TextButton(onClick = { close(); NowPlaying.openAppInfo(this@SettingsActivity) }, shapes = ButtonDefaults.shapes()) { Text("App info") }
-                    TextButton(onClick = { close(); switchNowPlaying(false) }, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
-                }
+                TextButton(onClick = { close(); switchNowPlaying(false) }, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
             },
         )
     }

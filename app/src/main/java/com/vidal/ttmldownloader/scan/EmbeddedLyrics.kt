@@ -107,7 +107,7 @@ object EmbeddedLyrics {
             }
             when (id) {
                 "USLT", "ULT" -> uslt(data, from, dTo)?.let { u ->
-                    if (com.vidal.ttmldownloader.lyrics.LrcInfo.of(u).sync != com.vidal.ttmldownloader.lyrics.Sync.NONE) {
+                    if (looksSynced(u)) {
                         if (syncedUslt == null) syncedUslt = u
                     } else if (plain == null) {
                         plain = u

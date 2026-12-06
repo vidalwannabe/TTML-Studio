@@ -106,13 +106,23 @@ internal fun rememberNowPlayingCardState(
     renderTick: Long,
 ): NowPlayingCardState {
     var dismissedKey by remember { mutableStateOf<String?>(null) }
+    var lastMatchedKey by remember { mutableStateOf<String?>(null) }
+    var lastMatchedTracks by remember { mutableStateOf<List<Track>?>(null) }
     val matched by produceState<Track?>(initialValue = null, nowPlaying?.key, tracks, renderTick) {
         val np = nowPlaying
         if (np == null || tracks.isEmpty()) {
+            lastMatchedKey = null
+            lastMatchedTracks = null
             value = null
             return@produceState
         }
-        value = withContext(Dispatchers.Default) { NowPlaying.match(np, tracks) }
+        if (value != null && lastMatchedKey == np.key && lastMatchedTracks === tracks) {
+            return@produceState
+        }
+        val found = withContext(Dispatchers.Default) { NowPlaying.match(np, tracks) }
+        lastMatchedKey = np.key
+        lastMatchedTracks = tracks
+        value = found
     }
     LaunchedEffect(nowPlaying?.key) {
         if (nowPlaying != null && nowPlaying.key != dismissedKey) dismissedKey = null

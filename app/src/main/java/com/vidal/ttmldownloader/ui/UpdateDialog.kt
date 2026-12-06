@@ -25,7 +25,7 @@ fun UpdateDialog() {
     AlertDialog(
         onDismissRequest = { Updater.later() },
         title = { Text("Update available") },
-        text = { Text("Version ${o.release.version} is available (you have ${o.current}). Download and install it now?") },
+        text = { Text("Version ${o.release.version} is available (you have ${o.current}).") },
         confirmButton = {
             TextButton(onClick = { Updater.accept(activity) }, shapes = ButtonDefaults.shapes()) { Text("Update") }
         },

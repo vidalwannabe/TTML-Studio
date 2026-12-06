@@ -274,6 +274,7 @@ internal fun TrackList(
     val topDp = with(density) { topPaddingPx.toDp() }
     val bottomDp = with(density) { bottomPaddingPx.toDp() }
     val selecting = selectedKeys.isNotEmpty()
+    val coverVersion by CoverLoader.version.collectAsState()
     val npState = rememberNowPlayingCardState(nowPlaying, allTracks, renderTick)
 
     var curtain by remember { mutableStateOf<ActiveCurtain?>(null) }
@@ -554,6 +555,7 @@ internal fun TrackList(
                             byTags = byTags,
                             canSelect = canSelect,
                             renderTick = renderTick,
+                            coverVersion = coverVersion,
                             covers = covers,
                             overrideTopGapPx = overrideTopGapPx,
                             onToggleOpen = ::handleToggleOpen,
@@ -577,6 +579,7 @@ internal fun TrackList(
                                 byTags = byTags,
                                 canSelect = canSelect,
                                 renderTick = renderTick,
+                                coverVersion = coverVersion,
                                 covers = covers,
                                 overrideTopGapPx = null,
                                 onToggleOpen = ::handleToggleOpen,
@@ -813,6 +816,7 @@ private fun RenderFlatRow(
     byTags: Boolean,
     canSelect: Boolean,
     renderTick: Long,
+    coverVersion: Long,
     covers: CoverLoader,
     overrideTopGapPx: Float?,
     onToggleOpen: (String) -> Unit,
@@ -835,6 +839,7 @@ private fun RenderFlatRow(
             byTags = byTags,
             canSelect = canSelect,
             renderTick = renderTick,
+            coverVersion = coverVersion,
             covers = covers,
             onToggleOpen = { onToggleOpen(item.row.key) },
             onToggleGroup = { onToggleGroup(item.row.tracks) },
@@ -973,6 +978,7 @@ private fun GroupRow(
     byTags: Boolean,
     canSelect: Boolean,
     renderTick: Long,
+    coverVersion: Long,
     covers: CoverLoader,
     onToggleOpen: () -> Unit,
     onToggleGroup: () -> Unit,
@@ -1069,7 +1075,7 @@ private fun GroupRow(
             colors = groupItemColors(cardBg),
             contentPadding = PaddingValues(start = 10.dp, top = vPad, end = 12.dp, bottom = vPad),
             verticalAlignment = Alignment.CenterVertically,
-            leadingContent = { TrackCover(first, byTags, covers, size = coverSize, corner = coverCorner) },
+            leadingContent = { TrackCover(first, byTags, covers, size = coverSize, corner = coverCorner, coverVersion = coverVersion) },
             supportingContent = {
                 Column {
                     Text(
@@ -1490,12 +1496,11 @@ private fun songTitle(t: Track): AnnotatedString {
 }
 
 @Composable
-internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp, corner: Dp) {
+internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp, corner: Dp, coverVersion: Long = 0L) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
     val key = t.albumKey
     val coverId = t.coverId
-    val coverVersion by CoverLoader.version.collectAsState()
     val shape = remember(corner) { RoundedCornerShape(corner) }
     val cached = remember(key, coverId, coverVersion) { covers.cached(key, coverId) }
     if (cached != null) {
