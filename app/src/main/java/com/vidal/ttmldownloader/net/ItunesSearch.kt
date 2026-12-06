@@ -104,24 +104,26 @@ class ItunesSearch(
             }
         }
 
+        private fun JSONObject.optStr(k: String): String? =
+            if (isNull(k)) null else optString(k).takeIf { it.isNotBlank() }
+
         fun parseTracks(body: String): List<ItunesTrack> {
             val o = JSONObject(body)
             val arr = o.optJSONArray("results") ?: return emptyList()
             val out = ArrayList<ItunesTrack>(arr.length())
             for (i in 0 until arr.length()) {
                 val h = arr.optJSONObject(i) ?: continue
-                val wrapper = h.optString("wrapperType")
-                if (wrapper.isNotEmpty() && wrapper != "track") continue
+                val wrapper = h.optStr("wrapperType")
+                if (wrapper != null && wrapper != "track") continue
                 val trackId = h.optLong("trackId")
                 if (trackId <= 0L) continue
                 val collectionId = h.optLong("collectionId").takeIf { it > 0L }
-                val title = h.optString("trackName")
-                val artist = h.optString("artistName")
-                if (title.isBlank() || artist.isBlank()) continue
-                val album = h.optString("collectionName").takeIf { it.isNotBlank() }
+                val title = h.optStr("trackName") ?: continue
+                val artist = h.optStr("artistName") ?: continue
+                val album = h.optStr("collectionName")
                 val ms = h.optLong("trackTimeMillis")
                 val durationSec = if (ms > 0L) ms / 1000.0 else null
-                val explicitness = h.optString("trackExplicitness").takeIf { it.isNotBlank() }
+                val explicitness = h.optStr("trackExplicitness")
                 out += ItunesTrack(trackId, collectionId, title, artist, album, durationSec, explicitness)
             }
             return out
@@ -133,15 +135,14 @@ class ItunesSearch(
             val out = ArrayList<ItunesAlbum>(arr.length())
             for (i in 0 until arr.length()) {
                 val h = arr.optJSONObject(i) ?: continue
-                val wrapper = h.optString("wrapperType")
-                if (wrapper.isNotEmpty() && wrapper != "collection") continue
+                val wrapper = h.optStr("wrapperType")
+                if (wrapper != null && wrapper != "collection") continue
                 val collectionId = h.optLong("collectionId")
                 if (collectionId <= 0L) continue
-                val name = h.optString("collectionName")
-                val artist = h.optString("artistName")
-                if (name.isBlank() || artist.isBlank()) continue
+                val name = h.optStr("collectionName") ?: continue
+                val artist = h.optStr("artistName") ?: continue
                 val trackCount = h.optLong("trackCount").toInt()
-                val explicitness = h.optString("collectionExplicitness").takeIf { it.isNotBlank() }
+                val explicitness = h.optStr("collectionExplicitness")
                 out += ItunesAlbum(collectionId, name, artist, trackCount, explicitness)
             }
             return out

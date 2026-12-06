@@ -302,7 +302,10 @@ internal fun DownloadDock(
                                     selectedCount = shownSelected,
                                     showClean = showClean,
                                     nf = nf,
-                                    onDownloadClick = { if (effRunning) onStopDownload() else onStartDownload() },
+                                    onDownloadClick = {
+                                        if (effRunning) onStopDownload()
+                                        else if (!(jobState.finished && !jobState.running)) onStartDownload()
+                                    },
                                     onCleanClick = onStartCleanDownload,
                                     onPauseClick = onTogglePause,
                                     onDeleteClick = onDeleteLyrics,

@@ -33,20 +33,20 @@ class Library {
         }
     }
 
-    var filter: Filter = Filter.ALL
+    @Volatile var filter: Filter = Filter.ALL
         private set
-    var multi: List<Filter> = emptyList()
+    @Volatile var multi: List<Filter> = emptyList()
         private set
-    private var multiGrouped: List<List<Filter>> = emptyList()
-    var query: String = ""
+    @Volatile private var multiGrouped: List<List<Filter>> = emptyList()
+    @Volatile var query: String = ""
         private set
-    private var normQuery: String = ""
+    @Volatile private var normQuery: String = ""
 
-    var sort: Sort = Sort.ALBUM
+    @Volatile var sort: Sort = Sort.ALBUM
         private set
-    var ascending: Boolean = true
+    @Volatile var ascending: Boolean = true
         private set
-    var byTags: Boolean = false
+    @Volatile var byTags: Boolean = false
         private set
 
     private val lock = Any()
@@ -55,11 +55,11 @@ class Library {
      * Ordem usada de fato: com a lista por artista, a opção Artist some do menu e, se era a
      * escolhida, a lista fica por nome (a preferência guardada não muda).
      */
-    val effectiveSort: Sort get() = if (byTags && sort == Sort.ARTIST) Sort.ALBUM else sort
+    val effectiveSort: Sort get() = synchronized(lock) { if (byTags && sort == Sort.ARTIST) Sort.ALBUM else sort }
 
-    val activeKeys: Set<String> get() = if (multi.isEmpty()) setOf(filter.key) else multi.map { it.key }.toSet()
-    val slowFilter: Boolean get() = filter.slow || multi.any { it.slow }
-    val narrowed: Boolean get() = filter.key != Filter.ALL.key || multi.isNotEmpty() || normQuery.isNotEmpty()
+    val activeKeys: Set<String> get() = synchronized(lock) { if (multi.isEmpty()) setOf(filter.key) else multi.map { it.key }.toSet() }
+    val slowFilter: Boolean get() = synchronized(lock) { filter.slow || multi.any { it.slow } }
+    val narrowed: Boolean get() = synchronized(lock) { filter.key != Filter.ALL.key || multi.isNotEmpty() || normQuery.isNotEmpty() }
 
     private val expanded = mutableSetOf<String>()
     private val searchClosed = mutableSetOf<String>()
@@ -304,8 +304,21 @@ class Library {
      */
     fun leadTracks(all: List<Track>, n: Int): List<Track> = synchronized(lock) {
         regroup(all)
-        val groups = if (byTags) artistGroups.map { it.first.value } else albumGroups.map { it.value }
-        groups.asSequence().filter { g -> g.any { matchesLocked(it) } }.take(n).map { it.first() }.toList()
+        if (byTags) {
+            searchRanked().asSequence()
+                .mapNotNull { (_, albumsInside) ->
+                    albumRanked(albumsInside).asSequence()
+                        .mapNotNull { (_, songs) -> songs.firstOrNull { matchesLocked(it) } }
+                        .firstOrNull()
+                }
+                .take(n)
+                .toList()
+        } else {
+            albumGroups.asSequence()
+                .mapNotNull { (_, songs) -> songs.firstOrNull { matchesLocked(it) } }
+                .take(n)
+                .toList()
+        }
     }
 
     /**
@@ -371,7 +384,7 @@ class Library {
             } else {
                 when {
                     group.first().artistSort.contains(normQuery) -> 0
-                    albumsInside.any { it.value.first().albumSort.contains(normQuery) } -> 1
+                    matchedAlbums.any { it.row.tracks.first().albumSort.contains(normQuery) } -> 1
                     else -> 2
                 }
             }

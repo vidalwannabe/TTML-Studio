@@ -1425,9 +1425,68 @@ private fun testZarzAndItunes() {
     }
 }
 
+private fun testCoronaFixes() {
+    section("Correções da lista Corona")
+    test("TtmlStandard: preserva prefixo <tt:tt>, detecta UNTIMED com namespace Apple e pai sem end") {
+        val prefixed = """<tt:tt xmlns:tt="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><tt:body><tt:div begin="00:00:05.000" end="00:00:10.000"><tt:p begin="00:00:01.000" end="00:00:02.000">Bright morning light</tt:p></tt:div></tt:body></tt:tt>"""
+        val apple = TtmlStandard.toApple(prefixed)
+        yes(apple.contains("<tt:tt ") && !apple.contains("<tt xmlns"), "não deve corromper <tt:tt> para <tt")
+
+        val appleUntimed = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="None"><body><div><p>Only plain sample</p></div></body></tt>"""
+        eq(TtmlStandard.layout(appleUntimed), TtmlStandard.Layout.UNTIMED)
+
+        val relNoParentEnd = """<tt xmlns="http://www.w3.org/ns/ttml"><body><div begin="00:00:10.000"><p begin="00:00:01.000" end="00:00:03.000">Open sky</p></div></body></tt>"""
+        eq(TtmlStandard.layout(relNoParentEnd), TtmlStandard.Layout.RELATIVE)
+    }
+    test("TtmlPrep: preserva &#39; em texto e remove entidades numéricas ilegais XML 1.0") {
+        val raw = "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><div><p begin='00:01.000' end='00:02.000'>It&#39;s&#7;&#x0B; clear now</p></div></body></tt>"
+        val prep = TtmlPrep.prepare(raw)
+        yes(prep.contains("It&#39;s clear now") && !prep.contains("&#7;") && !prep.contains('\u0007') && !prep.contains('\u000B'), "&#39; mantido e entidades ilegais removidas")
+    }
+    test("Timeline e Shift: 4 partes hh:mm:ss:ff, dueto simultâneo e overflow decimal") {
+        val frameLrc = "[01:02:03:25]First cue\n[01:02:05:10]Second cue\n"
+        val lines = LyricsTimeline.parseText("a.lrc", frameLrc)
+        eq(lines.size, 2)
+        eq(lines[0].startMs, 3723250L)
+        val shifted = LyricsShift.shiftLrc(frameLrc, 1000)
+        yes(shifted.contains("[01:02:04:25]"), "shift preserva hh:mm:ss:ff")
+
+        val duet = "[00:10.00]v1:Left singer line\n[00:10.00]v2:Right singer line\n"
+        val duetLines = LyricsTimeline.parseText("a.lrc", duet)
+        eq(duetLines.size, 2, "dueto simultâneo não vira tradução")
+        eq(LyricsShift.formatLike("12.1234567890s", 12.25, 100), "12.250000s")
+    }
+    test("WordLrc: decodifica escapes \\n e \\\\ sem corromper e aceita lista indentada") {
+        val yaml = "lines:\n  - text: First\\\\nSecond\n    start_ms: 1000\n    end_ms: 2500\n    words:\n    - text: \"First\\\\n\"\n      start_ms: 1000\n    - text: Second\n      start_ms: 1500\n"
+        val parsed = WordLrc.parse(yaml)!!
+        eq(parsed.size, 1)
+        eq(parsed[0].words.size, 2)
+        yes(parsed[0].text.contains("\\n"), "barra dupla vira literal \\n em vez de quebra de linha")
+    }
+    test("Uncensor & Merge: des-censura dentro de x-bg sem perder contexto") {
+        val doc = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div begin="00:00:10.000" end="00:00:15.000"><p begin="00:00:00.000" end="00:00:04.000" ttm:agent="v1"><span begin="00:00:00.000" end="00:00:01.000">Watch</span> <span begin="00:00:01.000" end="00:00:02.000">this</span> <span ttm:role="x-bg"><span begin="00:00:02.500" end="00:00:03.500">d***</span></span> <span begin="00:00:03.500" end="00:00:04.000">now</span></p></div></body></tt>"""
+        val res = Uncensor.apply(doc, "Watch this damn now")
+        yes(res.replaced > 0 && res.text.contains("damn") && !res.text.contains("d***"), "palavra em x-bg foi trocada")
+    }
+    test("Lrclib: valida título/artista em pickFromSearch e corrige placeholder longo") {
+        val body = """[
+            {"id":1,"trackName":"Wrong Track","artistName":"Other Band","albumName":"Other","duration":200,"syncedLyrics":"[00:10.00]Other words"},
+            {"id":2,"trackName":"Paper Lantern","artistName":"North Harbor","albumName":"Coast","duration":200,"syncedLyrics":"[00:10.00]Warm lantern glow"}
+        ]"""
+        val wrongFirst = Lrclib.pickFromSearch(body, 200.0, "Coast", title = "Paper Lantern", artist = "North Harbor")
+        eq(wrongFirst.best?.id, 2L, "rejeita resultado de outra música mesmo com duração igual")
+        yes(!Lrclib.placeholder("[01:02:05.00]Sample late line\n", 3800.0), "1h02m dentro de 3800s não é placeholder")
+    }
+    test("Tags: lê ISRC com hífens e desfaz unsync ID3v2") {
+        val raw = byteArrayOf(0xFF.toByte(), 0x00.toByte(), 0x41, 0xFF.toByte(), 0x00.toByte(), 0xFF.toByte())
+        val dec = com.vidal.ttmldownloader.scan.Tags.deunsync(raw)
+        eq(dec.toList(), listOf(0xFF.toByte(), 0x41, 0xFF.toByte(), 0xFF.toByte()))
+    }
+}
+
 fun main(args: Array<String>) {
     println("Testes do TTML Downloader no computador (código do app, sem o Android)")
-    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testZarzAndItunes(); testTimeline(); testNewFormats(); testShift(); testVoiceEdit(); testAppMark(); testFormat(); testConvert(); testMerge(); testEdgeCasesMedium()
+    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testZarzAndItunes(); testTimeline(); testNewFormats(); testShift(); testVoiceEdit(); testAppMark(); testFormat(); testConvert(); testMerge(); testEdgeCasesMedium(); testCoronaFixes()
     if ("--online" in args) { testLrclibOnline(); testLrcRedSearchOnline() } else println("\n(sem --online: pulei os pedidos reais ao LRCLIB e ao lrc.red)")
     if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
     println("\nResultado: $pass ok, $fail com falha")

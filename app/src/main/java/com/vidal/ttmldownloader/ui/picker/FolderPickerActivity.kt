@@ -142,6 +142,7 @@ class FolderPickerActivity : ComponentActivity() {
     private var opening by mutableStateOf<String?>(null)
     /** Direção da última navegação entre pastas (+1 entrou, -1 voltou, 0 abertura inicial). */
     private var navDir by mutableIntStateOf(0)
+    private var enterGen = 0L
 
     /** Seletor do Android para a pasta mãe. Cancelado sem nenhuma pasta aberta: fecha a tela. */
     private val treePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -150,7 +151,11 @@ class FolderPickerActivity : ComponentActivity() {
             if (tree == null) finish()
             return@registerForActivityResult
         }
-        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val modeFlags = r.data?.flags?.and(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            ?: (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        try {
+            contentResolver.takePersistableUriPermission(uri, modeFlags)
+        } catch (_: SecurityException) { }
         prefs.edit().putString(MusicFolder.LAST_PARENT, uri.toString()).apply()
         MusicFolder.releaseUnused(contentResolver, prefs, draft ?: emptyList())
         openTree(uri)
@@ -186,6 +191,8 @@ class FolderPickerActivity : ComponentActivity() {
     }
 
     private fun openTree(t: Uri) {
+        enterGen++
+        opening = null
         tree = t
         navDir = 0
         listings.clear(); fresh.clear(); selected = emptySet(); path.clear()
@@ -196,6 +203,8 @@ class FolderPickerActivity : ComponentActivity() {
 
     /** Volta até o nível [index] do caminho. */
     private fun go(index: Int) {
+        enterGen++
+        opening = null
         navDir = -1
         while (path.size > index + 1) path.removeAt(path.size - 1)
         load()
@@ -209,12 +218,13 @@ class FolderPickerActivity : ComponentActivity() {
         if (opening != null) return
         val t = tree ?: return
         if (listings.containsKey(s.docId)) { navDir = 1; path += Level(s.docId, s.name); load(); return }
+        val gen = ++enterGen
         opening = s.docId
         Thread {
             val cached = lister.cached(t, s.docId)
             if (cached != null) {
                 runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
+                    if (isDestroyed || gen != enterGen) return@runOnUiThread
                     opening = null
                     if (tree != t) return@runOnUiThread
                     listings[s.docId] = cached
@@ -227,7 +237,7 @@ class FolderPickerActivity : ComponentActivity() {
             val found = lister.readLevel(t, s.docId, null)
             lister.remember(t, s.docId, found)
             runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
+                if (isDestroyed || gen != enterGen) return@runOnUiThread
                 opening = null
                 if (tree != t) return@runOnUiThread
                 store(s.docId, found)

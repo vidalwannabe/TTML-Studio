@@ -30,9 +30,9 @@ object Decision {
         class Keep(val why: String) : Choice()
     }
 
-    /** Regra 5: o .lrc por palavra fica, a menos que o TTML traga mais vozes (e pelo menos 2). */
+    /** Regra 5: o .lrc por palavra fica, a menos que o TTML também seja por palavra e traga mais vozes (e pelo menos 2). */
     fun keepWordLrc(info: TtmlInfo, old: LrcInfo?): Boolean =
-        old?.sync == Sync.WORD && !(info.voiceScore > old.voiceScore && info.voiceScore >= 2)
+        old?.sync == Sync.WORD && !(info.sync == Sync.WORD && info.voiceScore > old.voiceScore && info.voiceScore >= 2)
 
     /** O LRCLIB só é consultado quando ajuda: TTML sem tempo por palavra ou com asteriscos. */
     fun needsLrclib(info: TtmlInfo): Boolean = info.sync != Sync.WORD || info.censored > 0

@@ -17,9 +17,32 @@ object LyricsShift {
 
     // ---------------------------------------------------------------- TTML
 
-    private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*"[^"]*")*)\s*(/?)>""")
-    private val BEGIN = Regex("""\bbegin="([^"]+)"""")
-    private val BEGIN_END = Regex("""\b(begin|end)="([^"]+)"""")
+    private val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
+    private val CDATA = Regex("""<!\[CDATA\[(.*?)\]\]>""", RegexOption.DOT_MATCHES_ALL)
+    private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(/?)>""")
+    private val BEGIN = Regex("""\bbegin=(?:"([^"]+)"|'([^']+)')""")
+    private val BEGIN_END = Regex("""\b(begin|end)=(?:"([^"]+)"|'([^']+)')""")
+
+    private fun maskCommentsAndCdata(text: String): String {
+        if (!text.contains("<!--") && !text.contains("<![CDATA[")) return text
+        val chars = text.toCharArray()
+        if (text.contains("<!--")) {
+            for (m in COMMENT.scan(text)) for (k in m.range) chars[k] = ' '
+        }
+        if (text.contains("<![CDATA[")) {
+            for (m in CDATA.scan(text)) {
+                val r = m.range
+                val inner = m.groups[1]!!.range
+                for (k in r.first until inner.first) chars[k] = ' '
+                for (k in inner) if (chars[k] == '<' || chars[k] == '>') chars[k] = ' '
+                for (k in (inner.last + 1)..r.last) chars[k] = ' '
+            }
+        }
+        return String(chars)
+    }
+
+    private fun attrVal(m: MatchResult?): String? =
+        m?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }?.takeIf { it.isNotEmpty() }
 
     /**
      * TTML: detecta como os tempos estão contados ([TtmlStandard.layout]) e:
@@ -39,7 +62,8 @@ object LyricsShift {
             TtmlStandard.Layout.UNKNOWN -> error("could not tell how the times are counted")
             else -> {}
         }
-        val tags = TAG.scan(text).toList()
+        val scanText = maskCommentsAndCdata(text)
+        val tags = TAG.scan(scanText).toList()
 
         // Elementos com begin que têm algum descendente com begin (só para a contagem "SAME")
         val container = BooleanArray(tags.size)
@@ -64,14 +88,15 @@ object LyricsShift {
         for ((i, m) in tags.withIndex()) {
             out.append(text, last, m.range.first)
             last = m.range.last + 1
+            val origTag = text.substring(m.range.first, m.range.last + 1)
             val (closing, _, attrs, self) = m.destructured
             if (closing.isNotEmpty()) {
                 if (remaining.size > 1) remaining.removeLast()
-                out.append(m.value)
+                out.append(origTag)
                 continue
             }
             val rem = remaining.last()
-            val b = BEGIN.find(attrs)
+            val bVal = attrVal(BEGIN.find(attrs))
             var childRem = rem
             var beginShift = 0.0
             var endShift = 0.0
@@ -81,8 +106,8 @@ object LyricsShift {
                     endShift = shiftSec
                 }
                 TtmlStandard.Layout.RELATIVE -> if (rem != 0.0) {
-                    if (b != null) {
-                        val oldB = TtmlStandard.secs(b.groupValues[1])
+                    if (bVal != null) {
+                        val oldB = TtmlStandard.secs(bVal)
                         val newB = maxOf(0.0, oldB + rem)
                         val applied = newB - oldB
                         beginShift = rem
@@ -93,10 +118,10 @@ object LyricsShift {
                     }
                 }
                 else -> if (rem != 0.0) { // SAME
-                    if (b != null && container[i] && TtmlStandard.secs(b.groupValues[1]) == 0.0) {
+                    if (bVal != null && container[i] && TtmlStandard.secs(bVal) == 0.0) {
                         endShift = rem // começa em zero e tem filhos com tempo: só o fim muda
-                    } else if (b != null) {
-                        val oldB = TtmlStandard.secs(b.groupValues[1])
+                    } else if (bVal != null) {
+                        val oldB = TtmlStandard.secs(bVal)
                         val newB = maxOf(0.0, oldB + rem)
                         val applied = newB - oldB
                         beginShift = rem
@@ -109,14 +134,15 @@ object LyricsShift {
             }
             if ((beginShift != 0.0 || endShift != 0.0) && attrs.isNotEmpty()) {
                 val newAttrs = BEGIN_END.replaceEach(attrs) { a ->
-                    val which = a.groupValues[1]; val v = a.groupValues[2]
+                    val which = a.groupValues[1]; val v = a.groupValues[2].ifEmpty { a.groupValues[3] }
+                    val quote = if (a.groupValues[2].isNotEmpty()) '"' else '\''
                     val s = if (which == "begin") beginShift else endShift
                     if (s == 0.0) a.value
-                    else "$which=\"${formatLike(v, TtmlStandard.secs(v) + s, Math.round(s * 1000))}\""
+                    else "$which=$quote${formatLike(v, TtmlStandard.secs(v) + s, Math.round(s * 1000))}$quote"
                 }
-                out.append(if (newAttrs == attrs) m.value else m.value.replaceFirst(attrs, newAttrs))
+                out.append(if (newAttrs == attrs) origTag else origTag.replaceFirst(attrs, newAttrs))
             } else {
-                out.append(m.value)
+                out.append(origTag)
             }
             if (self.isEmpty()) remaining.addLast(childRem)
         }
@@ -135,9 +161,9 @@ object LyricsShift {
         }
     }
 
-    private fun decimals(s: String): Int = if ('.' in s) s.length - s.indexOf('.') - 1 else 0
+    private fun decimals(s: String): Int = if ('.' in s) (s.length - s.indexOf('.') - 1).coerceAtMost(6) else 0
 
-    private fun pow10(d: Int): Long { var x = 1L; repeat(d) { x *= 10 }; return x }
+    private fun pow10(d: Int): Long { var x = 1L; repeat(d.coerceIn(0, 12)) { x *= 10 }; return x }
 
     /** [units] em 1/10^[d] de unidade, com a parte inteira com pelo menos [width] dígitos. */
     private fun units(units: Long, d: Int, width: Int): String {
@@ -157,16 +183,16 @@ object LyricsShift {
         val need = needed(shiftMs)
         return when {
             o.endsWith("ms") -> {
-                val d = decimals(o.dropLast(2))
+                val d = decimals(o.dropLast(2)).coerceAtMost(6)
                 units(Math.round(v * 1000 * pow10(d)), d, 1) + "ms"
             }
             o.endsWith("s") -> {
-                val d = maxOf(decimals(o.dropLast(1)), need)
+                val d = maxOf(decimals(o.dropLast(1)), need).coerceAtMost(6)
                 units(Math.round(v * pow10(d)), d, 1) + "s"
             }
             ':' in o -> {
                 val parts = o.split(":")
-                val d = maxOf(decimals(parts.last()), need)
+                val d = maxOf(decimals(parts.last()), need).coerceAtMost(6)
                 val scale = pow10(d)
                 val total = Math.round(v * scale)
                 val secPart = total % (60 * scale)
@@ -182,7 +208,7 @@ object LyricsShift {
                 }
             }
             else -> {
-                val d = maxOf(decimals(o), need)
+                val d = maxOf(decimals(o), need).coerceAtMost(6)
                 units(Math.round(v * pow10(d)), d, 1)
             }
         }
@@ -207,15 +233,15 @@ object LyricsShift {
     private fun stamp(m: MatchResult, open: Char, close: Char, shiftMs: Long): String {
         val a = m.groupValues[1]; val b = m.groupValues[2]; val c = m.groupValues[3]
         val sep = m.groupValues[4]; val frac = m.groupValues[5]
-        val hasHours = c.isNotEmpty() && sep == "."
+        val hasHours = c.isNotEmpty() && frac.isNotEmpty()
         val origSep: String
         val origFracLen: Int
         val origMs: Long
         when {
             hasHours -> {
-                val fracMs = if (frac.isEmpty()) 0L else (frac + "00").take(3).toLong()
+                val fracMs = (frac + "00").take(3).toLong()
                 origMs = (a.toLong() * 3600 + b.toLong() * 60 + c.toLong()) * 1000 + fracMs
-                origSep = "."
+                origSep = sep.ifEmpty { "." }
                 origFracLen = frac.length
             }
             c.isNotEmpty() -> {

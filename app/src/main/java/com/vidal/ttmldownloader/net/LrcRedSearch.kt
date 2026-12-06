@@ -70,7 +70,7 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
             }
         }
 
-        private fun norm(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+        internal fun norm(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
             .replace(MARKS, "").replace("&", "and").replace(NON_ALNUM, "")
 
         private fun artistParts(s: String): Set<String> {
@@ -91,7 +91,7 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
             return out
         }
 
-        private fun sameArtist(hitArtist: String, wantArtist: String): Boolean {
+        internal fun sameArtist(hitArtist: String, wantArtist: String): Boolean {
             val hitFull = norm(hitArtist)
             val wantFull = norm(wantArtist)
             val wantMain = norm(Lrclib.mainArtist(wantArtist))

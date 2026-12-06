@@ -111,7 +111,7 @@ class Lrclib(private val userAgent: String) {
         val out = LinkedHashSet<String>()
         fun collect(a: String) {
             val body = request("/api/search", listOf("track_name" to t, "artist_name" to a)) ?: return
-            for (src in uncensorSourcesFromSearch(body, durationSec, album)) {
+            for (src in uncensorSourcesFromSearch(body, durationSec, album, title = t, artist = a)) {
                 if (src != alreadyTried) out += src
             }
         }
@@ -152,7 +152,7 @@ class Lrclib(private val userAgent: String) {
     private fun searchOnce(title: String, artist: String, album: String?, durationSec: Double): SearchPick {
         val body = request("/api/search", listOf("track_name" to title, "artist_name" to artist))
             ?: return SearchPick(null, null, false)
-        return pickFromSearch(body, durationSec, album)
+        return pickFromSearch(body, durationSec, album, title = title, artist = artist)
     }
 
     /** GET no LRCLIB. Devolve o corpo (200), null se não achou (404) ou lança erro. */
@@ -197,7 +197,7 @@ class Lrclib(private val userAgent: String) {
         /** Tempo de uma linha LRC, aceitando horas e minutos com até 3 dígitos. */
         private val SYNC_TIME = Regex("""^\s*\[\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?]""")
         /** Tempo de uma linha LRC para conferir se passa do fim da música. */
-        private val TIME = Regex("""^\s*\[(\d{1,3}):(\d{2})(?::(\d{2}))?""")
+        private val TIME = Regex("""^\s*\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?\]""")
         /** Créditos típicos de letras raspadas de serviços chineses (QQ Music/NetEase) no topo. */
         private val SCRAPER_CREDIT = Regex("""(?i)\b(?:lyrics|composed|arranged|written|produced)\s+by\s*[:：]|(?:作词|作曲|编曲)\s*[:：]""")
         private val MARKS = Regex("\\p{M}")
@@ -252,12 +252,31 @@ class Lrclib(private val userAgent: String) {
             }
         }
 
+        private fun matchesTrack(o: JSONObject, wantTitle: String?, wantArtist: String?): Boolean {
+            if (wantTitle != null) {
+                val candTitle = o.optStringOrNull("trackName") ?: return false
+                val wt = LrcRedSearch.norm(cleanTitle(wantTitle))
+                if (wt.isNotEmpty() && LrcRedSearch.norm(cleanTitle(candTitle)) != wt) return false
+            }
+            if (wantArtist != null) {
+                val candArtist = o.optStringOrNull("artistName") ?: return false
+                if (!LrcRedSearch.sameArtist(candArtist, wantArtist)) return false
+            }
+            return true
+        }
+
         /**
          * Escolhe o melhor resultado de um JSON do `/api/search` (até ±2 s de duração), ignorando
          * instrumentais e placeholders. Prioriza word-sync > line-sync > plain, faixas de 0,5 s de
          * duração, álbum compatível, ausência de créditos de scraper, ausência de censura e álbum preenchido.
          */
-        fun pickFromSearch(body: String, durationSec: Double, album: String? = null): SearchPick {
+        fun pickFromSearch(
+            body: String,
+            durationSec: Double,
+            album: String? = null,
+            title: String? = null,
+            artist: String? = null,
+        ): SearchPick {
             val arr = JSONArray(body)
             val wantAlbum = album?.trim()?.takeIf { it.isNotEmpty() }?.let { normAlbum(it) }
             var best: Lyrics? = null
@@ -266,6 +285,7 @@ class Lrclib(private val userAgent: String) {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 if (o.optBoolean("instrumental")) continue
+                if (!matchesTrack(o, title, artist)) continue
                 val diff = abs(o.optDouble("duration", -1000.0) - durationSec)
                 if (diff > 2.0) continue
                 val l = lyricsOf(o) ?: continue
@@ -299,7 +319,13 @@ class Lrclib(private val userAgent: String) {
          * Devolve os textos válidos de um `/api/search` para descensura, ordenados por menos
          * asteriscos primeiro, depois álbum compatível e menor diferença de duração.
          */
-        fun uncensorSourcesFromSearch(body: String, durationSec: Double, album: String? = null): List<String> {
+        fun uncensorSourcesFromSearch(
+            body: String,
+            durationSec: Double,
+            album: String? = null,
+            title: String? = null,
+            artist: String? = null,
+        ): List<String> {
             val arr = JSONArray(body)
             val wantAlbum = album?.trim()?.takeIf { it.isNotEmpty() }?.let { normAlbum(it) }
             class Entry(val text: String, val censored: Int, val albumMatch: Int, val diff: Double)
@@ -307,6 +333,7 @@ class Lrclib(private val userAgent: String) {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 if (o.optBoolean("instrumental")) continue
+                if (!matchesTrack(o, title, artist)) continue
                 val diff = abs(o.optDouble("duration", -1000.0) - durationSec)
                 if (diff > 2.0) continue
                 val l = lyricsOf(o) ?: continue
@@ -335,10 +362,9 @@ class Lrclib(private val userAgent: String) {
             if (durationSec != null && durationSec > 0) {
                 val times = lines.mapNotNull { l ->
                     TIME.find(l)?.let { m ->
-                        val a = m.groupValues[1].toInt()
-                        val b = m.groupValues[2].toInt()
-                        val c = m.groupValues[3]
-                        if (c.isNotEmpty()) a * 3600 + b * 60 + c.toInt() else a * 60 + b
+                        val (a, b, c, _, frac) = m.destructured
+                        if (c.isNotEmpty() && frac.isNotEmpty()) a.toInt() * 3600 + b.toInt() * 60 + c.toInt()
+                        else a.toInt() * 60 + b.toInt()
                     }
                 }
                 if (times.isNotEmpty() && times.all { it > durationSec + 5 }) return true

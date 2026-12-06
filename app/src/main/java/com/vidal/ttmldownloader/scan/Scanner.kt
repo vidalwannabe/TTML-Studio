@@ -169,9 +169,13 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
      */
     private fun alternate(files: List<Entry>, base: String, audioBases: Set<String>, exts: List<String>, near: List<String>): Entry? {
         for (ext in exts) files.firstOrNull { it.name.equals(base + ext, ignoreCase = true) }?.let { return it }
+        val baseLower = base.lowercase()
         return files.filter { f ->
+            val stem = f.name.substringBeforeLast('.').lowercase()
             f.name.startsWith("$base.", ignoreCase = true) && near.any { f.name.endsWith(it, ignoreCase = true) } &&
-                f.name.substringBeforeLast('.').lowercase() !in audioBases && f.name.length > base.length + 1
+                stem !in audioBases &&
+                audioBases.none { other -> other != baseLower && stem.startsWith("$other.") } &&
+                f.name.length > base.length + 1
         }.minByOrNull { it.name.length }
     }
 

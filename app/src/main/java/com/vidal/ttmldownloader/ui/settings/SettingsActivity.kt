@@ -191,6 +191,7 @@ class SettingsActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        npPending = savedInstanceState?.getBoolean("npPending", false) == true
         lrcred = prefs.getBoolean("lrcred", true)
         zarz = prefs.getBoolean("zarz", true)
         lrclib = prefs.getBoolean("lrclib", true)
@@ -256,11 +257,17 @@ class SettingsActivity : ComponentActivity() {
             .putString(Appearance.THEME, theme)
             .putBoolean("dynamic", dynamic)
             .putBoolean("byTags", byTags)
+            .also { e -> if (byTags) e.putBoolean("groupAsked", true).remove("pendingGrouping") }
             .putBoolean("autoScroll", autoScroll)
             .putBoolean("animateLyrics", animateLyrics)
             .putBoolean(NowPlaying.PREF, nowPlaying)
             .apply()
         if (updateTurnedOn) Updater.checkAndOffer(this, quiet = false)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("npPending", npPending)
     }
 
     private fun switchNowPlaying(on: Boolean) { nowPlaying = on; commit() }
@@ -406,7 +413,6 @@ class SettingsActivity : ComponentActivity() {
                         SwitchRow(
                             "Backup instead of replacing", backup, it,
                             AnnotatedString("Move the lyrics being replaced to an old_lyrics folder instead of deleting them."),
-                            enabled = force || cleanDownload,
                         ) { v -> backup = v; commit() }
                     }
                 }
@@ -836,7 +842,7 @@ class SettingsActivity : ComponentActivity() {
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { close(); npPending = true; NowPlaying.openAppInfo(this@SettingsActivity) }, shapes = ButtonDefaults.shapes()) { Text("App info") }
+                    TextButton(onClick = { close(); NowPlaying.openAppInfo(this@SettingsActivity) }, shapes = ButtonDefaults.shapes()) { Text("App info") }
                     TextButton(onClick = { close(); switchNowPlaying(false) }, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
                 }
             },

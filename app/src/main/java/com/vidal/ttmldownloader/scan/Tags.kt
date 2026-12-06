@@ -42,7 +42,8 @@ object Tags {
     /** O texto é um ISRC válido (12 caracteres: país, registrante, ano e número). */
     fun isIsrc(s: String): Boolean = s.matches(ISRC)
 
-    private fun valid(s: String?): String? = s?.trim()?.uppercase()?.takeIf { it.matches(ISRC) }
+    private fun valid(s: String?): String? =
+        s?.replace("-", "")?.trim()?.uppercase(java.util.Locale.ROOT)?.takeIf { it.matches(ISRC) }
 
     private fun skipFully(s: DataInputStream, n: Long) {
         var left = n
@@ -115,12 +116,14 @@ object Tags {
         s.readFully(h)
         if (String(h, 0, 3, Charsets.ISO_8859_1) != "ID3") return null
         val ver = h[3].toInt()
+        val flags = h[5].toInt()
         val size = synchsafe(h, 6)
         if (size <= 0 || size > 64 * 1024 * 1024) return null
-        val tag = ByteArray(size)
-        s.readFully(tag)
+        val rawTag = ByteArray(size)
+        s.readFully(rawTag)
+        val tag = if (ver < 4 && (flags and 0x80) != 0) deunsync(rawTag) else rawTag
         var p = 0
-        if (ver >= 3 && (h[5].toInt() and 0x40) != 0) {
+        if (ver >= 3 && (flags and 0x40) != 0) {
             if (tag.size < 4) return null
             p = if (ver == 4) synchsafe(tag, 0) else 4 + be32(tag, 0)
             if (p < 4 || p > tag.size) return null
@@ -132,7 +135,7 @@ object Tags {
                 val id = String(tag, q, 3, Charsets.ISO_8859_1)
                 if (id[0] == '\u0000') break
                 val len = be24(tag, q + 3)
-                if (len < 0 || q + 6 + len > tag.size) break
+                if (len < 0 || len > tag.size - (q + 6)) break
                 if (len == 0) { q += 6; continue }
                 if (id == "TRC") return text(tag, q + 6, len)
                 q += 6 + len
@@ -143,10 +146,28 @@ object Tags {
             val id = String(tag, p, 4, Charsets.ISO_8859_1)
             if (id[0] == '\u0000') break
             val len = if (ver >= 4) synchsafe(tag, p + 4) else be32(tag, p + 4)
-            if (len < 0 || p + 10 + len > tag.size) break
+            if (len < 0 || len > tag.size - (p + 10)) break
             if (len == 0) { p += 10; continue }
-            if (id == "TSRC") return text(tag, p + 10, len)
-            p += 10 + len
+            val to = p + 10 + len
+            if (id == "TSRC") {
+                if (ver >= 4) {
+                    val f2 = tag[p + 9].toInt()
+                    if ((f2 and 0x0C) == 0) {
+                        var off = p + 10
+                        if ((f2 and 0x40) != 0) off += 1
+                        if ((f2 and 0x01) != 0) off += 4
+                        if (off < to) {
+                            val d = if ((f2 and 0x02) != 0 || (flags and 0x80) != 0) deunsync(tag, off, to) else tag
+                            val start = if (d === tag) off else 0
+                            val dLen = if (d === tag) to - off else d.size
+                            return text(d, start, dLen)
+                        }
+                    }
+                } else {
+                    return text(tag, p + 10, len)
+                }
+            }
+            p = to
         }
         return null
     }
@@ -273,7 +294,7 @@ object Tags {
                 if (p + 16 > to) break
                 size = (be32(b, p + 8).toLong() shl 32) or (be32(b, p + 12).toLong() and 0xFFFFFFFFL); header = 16
             } else if (size == 0L) size = (to - p).toLong()
-            if (size < header || p + size > to) break
+            if (size < header || size > (to - p).toLong()) break
             out += Triple(type(b, p + 4), p + header, (p + size).toInt())
             p = (p + size).toInt()
         }
@@ -312,5 +333,17 @@ object Tags {
             }
         }
         return xid
+    }
+
+    internal fun deunsync(b: ByteArray, from: Int = 0, to: Int = b.size): ByteArray {
+        val out = ByteArray((to - from).coerceAtLeast(0))
+        var n = 0
+        var i = from
+        while (i < to) {
+            val v = b[i++]
+            out[n++] = v
+            if (v == 0xFF.toByte() && i < to && b[i] == 0x00.toByte()) i++
+        }
+        return if (n == out.size) out else out.copyOf(n)
     }
 }

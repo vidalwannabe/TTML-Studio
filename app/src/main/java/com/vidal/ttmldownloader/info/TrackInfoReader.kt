@@ -72,9 +72,22 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
                         // Um arquivo com problema não pode travar a leitura: fica marcado como lido, sem informação
                         Log.w(TAG, "can't read ${t.name}", e)
                         if (!cancelled()) {
-                            if (t.ttmlId != null && t.ttmlFacts == null) t.ttmlFacts = Track.Facts(Sync.NONE, false, unknown = true)
-                            if (t.lrcId != null && t.lrcFacts == null) t.lrcFacts = Track.Facts(Sync.NONE, false, unknown = true)
-                            t.embeddedChecked = true
+                            t.ttmlId?.let { id ->
+                                if (t.ttmlFacts == null) {
+                                    transientFailed += key(t, id)
+                                    t.ttmlFacts = Track.Facts(Sync.NONE, false, unknown = true)
+                                }
+                            }
+                            t.lrcId?.let { id ->
+                                if (t.lrcFacts == null) {
+                                    transientFailed += key(t, id)
+                                    t.lrcFacts = Track.Facts(Sync.NONE, false, unknown = true)
+                                }
+                            }
+                            if (!t.embeddedChecked) {
+                                transientFailed += embeddedKey(t)
+                                t.embeddedChecked = true
+                            }
                         }
                     }
                     done.incrementAndGet()
@@ -115,6 +128,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         private const val SAVE_MS = 10_000L
         /** Uma gravação por vez, de qualquer leitura (uma cancelada e uma nova podiam gravar juntas). */
         private val SAVE_LOCK = Any()
+        private val transientFailed = java.util.Collections.synchronizedSet(HashSet<String>())
         private val LRC_MARKS = Regex("""\[[^\]]*]|<[^>]*>""")
 
         fun cacheFile(ctx: Context) = File(ctx.filesDir, "info_cache.json")
@@ -205,20 +219,29 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
             }
         }
 
-        private fun load(file: File): Map<String, Pair<Long, String>> = try {
-            val o = JSONObject(file.readText())
-            o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { it.getLong(0) to it.getString(1) } }
-        } catch (_: Exception) { emptyMap() }
+        private fun load(file: File): Map<String, Pair<Long, String>> = synchronized(SAVE_LOCK) {
+            try {
+                val o = JSONObject(file.readText())
+                o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { it.getLong(0) to it.getString(1) } }
+            } catch (_: Exception) { emptyMap() }
+        }
     }
 
     /** Guarda o que já se sabe da música (sem abrir arquivos), para não sumir do cache. */
     private fun remember(t: Track) {
-        t.ttmlId?.let { id -> store(key(t, id), t.ttmlMtime, t.ttmlFacts) }
-        t.lrcId?.let { id -> store(key(t, id), t.lrcMtime, t.lrcFacts) }
+        t.ttmlId?.let { id ->
+            val k = key(t, id)
+            if (k !in transientFailed) store(k, t.ttmlMtime, t.ttmlFacts)
+        }
+        t.lrcId?.let { id ->
+            val k = key(t, id)
+            if (k !in transientFailed) store(k, t.lrcMtime, t.lrcFacts)
+        }
+        val ek = embeddedKey(t)
         if (t.embeddedChecked && t.mtime > 0) {
-            fresh[embeddedKey(t)] = t.mtime to (t.embeddedFacts?.let { code(it) } ?: NO_EMBEDDED)
+            if (ek !in transientFailed) fresh[ek] = t.mtime to (t.embeddedFacts?.let { code(it) } ?: NO_EMBEDDED)
         } else if (t.mtime > 0) {
-            old[embeddedKey(t)]?.let { fresh[embeddedKey(t)] = it }
+            old[ek]?.let { fresh[ek] = it }
         }
     }
 
@@ -239,33 +262,65 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
 
     private fun readText(t: Track, id: String): String =
         ctx.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(t.tree, id))
-            ?.use { com.vidal.ttmldownloader.lyrics.LyricsText.decode(it.readBytes()) } ?: ""
+            ?.use { com.vidal.ttmldownloader.lyrics.LyricsText.decode(it.readBytes()) }
+            ?: throw java.io.IOException("can't open stream for $id")
 
     /** Lê o .ttml, o .lrc e a letra embutida que ainda não foram lidos (cada um com a própria sincronia). */
     private fun readLyrics(t: Track, cancelled: () -> Boolean) {
         val ttml = t.ttmlId
-        if (ttml != null && t.ttmlFacts == null && !cancelled()) {
-            // Erro ao abrir o arquivo: "Unknown format" agora, mas sem guardar no cache (antes, uma
-            // falha passageira deixava a letra como desconhecida até o arquivo mudar)
-            val v = try { cached(key(t, ttml), t.ttmlMtime) { code(ttmlFacts(readText(t, ttml))) } } catch (_: Exception) { "N00100" }
-            if (!cancelled() && t.ttmlId == ttml && t.ttmlFacts == null) t.ttmlFacts = facts(v)
+        if (ttml != null && !cancelled()) {
+            val k = key(t, ttml)
+            if (t.ttmlFacts != null) {
+                if (k !in transientFailed) store(k, t.ttmlMtime, t.ttmlFacts)
+            } else {
+                // Erro ao abrir o arquivo: "Unknown format" agora, mas sem guardar no cache (antes, uma
+                // falha passageira deixava a letra como desconhecida até o arquivo mudar)
+                val v = try {
+                    cached(k, t.ttmlMtime) { code(ttmlFacts(readText(t, ttml))) }.also { transientFailed.remove(k) }
+                } catch (_: Exception) {
+                    transientFailed += k
+                    "N00100"
+                }
+                if (!cancelled() && t.ttmlId == ttml && t.ttmlFacts == null) t.ttmlFacts = facts(v)
+            }
         }
         val lrc = t.lrcId
-        if (lrc != null && t.lrcFacts == null && !cancelled()) {
-            val v = try { cached(key(t, lrc), t.lrcMtime) { code(lrcFacts(readText(t, lrc), t.lrcFile)) } } catch (_: Exception) { "N00100" }
-            if (!cancelled() && t.lrcId == lrc && t.lrcFacts == null) t.lrcFacts = facts(v)
-        }
-        if (!t.embeddedChecked && !cancelled()) {
-            val v = try {
-                cached(embeddedKey(t), t.mtime) {
-                    val text = ctx.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(t.tree, t.docId))
-                        ?.use { EmbeddedLyrics.read(t.name, it) }
-                    if (text != null) code(embeddedFacts(text)) else NO_EMBEDDED
+        if (lrc != null && !cancelled()) {
+            val k = key(t, lrc)
+            if (t.lrcFacts != null) {
+                if (k !in transientFailed) store(k, t.lrcMtime, t.lrcFacts)
+            } else {
+                val v = try {
+                    cached(k, t.lrcMtime) { code(lrcFacts(readText(t, lrc), t.lrcFile)) }.also { transientFailed.remove(k) }
+                } catch (_: Exception) {
+                    transientFailed += k
+                    "N00100"
                 }
-            } catch (_: Exception) { null }
-            if (!cancelled() && !t.embeddedChecked) {
-                t.embeddedFacts = if (v != null && v != NO_EMBEDDED) facts(v) else null
-                t.embeddedChecked = true
+                if (!cancelled() && t.lrcId == lrc && t.lrcFacts == null) t.lrcFacts = facts(v)
+            }
+        }
+        if (!cancelled()) {
+            val ek = embeddedKey(t)
+            if (t.embeddedChecked) {
+                if (t.mtime > 0 && ek !in transientFailed) {
+                    fresh[ek] = t.mtime to (t.embeddedFacts?.let { code(it) } ?: NO_EMBEDDED)
+                }
+            } else {
+                val v = try {
+                    cached(ek, t.mtime) {
+                        val stream = ctx.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(t.tree, t.docId))
+                            ?: throw java.io.IOException("can't open stream for ${t.docId}")
+                        val text = stream.use { EmbeddedLyrics.read(t.name, it) }
+                        if (text != null) code(embeddedFacts(text)) else NO_EMBEDDED
+                    }.also { transientFailed.remove(ek) }
+                } catch (_: Exception) {
+                    transientFailed += ek
+                    null
+                }
+                if (!cancelled() && !t.embeddedChecked) {
+                    t.embeddedFacts = if (v != null && v != NO_EMBEDDED) facts(v) else null
+                    t.embeddedChecked = true
+                }
             }
         }
     }

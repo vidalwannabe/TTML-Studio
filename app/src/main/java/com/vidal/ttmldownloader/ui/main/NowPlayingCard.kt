@@ -105,7 +105,7 @@ internal fun rememberNowPlayingCardState(
     renderTick: Long,
 ): NowPlayingCardState {
     var dismissedKey by remember { mutableStateOf<String?>(null) }
-    val matched by produceState<Track?>(initialValue = null, nowPlaying?.key, tracks) {
+    val matched by produceState<Track?>(initialValue = null, nowPlaying?.key, tracks, renderTick) {
         val np = nowPlaying
         if (np == null || tracks.isEmpty()) {
             value = null
@@ -123,6 +123,9 @@ internal fun rememberNowPlayingCardState(
         if (wantShow) {
             lastNp = nowPlaying
             lastMatch = matched
+        } else if (nowPlaying != null && matched == null) {
+            lastNp = null
+            lastMatch = null
         }
     }
     val activeNp = if (wantShow) nowPlaying else lastNp
@@ -195,18 +198,15 @@ internal fun NowPlayingCard(
                         .semantics { contentDescription = desc },
                 ) {
                     AnimatedContent(
-                        targetState = np,
+                        targetState = np to track,
                         transitionSpec = {
                             ((slideInHorizontally(motion.defaultSpatialSpec()) { slidePx } + fadeIn(motion.defaultEffectsSpec())) togetherWith
                                 (slideOutHorizontally(motion.fastEffectsSpec()) { -slidePx } + fadeOut(motion.fastEffectsSpec())))
                                 .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
                         },
-                        contentKey = { it.key },
+                        contentKey = { it.first.key },
                         label = "now playing track",
-                    ) { activeNp ->
-                        val currentTrack = remember(activeNp.key, np.key, track, tracks) {
-                            if (activeNp.key == np.key) track else NowPlaying.match(activeNp, tracks) ?: track
-                        }
+                    ) { (activeNp, currentTrack) ->
                         Row(
                             Modifier.fillMaxWidth().padding(12.dp),
                             verticalAlignment = Alignment.Top,
@@ -423,8 +423,9 @@ internal fun CoverAlignedTextLayout(
 private fun NowPlayingCover(np: NowPlayingTrack, track: Track, byTags: Boolean, covers: CoverLoader) {
     val surfaces = LocalAppSurfaces.current
     val colors = MaterialTheme.colorScheme
-    val initial = np.artwork ?: remember(track.albumKey, track.coverId) { covers.cached(track.albumKey, track.coverId) }
-    val bitmap by produceState<Bitmap?>(initialValue = initial, np.key, np.artwork != null, track.key, byTags) {
+    val coverVersion = CoverLoader.version
+    val initial = np.artwork ?: remember(track.albumKey, track.coverId, coverVersion) { covers.cached(track.albumKey, track.coverId) }
+    val bitmap by produceState<Bitmap?>(initialValue = initial, np.key, np.artwork != null, track.key, track.albumKey, track.coverId, track.media?.id, byTags, coverVersion) {
         if (np.artwork != null) {
             value = np.artwork
             return@produceState

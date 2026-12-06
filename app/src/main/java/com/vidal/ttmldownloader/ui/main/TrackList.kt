@@ -402,10 +402,11 @@ internal fun TrackList(
                 target,
                 spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium, visibilityThreshold = 0.25f),
             ) {
+                if (listState.isScrollInProgress) throw kotlinx.coroutines.CancellationException()
                 gapAnchorPx = value
                 val step = value - prev
                 prev = value
-                if (step != 0f) listState.dispatchRawDelta(step)
+                if (step != 0f && !autoScrolling) listState.dispatchRawDelta(step)
             }
         } finally {
             gapAnchorKey = null
@@ -1118,7 +1119,10 @@ private fun GroupRow(
                                 }
                                 sig.startsWith("sel") -> StatusPill("${sig.removePrefix("sel")} selected", surfaces.selection, selFg)
                                 sig == "dl" -> StatusPill("Downloading", colors.primaryContainer, contrastOn(colors.primaryContainer, colors.onPrimaryContainer))
-                                sig.startsWith("err") -> StatusPill("${sig.removePrefix("err")} errors", colors.errorContainer, colors.error)
+                                sig.startsWith("err") -> {
+                                    val errN = sig.removePrefix("err").toIntOrNull()
+                                    StatusPill(if (errN == 1) "1 error" else "${sig.removePrefix("err")} errors", colors.errorContainer, colors.error)
+                                }
                             }
                         }
                     }
@@ -1490,8 +1494,9 @@ internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp
     val surfaces = LocalAppSurfaces.current
     val key = t.albumKey
     val coverId = t.coverId
+    val coverVersion = CoverLoader.version
     val shape = remember(corner) { RoundedCornerShape(corner) }
-    val cached = remember(key, coverId) { covers.cached(key, coverId) }
+    val cached = remember(key, coverId, coverVersion) { covers.cached(key, coverId) }
     if (cached != null) {
         val img = remember(cached) { cached.asImageBitmap() }
         Box(
@@ -1507,7 +1512,7 @@ internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp
         }
         return
     }
-    val bitmap by produceState<Bitmap?>(initialValue = null, key, coverId, t.docId, byTags) {
+    val bitmap by produceState<Bitmap?>(initialValue = null, key, coverId, t.docId, byTags, coverVersion) {
         value = null
         var active = true
         covers.loadBitmap(key, t.tree, coverId, t.docId, mediaId = t.media?.id?.takeIf { byTags }) {

@@ -1,5 +1,6 @@
 package com.vidal.ttmldownloader.lyrics
 
+import com.vidal.ttmldownloader.util.replaceEach
 import com.vidal.ttmldownloader.util.scan
 import java.util.Locale
 import kotlin.math.abs
@@ -17,6 +18,8 @@ object WordLrc {
     private val LRC_TIME = Regex("""\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?\]""")
     private val OFFSET = Regex("""^\s*\[offset:\s*([+-]?\d+)\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
     private val ANGLE_TAG = Regex("<[^>]*>")
+    private val VOICE_PREFIX = Regex("""^\s*(?:v\d+|M|F|D)\s*:\s*""")
+    private val DOUBLE_ESCAPE = Regex("""\\([nrt"\\]|u([0-9a-fA-F]{4}))""")
 
     class Word(val text: String, val startMs: Long)
     class Line(val text: String, val startMs: Long, val endMs: Long?, val words: List<Word>)
@@ -35,7 +38,7 @@ object WordLrc {
         var lText: String? = null; var lStart: Long? = null; var lEnd: Long? = null
         var words = mutableListOf<Word>()
         var wText: String? = null; var wStart: Long? = null
-        var inLines = false; var x = -1
+        var inLines = false; var x = -1; var wordDashIndent = -1
         fun closeWord() { val t = wText; val s = wStart; if (t != null && s != null) words += Word(t, s); wText = null; wStart = null }
         fun closeLine() {
             closeWord()
@@ -60,10 +63,10 @@ object WordLrc {
             if (indent == 0 && !dash) { closeLine(); inLines = false; continue } // outra chave do topo
             if (x < 0 && dash) x = indent
             when {
-                dash && indent == x -> { closeLine(); lineField(s.removePrefix("- ")) }
-                dash && indent == x + 2 -> { closeWord(); wordField(s.removePrefix("- ")) }
-                indent == x + 2 -> lineField(s)
-                indent >= x + 4 -> wordField(s)
+                dash && indent == x -> { closeLine(); wordDashIndent = -1; lineField(s.removePrefix("- ")) }
+                dash && indent > x -> { if (wordDashIndent < 0) wordDashIndent = indent; closeWord(); wordField(s.removePrefix("- ")) }
+                wordDashIndent >= 0 && indent > wordDashIndent -> wordField(s)
+                else -> { if (indent <= x + 2) wordDashIndent = -1; lineField(s) }
             }
         }
         closeLine()
@@ -75,14 +78,21 @@ object WordLrc {
         val s = v.trim()
         return when {
             s.length >= 2 && s.startsWith("'") && s.endsWith("'") -> s.substring(1, s.length - 1).replace("''", "'")
-            s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") -> s.substring(1, s.length - 1)
-                .replace("\\\"", "\"").replace("\\n", " ").replace("\\\\", "\\")
+            s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") -> DOUBLE_ESCAPE.replaceEach(s.substring(1, s.length - 1)) { m ->
+                val hex = m.groupValues[2]
+                if (hex.isNotEmpty()) hex.toInt(16).toChar().toString()
+                else when (m.groupValues[1]) {
+                    "n" -> " "; "r" -> ""; "t" -> " "; "\"" -> "\""; "\\" -> "\\"
+                    else -> m.value
+                }
+            }
             else -> s
         }
     }
 
     private fun ts(ms: Long): String {
-        val m = ms / 60000; val s = (ms % 60000) / 1000; val r = ms % 1000
+        val safe = ms.coerceAtLeast(0L)
+        val m = safe / 60000; val s = (safe % 60000) / 1000; val r = safe % 1000
         return String.format(Locale.ROOT, "%02d:%02d.%03d", m, s, r)
     }
 
@@ -145,10 +155,10 @@ object WordLrc {
     }
 
     private fun timeSec(m: MatchResult): Double {
-        val (a, b, c, sep, frac) = m.destructured
+        val (a, b, c, _, frac) = m.destructured
         val fracSec = if (frac.isEmpty()) 0.0 else frac.padEnd(3, '0').take(3).toDouble() / 1000.0
         return when {
-            c.isNotEmpty() && sep == "." -> a.toInt() * 3600 + b.toInt() * 60 + c.toInt() + fracSec
+            c.isNotEmpty() && frac.isNotEmpty() -> a.toInt() * 3600 + b.toInt() * 60 + c.toInt() + fracSec
             c.isNotEmpty() -> a.toInt() * 60 + b.toInt() + c.padEnd(3, '0').take(3).toDouble() / 1000.0
             else -> a.toInt() * 60 + b.toInt() + fracSec
         }
@@ -159,7 +169,7 @@ object WordLrc {
         val offsetSec = -(OFFSET.find(lrc.removePrefix("\uFEFF"))?.groupValues?.get(1)?.toLongOrNull() ?: 0L) / 1000.0
         val out = mutableListOf<Pair<String, Double>>()
         for (m in LRC_LINE.scan(lrc.removePrefix("\uFEFF"))) {
-            val text = m.groupValues[2].replace(ANGLE_TAG, "").trim()
+            val text = m.groupValues[2].replaceFirst(VOICE_PREFIX, "").replace(ANGLE_TAG, "").replace(LRC_TIME, "").trim()
             if (text.isEmpty()) continue
             for (t in LRC_TIME.scan(m.groupValues[1])) out += text to (timeSec(t) + offsetSec)
         }

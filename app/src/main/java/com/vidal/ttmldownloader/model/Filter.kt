@@ -23,7 +23,6 @@ class Filter(val key: String, val label: String, val slow: Boolean = false, val 
         val TTML = Filter("ttml", "TTML", hideEmpty = true, group = "format") { it.ttmlId != null }
         val LRC = Filter("lrc", "LRC", hideEmpty = true, group = "format") { it.lrcId != null }
         val EMBEDDED = Filter("embedded", "Embedded", slow = true, hideEmpty = true, group = "format") { it.embeddedChecked && it.hasEmbedded }
-        val BOTH = Filter("both", "Both", hideEmpty = true, group = "format") { it.ttmlId != null && it.lrcId != null }
         val WORD = Filter("word", "Word", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.WORD }
         val LINE = Filter("line", "Line", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.LINE }
         val PLAIN = Filter("plain", "Plain", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.NONE }
@@ -31,7 +30,7 @@ class Filter(val key: String, val label: String, val slow: Boolean = false, val 
         val CENSORED = Filter("censored", "Censored", slow = true, hideEmpty = true) { it.lyricsRead && it.censored }
 
         /** Filtros fixos, na ordem dos chips. Os filtros por pasta vêm depois ([folder]). */
-        val FIXED = listOf(ALL, WITH, WITHOUT, ERRORS, TTML, LRC, EMBEDDED, BOTH, WORD, LINE, PLAIN, INSTRUMENTAL, UNKNOWN, CENSORED)
+        val FIXED = listOf(ALL, WITH, WITHOUT, ERRORS, TTML, LRC, EMBEDDED, WORD, LINE, PLAIN, INSTRUMENTAL, UNKNOWN, CENSORED)
 
         /** Só as músicas de uma das pastas escolhidas. */
         fun folder(f: MusicFolder) = Filter("folder:" + f.docId, f.name, hideEmpty = true, group = "folder") { it.root == f.docId }

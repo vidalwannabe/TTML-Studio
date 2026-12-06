@@ -141,7 +141,7 @@ object LyricsTimeline {
         var agent: String? = null; var key: String? = null
         val words = mutableListOf<WB>()
         val mainText = StringBuilder(); val bgText = StringBuilder(); val trans = StringBuilder(); val roman = StringBuilder()
-        var wordStart: Double? = null; var wordEnd: Double? = null; var wordBg = false; var inWord = false
+        var wordStart: Double? = null; var wordEnd: Double? = null; var wordBg = false; var inWord = false; var wordSpanDepth = 0
         val wordText = StringBuilder()
         var last = 0
         fun flushWord() {
@@ -153,7 +153,7 @@ object LyricsTimeline {
                     words += WB(t, ms(wordStart!!), wordEnd?.let { ms(it) }, wordBg, rawWord.last().isWhitespace())
                 } else words.lastOrNull()?.space = true
             }
-            inWord = false; wordText.setLength(0)
+            inWord = false; wordSpanDepth = 0; wordText.setLength(0)
         }
         for (m in TAG.scan(text)) {
             val between = text.substring(last, m.range.first)
@@ -174,8 +174,12 @@ object LyricsTimeline {
             val (closing, name, attrs, self) = m.destructured
             val local = name.substringAfter(':')
             if (closing.isNotEmpty()) {
-                if (local == "span") flushWord()
+                if (local == "span" && wordSpanDepth > 0) {
+                    wordSpanDepth--
+                    if (wordSpanDepth == 0) flushWord()
+                }
                 if (local == "p" && inP) {
+                    flushWord()
                     inP = false
                     val main = clean(mainText.toString())
                     val bg = clean(bgText.toString())
@@ -206,8 +210,12 @@ object LyricsTimeline {
                     agent = AGENT_ATTR.find(attrs)?.groupValues?.get(1); key = KEY.find(attrs)?.groupValues?.get(1)
                     words.clear(); mainText.setLength(0); bgText.setLength(0); trans.setLength(0); roman.setLength(0)
                 }
-                "span" -> if (inP && !skip && b != null && self.isEmpty()) {
-                    flushWord(); inWord = true; wordStart = abs; wordEnd = e?.let { top.abs + it }; wordBg = bg
+                "span" -> if (inP && !skip && self.isEmpty()) {
+                    if (b != null) {
+                        flushWord(); inWord = true; wordSpanDepth = 1; wordStart = abs; wordEnd = e?.let { top.abs + it }; wordBg = bg
+                    } else if (inWord) {
+                        wordSpanDepth++
+                    }
                 }
             }
             if (self.isEmpty()) stack.addLast(Frame(abs, bg, skip, extra))
@@ -227,14 +235,12 @@ object LyricsTimeline {
     private val BG_LINE = Regex("""^\[bg:\s*(.*)]$""", RegexOption.IGNORE_CASE)
     private val VOICE = Regex("""^\s*(v\d+|M|F|D)\s*:\s*""")
 
-    /** Milissegundos de um tempo do LRC: mm:ss, mm:ss.xx, mm:ss:xx e hh:mm:ss.xx. */
+    /** Milissegundos de um tempo do LRC: mm:ss, mm:ss.xx, mm:ss:xx, hh:mm:ss.xx e hh:mm:ss:xx. */
     private fun lrcMs(m: MatchResult): Long {
-        val (a, b, c, sep, frac) = m.destructured
+        val (a, b, c, _, frac) = m.destructured
         val fracMs = { f: String -> if (f.isEmpty()) 0L else f.padEnd(3, '0').take(3).toLong() }
         return when {
-            // [hh:mm:ss.xx]: horas só com a fração depois de um ponto
-            c.isNotEmpty() && sep == "." -> (a.toLong() * 3600 + b.toLong() * 60 + c.toLong()) * 1000 + fracMs(frac)
-            // [mm:ss:xx]: os dois pontos no lugar do ponto decimal
+            c.isNotEmpty() && frac.isNotEmpty() -> (a.toLong() * 3600 + b.toLong() * 60 + c.toLong()) * 1000 + fracMs(frac)
             c.isNotEmpty() -> (a.toLong() * 60 + b.toLong()) * 1000 + fracMs(c)
             else -> (a.toLong() * 60 + b.toLong()) * 1000 + fracMs(frac)
         }
@@ -255,11 +261,11 @@ object LyricsTimeline {
         for ((i, w) in marks.withIndex()) {
             val textEnd = if (i + 1 < marks.size) marks[i + 1].range.first else body.length
             val raw = body.substring(w.range.last + 1, textEnd)
-            val next = if (i + 1 < marks.size) lrcMs(marks[i + 1]) + shift else null
+            val next = if (i + 1 < marks.size) (lrcMs(marks[i + 1]) + shift).coerceAtLeast(0L) else null
             // Espaço antes de uma palavra (ou um trecho só de espaço) conta como espaço depois da anterior
             if (raw.isNotEmpty() && raw.first().isWhitespace() && out.isNotEmpty()) out[out.size - 1] = out.last().withSpace()
             if (raw.isBlank()) continue
-            out += Word(raw.trim(), lrcMs(w) + shift, next, bg, raw.last().isWhitespace())
+            out += Word(raw.trim(), (lrcMs(w) + shift).coerceAtLeast(0L), next, bg, raw.last().isWhitespace())
         }
         return out
     }
@@ -267,7 +273,7 @@ object LyricsTimeline {
     private fun Word.withSpace() = Word(text, startMs, endMs, background, true)
 
     /** Linha em montagem (o vocal de fundo da linha seguinte `[bg: …]` entra nela). */
-    private class LB(val text: String, val start: Long?, val words: MutableList<Word>, val side: Side, var bg: String = "", var translation: String? = null)
+    private class LB(val text: String, val start: Long?, val words: MutableList<Word>, val side: Side, val hasVoice: Boolean = false, var bg: String = "", var translation: String? = null)
 
     /** LRC: cada [mm:ss.xx] vira uma linha; os <mm:ss.xx> dentro dela viram as palavras. */
     fun fromLrc(input: String): List<Line> {
@@ -282,10 +288,11 @@ object LyricsTimeline {
             if (bgLine != null) {
                 // Vocal de fundo da linha de cima
                 val body = bgLine.groupValues[1]
+                val bgText = body.replace(LRC_WORD, "").replace(SPACES, " ").trim()
                 for (lb in previous) {
                     val shift = (lb.start ?: 0L) - (previous.first().start ?: 0L)
                     lb.words += lrcWords(body, offset + shift, true)
-                    lb.bg = body.replace(LRC_WORD, "").replace(SPACES, " ").trim()
+                    if (bgText.isNotEmpty()) lb.bg = if (lb.bg.isEmpty()) bgText else "${lb.bg} $bgText"
                 }
                 continue
             }
@@ -300,20 +307,21 @@ object LyricsTimeline {
             if (voice != null) body = body.replaceFirst(VOICE, "")
             // Tempos de palavra entre colchetes no meio da linha: como os <mm:ss.xx>
             if (!LRC_WORD.containsMatchIn(body) && LRC_TIME.containsMatchIn(body)) body = LRC_TIME.replaceEach(body) { "<" + it.value.drop(1).dropLast(1) + ">" }
-            val times = LRC_TIME.scan(m.groupValues[1]).map { lrcMs(it) + offset }.toList()
+            val rawTimes = LRC_TIME.scan(m.groupValues[1]).map { lrcMs(it) }.toList()
+            val times = rawTimes.map { (it + offset).coerceAtLeast(0L) }
             // Texto antes da primeira marca de palavra: a primeira palavra, no tempo da linha
             LRC_WORD.find(body)?.let { first ->
                 if (first.range.first > 0 && body.substring(0, first.range.first).isNotBlank()) {
-                    val w = times.first() - offset
+                    val w = rawTimes.first()
                     body = String.format(java.util.Locale.ROOT, "<%02d:%02d.%03d>", w / 60000, (w / 1000) % 60, w % 1000) + body
                 }
             }
             val clean = body.replace(LRC_WORD, "").replace(SPACES, " ").trim()
             val group = mutableListOf<LB>()
-            for (t in times) {
+            for ((idx, t) in times.withIndex()) {
                 // Linha só com o tempo: fim da linha de antes (trecho sem letra)
-                val words = if (clean.isEmpty()) mutableListOf() else lrcWords(body, offset + (t - times.first()), false).toMutableList()
-                group += LB(clean, t, words, sideOfVoice(voice))
+                val words = if (clean.isEmpty()) mutableListOf() else lrcWords(body, offset + (rawTimes[idx] - rawTimes.first()), false).toMutableList()
+                group += LB(clean, t, words, sideOfVoice(voice), hasVoice = voice != null)
             }
             out += group
             previous = group
@@ -327,7 +335,10 @@ object LyricsTimeline {
             val a = timed[i]
             val b = timed.getOrNull(i + 1)
             val c = timed.getOrNull(i + 2)
-            if (prevStart != a.start && b != null && b.start == a.start && c?.start != a.start && a.text.isNotEmpty() && b.text.isNotEmpty() && a.text != b.text && b.bg.isEmpty()) {
+            if (prevStart != a.start && b != null && b.start == a.start && c?.start != a.start &&
+                a.text.isNotEmpty() && b.text.isNotEmpty() && a.text != b.text && b.bg.isEmpty() &&
+                !b.hasVoice && b.side == Side.LEFT && b.words.isEmpty()
+            ) {
                 a.translation = b.text; merged += a; i += 2
             } else { merged += a; i++ }
         }
@@ -386,6 +397,7 @@ object LyricsTimeline {
                 val raw = joined.substring(w.range.last + 1, to).replace(SUB_TAGS, "")
                 val s = hmsMs(w.groupValues[1], w.groupValues[2], w.groupValues[3], w.groupValues[4])
                 val e = marks.getOrNull(k + 1)?.let { n -> hmsMs(n.groupValues[1], n.groupValues[2], n.groupValues[3], n.groupValues[4]) } ?: end
+                if (raw.isNotEmpty() && raw.first().isWhitespace() && words.isNotEmpty()) words[words.size - 1] = words.last().withSpace()
                 if (raw.isNotBlank()) words += Word(raw.trim(), s, e, false, raw.last().isWhitespace())
             }
         }
@@ -400,10 +412,12 @@ object LyricsTimeline {
             val m = YRC_LINE.find(raw.trim()) ?: continue
             val start = m.groupValues[1].toLong(); val dur = m.groupValues[2].toLong()
             val body = raw.trim().substring(m.range.last + 1)
-            val words = YRC_WORD.scan(body).mapNotNull { w ->
+            val words = mutableListOf<Word>()
+            for (w in YRC_WORD.scan(body)) {
                 val t = w.groupValues[3]
-                if (t.isBlank()) null else Word(t.trim(), w.groupValues[1].toLong(), w.groupValues[1].toLong() + w.groupValues[2].toLong(), false, t.last().isWhitespace())
-            }.toList()
+                if (t.isNotEmpty() && t.first().isWhitespace() && words.isNotEmpty()) words[words.size - 1] = words.last().withSpace()
+                if (t.isNotBlank()) words += Word(t.trim(), w.groupValues[1].toLong(), w.groupValues[1].toLong() + w.groupValues[2].toLong(), false, t.last().isWhitespace())
+            }
             val line = if (words.isNotEmpty()) words.joinToString("") { it.text + if (it.spaceAfter) " " else "" }.trim()
                 else body.replace(YRC_WORD, "$3").replace(SPACES, " ").trim()
             if (line.isNotEmpty()) out += Line(line, start, start + dur, words)

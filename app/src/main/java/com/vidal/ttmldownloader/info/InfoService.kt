@@ -21,6 +21,7 @@ class InfoService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        pendingStarts.updateAndGet { if (it > 0) it - 1 else 0 }
         // Sempre entra em primeiro plano antes de qualquer outra coisa: um serviço começado com
         // startForegroundService e parado antes disso faz o Android encerrar o app
         val ok = try {
@@ -32,18 +33,26 @@ class InfoService : Service() {
         // Sem primeiro plano, para na hora (a leitura continua sem a notificação)
         if (!ok) {
             foreground = false
-            started = false
+            if (pendingStarts.get() == 0) started = false
             try { getSystemService(NotificationManager::class.java).cancel(ID) } catch (_: Exception) { }
             stopSelf(startId)
             return START_NOT_STICKY
         }
         foreground = true
-        // A leitura já terminou (ou nunca precisou dele): para agora, já em primeiro plano
-        if (InfoJob.reader == null || !started) { foreground = false; stopSelf(startId) }
+        // A leitura já terminou (ou nunca precisou dele): para agora, já em primeiro plano (se não há outro start na fila)
+        if (InfoJob.reader == null || !started) {
+            if (pendingStarts.get() == 0) {
+                started = false
+                foreground = false
+                stopSelf(startId)
+            }
+        }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        foreground = false
+        if (pendingStarts.get() == 0) started = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -83,12 +92,17 @@ class InfoService : Service() {
         @Volatile private var started = false
         /** O serviço já chamou startForeground (só então pode ser parado de fora). */
         @Volatile private var foreground = false
+        private val pendingStarts = java.util.concurrent.atomic.AtomicInteger(0)
         private var lastUpdate = 0L
 
         /** Começa o serviço (sem efeito se o Android não deixar, por exemplo com o app em segundo plano). */
         fun start(ctx: Context) {
             if (started) return
-            try { ctx.startForegroundService(Intent(ctx, InfoService::class.java)); started = true } catch (_: Exception) { }
+            try {
+                ctx.startForegroundService(Intent(ctx, InfoService::class.java))
+                started = true
+                pendingStarts.incrementAndGet()
+            } catch (_: Exception) { }
         }
 
         /** Atualiza a porcentagem da notificação (no máximo a cada segundo). */
@@ -109,7 +123,10 @@ class InfoService : Service() {
         fun stop(ctx: Context) {
             if (!started) return
             started = false
-            if (foreground) { foreground = false; ctx.stopService(Intent(ctx, InfoService::class.java)) }
+            if (foreground && pendingStarts.get() == 0) {
+                foreground = false
+                ctx.stopService(Intent(ctx, InfoService::class.java))
+            }
         }
     }
 }

@@ -83,7 +83,8 @@ object SafeWrite {
         val part = DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
             ?: error("could not create $name.part")
         try {
-            resolver.openOutputStream(part, "wt")!!.use { writer(it) }
+            val out = resolver.openOutputStream(part, "wt") ?: throw java.io.IOException("could not open output stream for $name.part")
+            out.use { writer(it) }
             val size = sizeOf(resolver, part)
             if (size <= 0L) error("$name.part is empty")
             if (!verify(part)) error("verification failed for $name.part")

@@ -26,8 +26,9 @@ object Uncensor {
             "\\btwat(?:s|ty)?\\b|\\bpricks?\\b",
     )
     private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(/?)>""")
-    private val P = Regex("""(<p\b[^>]*>)(.*?)(</p>)""", RegexOption.DOT_MATCHES_ALL)
+    private val P = Regex("""(<p\b[^>]*?(?<!/)>)(.*?)(</p>)""", RegexOption.DOT_MATCHES_ALL)
     private val NO_TEXT_ROLE = Regex("""ttm:role=(?:"x-(?:translation|roman)"|'x-(?:translation|roman)')""")
+    private val BG_ROLE = Regex("""ttm:role=(?:"x-bg"|'x-bg')""")
     private val NON_WORD_STAR = Regex("[^\\w*']")
     private val NON_WORD = Regex("[^\\w']")
     private val NON_SPACE = Regex("\\S+")
@@ -54,6 +55,7 @@ object Uncensor {
             val base = pm.groups[2]!!.range.first
             var skipDepth = 0
             var spanDepth = 0
+            val spanRoles = ArrayDeque<Boolean>() // true = invólucro x-bg transparente
             var curSpanTextStart = 0
             val curSpanText = StringBuilder()
             val spanGroup = mutableListOf<Triple<String, Int, Int>>() // text, innerStart, innerEnd
@@ -62,10 +64,17 @@ object Uncensor {
 
             fun flushSpanGroup() {
                 if (spanGroup.isEmpty()) return
+                val first = spanGroup[0]
+                if (spanGroup.size == 1 && first.first.length == first.third - first.second) {
+                    for (wm in NON_SPACE.scan(first.first)) {
+                        words += Word(wm.value, base + first.second + wm.range.first, base + first.second + wm.range.last + 1)
+                    }
+                    spanGroup.clear()
+                    return
+                }
                 val text = spanGroup.joinToString("") { it.first }
                 val pieces = text.split(SPACES).filter { it.isNotEmpty() }
                 val single = spanGroup.size == 1 && pieces.size == 1
-                val first = spanGroup[0]
                 for (piece in pieces) {
                     words += if (single) Word(piece, base + first.second, base + first.third) else Word(piece, -1, -1)
                 }
@@ -92,12 +101,17 @@ object Uncensor {
                 if (closing.isNotEmpty()) {
                     if (skipDepth > 0) {
                         if (local == "span") skipDepth--
-                    } else if (local == "span" && spanDepth > 0) {
-                        spanDepth--
-                        if (spanDepth == 0) {
-                            spanGroup += Triple(curSpanText.toString(), curSpanTextStart, m.range.first)
-                            lastSpanEnd = m.range.last + 1
-                            curSpanText.setLength(0)
+                    } else if (local == "span") {
+                        val isBgWrapper = if (spanRoles.isNotEmpty()) spanRoles.removeLast() else false
+                        if (isBgWrapper) {
+                            flushSpanGroup()
+                        } else if (spanDepth > 0) {
+                            spanDepth--
+                            if (spanDepth == 0) {
+                                spanGroup += Triple(curSpanText.toString(), curSpanTextStart, m.range.first)
+                                lastSpanEnd = m.range.last + 1
+                                curSpanText.setLength(0)
+                            }
                         }
                     }
                     continue
@@ -110,12 +124,18 @@ object Uncensor {
                     if (NO_TEXT_ROLE.containsMatchIn(attrs)) {
                         if (self.isEmpty()) skipDepth = 1
                     } else if (self.isEmpty()) {
-                        if (spanDepth == 0) {
-                            if (spanGroup.isNotEmpty() && lastSpanEnd != m.range.first) flushSpanGroup()
-                            curSpanTextStart = m.range.last + 1
-                            curSpanText.setLength(0)
+                        if (spanDepth == 0 && BG_ROLE.containsMatchIn(attrs)) {
+                            flushSpanGroup()
+                            spanRoles.addLast(true)
+                        } else {
+                            spanRoles.addLast(false)
+                            if (spanDepth == 0) {
+                                if (spanGroup.isNotEmpty() && lastSpanEnd != m.range.first) flushSpanGroup()
+                                curSpanTextStart = m.range.last + 1
+                                curSpanText.setLength(0)
+                            }
+                            spanDepth++
                         }
-                        spanDepth++
                     }
                 } else if (local == "br" && spanDepth == 0) {
                     flushSpanGroup()
@@ -132,6 +152,7 @@ object Uncensor {
 
     private fun replacement(tok: String, word: String): String? {
         val m2 = CENSORED_TOKEN.find(tok) ?: return null
+        val keepTrailingApos = m2.groupValues[4].endsWith("'")
         var base = word.replace(NON_WORD, "").trim('\'')
         if ('*' in word || !LETTERS.matches(base)) return null
         val pre = m2.groupValues[2]; val suf = m2.groupValues[4]
@@ -139,6 +160,7 @@ object Uncensor {
         if (suf.isNotEmpty() && !base.lowercase().endsWith(suf.lowercase().trim('\''))) return null
         if (!PROF.containsMatchIn(base)) return null
         if (pre.isNotEmpty()) base = pre + base.substring(pre.length)
+        if (keepTrailingApos && !base.endsWith("'")) base += "'"
         return m2.groupValues[1] + base + m2.groupValues[5]
     }
 
@@ -232,7 +254,7 @@ object Uncensor {
     /** [source] é a letra do LRCLIB (texto puro ou LRC; os tempos são ignorados). */
     fun apply(ttml: String, source: String): Result {
         val words = ttmlWords(ttml)
-        val a = words.map { if ('*' in it.tok) "\u0000" else core(it.tok) }
+        val a = words.map { if (Censor.TOKEN.containsMatchIn(it.tok)) "\u0000" else core(it.tok) }
         val censored = a.count { it == "\u0000" }
         val srcText = source.lines().joinToString(" ") { it.replace(LRC_MARKS, " ") }
         val src = srcText.split(SPACES).filter { it.isNotEmpty() }
@@ -257,7 +279,7 @@ object Uncensor {
                     // Trecho curto com 1 palavra censurada: usa o único palavrão do LRCLIB
                     // que não aparece nas palavras visíveis do TTML nesse trecho.
                     val seen = (i1 until i2).map { a[it] }.filter { it != "\u0000" }
-                    val cands = (j1 until j2).filter { j -> PROF.containsMatchIn(b[j]) && '*' !in src[j] && seen.none { b[j] in it } }
+                    val cands = (j1 until j2).filter { j -> PROF.containsMatchIn(b[j]) && '*' !in src[j] && seen.none { it == b[j] } }
                     if (cands.size != 1) continue
                     listOf((i1 until i2).first { a[it] == "\u0000" } to cands[0])
                 }

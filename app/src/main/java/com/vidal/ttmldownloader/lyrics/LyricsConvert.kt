@@ -24,6 +24,8 @@ object LyricsConvert {
     private val LRC_WORD = Regex("""<\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?>""")
     private val LRC_STAMP = Regex("""\[\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?\]""")
     private val HEADER = Regex("""^\[[A-Za-z#][\w#]*:.*\]$""")
+    private val BG_LINE = Regex("""^\[bg:\s*(.*)\]$""", RegexOption.IGNORE_CASE)
+    private val VOICE_PREFIX = Regex("""^\s*(?:v\d+|M|F|D)\s*:\s*""")
     private val SPACES = Regex("""[ \t]{2,}""")
     private val BLANKS = Regex("""\n{3,}""")
 
@@ -69,16 +71,18 @@ object LyricsConvert {
                 if (stack.size > 1) stack.removeLast()
                 if (firstDivStart >= 0) lastDivEnd = m.range.last + 1
             } else {
-                if (firstDivStart < 0) {
-                    firstDivStart = m.range.first
-                    firstDivOpen = m.value
-                }
                 if (!m.value.endsWith("/>")) {
+                    if (firstDivStart < 0) {
+                        firstDivStart = m.range.first
+                        firstDivOpen = m.value
+                    }
                     val db = BEGIN.find(divAttrs)?.let { secs(it.groupValues[1]) } ?: 0.0
                     val dStart = if (isAbsolute) db else stack.last() + db
                     stack.addLast(dStart)
+                    lastDivEnd = m.range.last + 1
+                } else if (firstDivStart >= 0) {
+                    lastDivEnd = m.range.last + 1
                 }
-                lastDivEnd = m.range.last + 1
             }
         }
         if (ps.isEmpty() || firstDivStart < 0 || lastDivEnd <= firstDivStart) return ttml
@@ -87,20 +91,24 @@ object LyricsConvert {
         return ttml.substring(0, firstDivStart) + firstDivOpen + sorted.joinToString("") { it.second } + "</div>" + ttml.substring(lastDivEnd)
     }
 
-    /** Segundos de um tempo do padrão (hh:mm:ss.fff) ou parecido (mm:ss.fff, ss.fff). */
-    private fun secs(t: String): Double = t.trim().removeSuffix("s").split(':').fold(0.0) { acc, part -> acc * 60 + (part.toDoubleOrNull() ?: 0.0) }
+    /** Segundos de um tempo do padrão (hh:mm:ss.fff) ou parecido (mm:ss.fff, ss.fff, 1500ms). */
+    private fun secs(t: String): Double = runCatching { TtmlStandard.secs(t) }.getOrDefault(0.0)
 
     /** LRC por palavra → por linha: só os tempos de cada palavra (<mm:ss.xx>) saem. */
     fun lrcToLine(lrc: String): String = lrc.lines().joinToString("\n") { line ->
         if (!LRC_WORD.containsMatchIn(line)) line else line.replace(LRC_WORD, "").replace(SPACES, " ").trimEnd()
     }
 
-    /** LRC → letra sem tempos: tira os tempos e as etiquetas ([ar:], [offset:]…); mantém as estrofes. */
+    /** LRC → letra sem tempos: tira os tempos e as etiquetas ([ar:], [offset:]…); mantém as estrofes e [bg:]. */
     fun lrcToPlain(lrc: String): String {
         val out = lrc.removePrefix("\uFEFF").lines().mapNotNull { raw ->
             val line = raw.trim()
+            val bg = BG_LINE.find(line)
+            if (bg != null) {
+                return@mapNotNull bg.groupValues[1].replace(LRC_STAMP, "").replace(LRC_WORD, "").replace(SPACES, " ").trim()
+            }
             if (HEADER.matches(line) && !LRC_STAMP.containsMatchIn(line)) return@mapNotNull null
-            line.replace(LRC_STAMP, "").replace(LRC_WORD, "").replace(SPACES, " ").trim()
+            line.replace(LRC_STAMP, "").replace(LRC_WORD, "").replaceFirst(VOICE_PREFIX, "").replace(SPACES, " ").trim()
         }.joinToString("\n")
         return out.replace(BLANKS, "\n\n").trim() + "\n"
     }
@@ -142,11 +150,12 @@ object LyricsConvert {
                 if (text.isNotBlank()) sb.append(text.trim()).append('\n')
                 continue
             }
-            sb.append('[').append(stamp(l.startMs)).append(']')
+            val lineStamp = stamp(l.startMs)
+            sb.append('[').append(lineStamp).append(']')
             if (text.isNotBlank()) sb.append(voice(l))
             if (words && main.isNotEmpty()) {
                 for (w in main) sb.append('<').append(ts(w.startMs)).append('>').append(w.text).append(if (w.spaceAfter) " " else "")
-                val end = l.endMs ?: main.last().endMs
+                val end = main.last().endMs ?: l.endMs
                 if (end != null) sb.append('<').append(ts(end)).append('>')
             } else sb.append(text.trim())
             sb.append('\n')
@@ -158,6 +167,9 @@ object LyricsConvert {
                     bg.last().endMs?.let { sb.append('<').append(ts(it)).append('>') }
                 } else sb.append(l.bgText.trim())
                 sb.append("]\n")
+            }
+            if (!l.translation.isNullOrBlank()) {
+                sb.append('[').append(lineStamp).append(']').append(l.translation.trim()).append('\n')
             }
         }
         return LrcResult(sb.toString(), lostBackground = hasBg && !timed, lostSingers = hasSingers && !timed)

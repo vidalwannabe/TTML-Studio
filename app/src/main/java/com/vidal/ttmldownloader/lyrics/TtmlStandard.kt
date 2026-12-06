@@ -30,7 +30,7 @@ object TtmlStandard {
     private val ANY_TIME = Regex("""\b(?:begin|end|dur)="([^"]+)"""")
     private val STANDARD_TIME = Regex("""\d{2}:\d{2}:\d{2}\.\d{3}""")
     private val LRC_TIMING = Regex("""\blrc:timing="(\w+)"""")
-    private val TT_OPEN = Regex("<tt\\b")
+    private val TT_OPEN = Regex("""<((?:[\w.-]+:)?tt)(?=[\s/>])""")
 
     /** Folga, em segundos, para tempos arredondados ou um pouco fora do elemento de cima. */
     private const val TOL = 0.05
@@ -102,7 +102,7 @@ object TtmlStandard {
      * coerente: se algum elemento só se encaixa numa contagem e outro só na outra, dá UNKNOWN.
      */
     fun layout(text: String): Layout {
-        if (text.contains(APPLE_ITUNES_NS)) return Layout.ABSOLUTE
+        val hasAppleNs = text.contains(APPLE_ITUNES_NS)
         // Para cada elemento aberto: begin e end (como estão escritos) do elemento de cima com tempo.
         val stack = ArrayDeque<Pair<Double, Double?>?>().apply { addLast(null) }
         var timed = 0; var absOnly = 0; var relOnly = 0; var both = 0; var neither = 0
@@ -122,17 +122,23 @@ object TtmlStandard {
                 val ce = e ?: cb
                 mine = cb to e
                 val pe = parent?.second
-                if (parent != null && pe != null && parent.first > 0) {
+                if (parent != null && parent.first > 0) {
                     val pb = parent.first
                     // Com o pai começando quase no zero, a folga diminui para não confundir as contagens.
                     val tol = minOf(TOL, pb / 2)
-                    val abs = cb >= pb - tol && ce <= pe + tol
-                    val rel = cb >= -tol && ce <= pe - pb + tol
-                    when {
-                        abs && !rel -> absOnly++
-                        rel && !abs -> relOnly++
-                        abs && rel -> both++
-                        else -> neither++
+                    if (pe != null) {
+                        val abs = cb >= pb - tol && ce <= pe + tol
+                        val rel = cb >= -tol && ce <= pe - pb + tol
+                        when {
+                            abs && !rel -> absOnly++
+                            rel && !abs -> relOnly++
+                            abs && rel -> both++
+                            else -> neither++
+                        }
+                    } else {
+                        if (cb < -tol) neither++
+                        else if (cb < pb - tol) relOnly++
+                        else both++
                     }
                 }
             }
@@ -142,9 +148,9 @@ object TtmlStandard {
             timed == 0 -> Layout.UNTIMED
             absOnly > 0 && relOnly == 0 -> Layout.ABSOLUTE
             relOnly > 0 && absOnly == 0 -> Layout.RELATIVE
-            absOnly == 0 && relOnly == 0 && neither == 0 && both == 0 -> Layout.SAME
+            absOnly == 0 && relOnly == 0 && neither == 0 && both == 0 -> if (hasAppleNs) Layout.ABSOLUTE else Layout.SAME
             // Todos os filhos cabem nas duas contagens (ex.: div 5..30 com único <p> 7..10 após padronizar)
-            absOnly == 0 && relOnly == 0 && neither == 0 && both > 0 -> Layout.RELATIVE
+            absOnly == 0 && relOnly == 0 && neither == 0 && both > 0 -> if (hasAppleNs) Layout.ABSOLUTE else Layout.RELATIVE
             else -> Layout.UNKNOWN
         }
     }
@@ -245,7 +251,9 @@ object TtmlStandard {
         if (!text.contains(APPLE_ITUNES_NS)) {
             val timing = LRC_TIMING.find(text)?.groupValues?.get(1)
                 ?: when (TtmlInfo.of(standard).sync) { Sync.WORD -> "Word"; Sync.LINE -> "Line"; Sync.NONE -> "None" }
-            text = text.replaceFirst(TT_OPEN, "<tt $APPLE_ITUNES_NS itunes:timing=\"$timing\"")
+            TT_OPEN.find(text)?.let { m ->
+                text = text.replaceRange(m.range, "<${m.groupValues[1]} $APPLE_ITUNES_NS itunes:timing=\"$timing\"")
+            }
         }
         return text
     }
@@ -267,7 +275,9 @@ object TtmlStandard {
                 if (!cur.contains(APPLE_ITUNES_NS)) {
                     val timing = LRC_TIMING.find(cur)?.groupValues?.get(1)
                         ?: when (TtmlInfo.of(cur).sync) { Sync.WORD -> "Word"; Sync.LINE -> "Line"; Sync.NONE -> "None" }
-                    cur = cur.replaceFirst(TT_OPEN, "<tt $APPLE_ITUNES_NS itunes:timing=\"$timing\"")
+                    TT_OPEN.find(cur)?.let { m ->
+                        cur = cur.replaceRange(m.range, "<${m.groupValues[1]} $APPLE_ITUNES_NS itunes:timing=\"$timing\"")
+                    }
                 }
                 cur to if (cur == raw) Action.UNCHANGED else Action.FORMAT_ONLY
             }

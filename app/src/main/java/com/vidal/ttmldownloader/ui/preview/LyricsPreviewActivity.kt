@@ -198,8 +198,9 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     // Now playing: a tela segue o player de outro app
     private var follow = false
-    private var followed: NowPlayingTrack? = null
+    private var followed by mutableStateOf<NowPlayingTrack?>(null)
     private var npStarted = false
+    private var toggleGraceUntil = 0L
     private val npListener: (NowPlayingTrack?) -> Unit = { onPlayerChanged(it) }
 
     /** Linhas da letra e cada uma já separada em partes (vocal principal, de fundo, extras). */
@@ -248,6 +249,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     )
     private var offsetMs by mutableLongStateOf(0L)
     private var saving by mutableStateOf(false)
+    private var deleting by mutableStateOf(false)
     private var saveProgress by mutableFloatStateOf(0f)
     private var saveWaving by mutableStateOf(false)
     private var voiceEditorOpen by mutableStateOf(false)
@@ -448,7 +450,10 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun onPlayerChanged(np: NowPlayingTrack?) {
         if (isFinishing || isDestroyed) return
         val old = followed ?: return
-        if (np == null || np.key == old.key) return
+        if (np == null || np.key == old.key) {
+            pendingPlayerChange = null
+            return
+        }
         // Com o app em segundo plano, nada abre: abrir a tela da música nova trazia o app para a
         // frente, por cima do player. A troca fica para quando a tela voltar ([onResume])
         if (!resumedNow) { playerChangedWhileAway = true; return }
@@ -457,7 +462,16 @@ class LyricsPreviewActivity : ComponentActivity() {
         pendingPlayerChange = null
         val t = NowPlaying.match(np, Job.tracksSnapshot())
         // Mesmo arquivo (ex.: o player só completou duração/álbum): atualiza a referência sem reabrir
-        if (t != null && t.docId == audioId) { followed = np; return }
+        if (t != null && t.tree == tree && t.docId == audioId) {
+            followed = np
+            val nextCtrl = np.controller
+            if (nextCtrl != null && nextCtrl.sessionToken != old.controller?.sessionToken) {
+                val rp = RemotePlayback(nextCtrl)
+                playback = rp
+                duration = rp.duration()
+            }
+            return
+        }
         NowPlaying.removeListener(npListener)
         if (t != null) {
             startActivity(intent(this, t, follow = true).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
@@ -538,7 +552,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         // Tempos que o app não lê (TTML que não abre, LRC com tempos em outro formato): "Unknown format"
         if (!unreadable && decoded != null && hasFile) unreadable = if (isTtml) LyricsFormat.ttmlUnknown(decoded) else !synced && LyricsFormat.lrcUnknown(decoded)
         val computedShift = when {
-            !hasFile || fileDirId == null -> null
+            !hasFile || fileDirId == null || unreadable -> null
             isTtml -> "x.ttml"
             ext == "lrc" || ext == "elrc" || (ext == "txt" && synced) -> "x.lrc"
             else -> null
@@ -559,7 +573,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun showLines(l: List<LyricsTimeline.Line>) {
         swapping = false
         lines = l
-        val tagReadName = shiftName ?: lyricsName
+        val tagReadName = shiftName ?: ""
         origTags = if (rawText != null && tagReadName.isNotEmpty()) {
             try { LyricsVoiceEdit.readTags(tagReadName, rawText!!) } catch (_: Exception) { emptyList() }
         } else emptyList()
@@ -615,14 +629,14 @@ class LyricsPreviewActivity : ComponentActivity() {
                     LineModel(
                         main = Part(base.main.text, LyricsTimeline.Side.LEFT, base.main.ranges),
                         bg = base.bg?.let { Part(it.text, bgSide, it.ranges) },
-                        extras = base.extras,
+                        extras = base.extras.map { Part(it.text, LyricsTimeline.Side.LEFT, it.ranges) },
                         mainIsBg = true,
                     )
                 } else {
                     LineModel(
                         main = null,
                         bg = base.bg?.let { Part(it.text, LyricsTimeline.Side.LEFT, it.ranges) },
-                        extras = base.extras,
+                        extras = base.extras.map { Part(it.text, LyricsTimeline.Side.LEFT, it.ranges) },
                     )
                 }
             } else if (tag == null) {
@@ -650,7 +664,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     private fun applyVoiceTag(tag: LyricsVoiceEdit.VoiceTag) {
-        if (selectedTargets.isEmpty()) return
+        if (saving || deleting || selectedTargets.isEmpty()) return
         val nextMain = LinkedHashMap(voiceEdits)
         val nextBg = LinkedHashMap(bgVoiceEdits)
         val isLrc = shiftName == "x.lrc"
@@ -678,11 +692,13 @@ class LyricsPreviewActivity : ComponentActivity() {
         bgVoiceEdits = nextBg
         models = buildModels(lines)
         if (!hasPendingEdits) undoStack = emptyList()
+        flushPendingPlayerChange()
         // Mantém a seleção ativa para o usuário poder testar outras tags sem selecionar de novo
     }
 
     /** Desfaz a última alteração feita no editor (uma etapa por vez), sem limpar a seleção. */
     private fun undoLastEdit() {
+        if (saving || deleting) return
         val prev = undoStack.lastOrNull() ?: return
         undoStack = undoStack.dropLast(1)
         timingDragging = false
@@ -695,21 +711,23 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     private fun flushPendingPlayerChange() {
-        val np = pendingPlayerChange ?: return
-        if (!hasPendingEdits) {
-            pendingPlayerChange = null
-            onPlayerChanged(np)
-        }
+        if (pendingPlayerChange == null || hasPendingEdits) return
+        pendingPlayerChange = null
+        val np = NowPlaying.current ?: return
+        onPlayerChanged(np)
     }
 
     private fun closeVoiceEditor() {
         voiceEditorOpen = false
+        timingDragging = false
         selectedTargets = emptySet()
     }
 
     private fun handleBack() {
         // Fora do editor: volta imediatamente para a home (sem diálogo); dentro do editor: fecha o editor e limpa seleção
-        if (voiceEditorOpen) closeVoiceEditor() else finish()
+        if (dockReportCat != null) dockReportCat = null
+        else if (voiceEditorOpen) closeVoiceEditor()
+        else finish()
     }
 
     private fun effectiveEndMs(l: LyricsTimeline.Line): Long? {
@@ -729,14 +747,21 @@ class LyricsPreviewActivity : ComponentActivity() {
         // Arrastando o slider, a letra segue a posição dele, e não a da música
         val real = if (dragging) dragPos else pb.position()
         // O player de outro app pode tocar e pausar sozinho: o botão acompanha
-        if (follow) { val now = pb.isPlaying(); if (now != playing) playing = now }
+        if (follow && SystemClock.uptimeMillis() >= toggleGraceUntil) {
+            val now = pb.isPlaying()
+            if (now != playing) playing = now
+        }
         if (!dragging) {
             val d = pb.duration()
-            if (d > 0 && d != duration) duration = d
+            var durChanged = false
+            if (d > 0 && d != duration) {
+                duration = d
+                durChanged = true
+            }
             sliderPos = real
             // O texto do tempo só muda uma vez por segundo (o tick roda a cada 25 ou 50 ms)
             val sec = real / 1000
-            if (sec != lastSec) { lastSec = sec; timeText = fmt(real) + " / " + fmt(duration) }
+            if (sec != lastSec || durChanged) { lastSec = sec; timeText = fmt(real) + " / " + fmt(duration) }
         }
         // Com o ajuste, a letra anda junto: compara os tempos dela com a posição menos o ajuste
         val pos = real - offsetMs
@@ -805,7 +830,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun fillsOf(line: LyricsTimeline.Line, pos: Long): FloatArray = FloatArray(line.words.size) { i ->
         val w = line.words[i]
         if (pos <= w.startMs) 0f else {
-            val end = w.endMs ?: line.words.getOrNull(i + 1)?.startMs ?: line.endMs ?: (w.startMs + 300)
+            val nextSameBg = line.words.drop(i + 1).firstOrNull { it.background == w.background }?.startMs
+            val end = w.endMs ?: nextSameBg ?: line.endMs ?: (w.startMs + 300)
             if (pos >= end) 1f else (pos - w.startMs).toFloat() / maxOf(1L, end - w.startMs)
         }
     }
@@ -818,6 +844,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun togglePlay(haptic: Boolean = true) {
         val pb = playback ?: return
         val was = pb.isPlaying()
+        if (follow) toggleGraceUntil = SystemClock.uptimeMillis() + 600L
         pb.toggle()
         playing = if (follow) !was else pb.isPlaying()
         syncTick()
@@ -836,11 +863,13 @@ class LyricsPreviewActivity : ComponentActivity() {
     // ---------------------------------------------------------------- ajuste de tempo
 
     private fun nudge(by: Long) {
+        if (saving || deleting) return
         val target = (offsetMs + by).coerceIn(-maxOffset, maxOffset)
         if (target == offsetMs) return
         pushUndoSnapshot()
         setOffset(target)
         if (!hasPendingEdits) undoStack = emptyList()
+        flushPendingPlayerChange()
     }
 
     /** Muda o ajuste (só na tela): a linha do momento pode mudar com ele. */
@@ -862,7 +891,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val format = shiftName
         val fileName = lyricsName
         val curLyricsId = lyricsId
-        if ((ms == 0L && edits.isEmpty() && bgEdits.isEmpty()) || saving) return
+        if ((ms == 0L && edits.isEmpty() && bgEdits.isEmpty()) || saving || deleting) return
         if (!hasFileNow) { toast("Can't save embedded lyrics."); return }
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
         if (text == null || dir == null || format == null) { toast("Can't save these lyrics."); return }
@@ -949,25 +978,49 @@ class LyricsPreviewActivity : ComponentActivity() {
     // ---------------------------------------------------------------- apagar e baixar
 
     private fun deleteLyrics() {
-        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, lyricsId)
+        if (deleting || saving || !hasFileNow) return
+        deleting = true
+        val appCtx = applicationContext
+        val deletedId = lyricsId
+        val key = (intent.getStringExtra("tree") ?: "") + "|" + audioId
+        val curAudioName = audioName
+        val audioUri = DocumentsContract.buildDocumentUriUsingTree(tree, audioId)
+        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, deletedId)
         Thread {
-            val ok = try { DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) { false }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                if (!ok) { toast("Couldn't delete these lyrics."); return@runOnUiThread }
-                // A música na lista esquece o arquivo apagado na hora (antes, o id ficava até o
-                // Rescan, e baixar de novo dava "Failed to determine if … is child of …")
-                val key = (intent.getStringExtra("tree") ?: "") + "|" + audioId
-                Job.tracksSnapshot().firstOrNull { it.key == key }?.let { t ->
-                    if (t.ttmlId == lyricsId) t.ttmlId = null else if (t.lrcId == lyricsId) t.lrcId = null
+            val ok = try { DocumentsContract.deleteDocument(appCtx.contentResolver, uri) } catch (_: Exception) { false }
+            if (!ok) {
+                runOnUiThread {
+                    deleting = false
+                    if (!isDestroyed) toast("Couldn't delete these lyrics.")
                 }
-                Job.needsRescan = true
-                Toast.makeText(this, "Lyrics deleted", Toast.LENGTH_SHORT).show()
-                // Permanece na tela sem interromper o áudio, com transição suave para o cartão de download embaixo
-                lyricsId = ""
-                lyricsName = ""
-                rawText = null
-                shiftName = null
+                return@Thread
+            }
+            // A música na lista esquece o arquivo apagado na hora (mesmo se a tela fechar antes de concluir)
+            val tr = Job.tracksSnapshot().firstOrNull { it.key == key }
+            tr?.let { t ->
+                if (t.ttmlId == deletedId) { t.ttmlId = null; t.ttmlFacts = null }
+                else if (t.lrcId == deletedId) { t.lrcId = null; t.lrcFacts = null }
+            }
+            Job.needsRescan = true
+            Job.notifyTrackChanged()
+            val remId = tr?.ttmlId ?: tr?.lrcId ?: ""
+            val remName = when {
+                remId.isEmpty() -> ""
+                remId == tr?.ttmlId -> tr.ttmlFile
+                remId == tr?.lrcId -> tr.lrcFile
+                else -> ""
+            }
+            val remDir = if (remId.isNotEmpty()) tr?.dirId else null
+            val fallback = if (remId.isNotEmpty()) {
+                readLyrics(audioUri, remId, remName, remDir, curAudioName)
+            } else {
+                readLyrics(audioUri, "", "", null, curAudioName)
+            }
+            val nextIntent = if (tr != null && remId.isNotEmpty()) intent(appCtx, tr, follow, remId, remName) else null
+            runOnUiThread {
+                deleting = false
+                if (isDestroyed) return@runOnUiThread
+                Toast.makeText(appCtx, "Lyrics deleted", Toast.LENGTH_SHORT).show()
                 voiceEditorOpen = false
                 following = true
                 voiceEdits = emptyMap()
@@ -978,15 +1031,15 @@ class LyricsPreviewActivity : ComponentActivity() {
                 offsetMs = 0L
                 dockReport = false
                 dockReportCat = null
-                hasFileNow = false
-                hasLyricsNow = false
-                hasTiming = false
-                loaded = Loaded(
-                    hasFile = false, text = null, isTtml = false, synced = false, words = false,
-                    unreadable = false, kind = "Plain", format = "Embedded", lines = emptyList(),
-                )
                 swapping = true
-                pendingSwap = PendingSwap(lines = emptyList())
+                pendingSwap = PendingSwap(
+                    nextIntent = nextIntent,
+                    lyricsId = remId,
+                    lyricsName = remName,
+                    dirId = remDir,
+                    loaded = fallback,
+                    lines = fallback.lines,
+                )
                 swapRequest++
                 flushPendingPlayerChange()
             }
@@ -1209,13 +1262,14 @@ class LyricsPreviewActivity : ComponentActivity() {
         BackHandler(enabled = voiceEditorOpen) {
             handleBack()
         }
+        var controlsRootTop by remember { mutableFloatStateOf(0f) }
         Box(Modifier.fillMaxSize().background(surfaces.screen)) {
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
                 TopBar()
                 TitleBlock(p)
-                Lyrics(Modifier.weight(1f), p)
+                Lyrics(Modifier.weight(1f), p, controlsRootTop)
             }
-            Controls(Modifier.align(Alignment.BottomCenter), p)
+            Controls(Modifier.align(Alignment.BottomCenter), p) { controlsRootTop = it }
         }
         if (askDelete) ConfirmDialog(
             title = "Delete lyrics?",
@@ -1316,7 +1370,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 }
                 Spacer(Modifier.weight(1f))
                 AnimatedVisibility(
-                    visible = hasFileNow && hasLyricsNow && !dockReport,
+                    visible = hasLyricsNow && !dockReport,
                     enter = fadeIn(tween(180)),
                     exit = fadeOut(tween(120)),
                 ) {
@@ -1380,7 +1434,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                         Button(
                                             // Baixando ou salvando, o botão some com fade sem ficar cinza (não desativa): só ignora o toque
                                             onClick = {
-                                                if (working || !showPrimary) Unit
+                                                if (working || deleting || !showPrimary) Unit
                                                 else if (showSave) saveChanges()
                                                 else if (Job.running) toast("Wait until the download finishes, or tap Stop.")
                                                 else { askReplaceClean = false; askReplace = true }
@@ -1427,7 +1481,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                                 Spacer(Modifier.width(2.dp))
                                                 CleanDownloadButton(
                                                     onClick = {
-                                                        if (working || !showPrimary) Unit
+                                                        if (working || deleting || !showPrimary) Unit
                                                         else if (Job.running) toast("Wait until the download finishes, or tap Stop.")
                                                         else { askReplaceClean = true; askReplace = true }
                                                     },
@@ -1451,7 +1505,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         ) {
                             Box(Modifier.width((48.dp + delGap) * (1f - grow)).height(48.dp).clipToBounds(), contentAlignment = Alignment.CenterEnd) {
                                 FilledTonalIconButton(
-                                    onClick = { if (working) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askDelete = true },
+                                    onClick = { if (working || deleting) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askDelete = true },
                                     shapes = IconButtonDefaults.shapes(shape = CircleShape),
                                     colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = colors.errorContainer, contentColor = colors.error),
                                     modifier = Modifier.requiredSize(48.dp).alpha((1f - grow * 2f).coerceIn(0f, 1f)),
@@ -1622,7 +1676,7 @@ class LyricsPreviewActivity : ComponentActivity() {
      * topo por cima dos controles.
      */
     @Composable
-    private fun Lyrics(modifier: Modifier, editProgress: Float) {
+    private fun Lyrics(modifier: Modifier, editProgress: Float, controlsRootTop: Float) {
         val list = rememberLazyListState()
         val density = LocalDensity.current
         val view = LocalView.current
@@ -1636,6 +1690,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         var listRootTop by remember { mutableFloatStateOf(0f) }
         var listHeight by remember { mutableFloatStateOf(0f) }
         var draggingSelect by remember { mutableStateOf(false) }
+        val curControlsTop by rememberUpdatedState(controlsRootTop)
+        val editLocked by rememberUpdatedState(saving || deleting)
 
         // Detecta rolagem manual do usuário (ignora rolagem automática da letra) para desligar Follow
         val userScrollDetector = remember {
@@ -1652,7 +1708,11 @@ class LyricsPreviewActivity : ComponentActivity() {
         // A linha da tela mudou (ou Follow/slider): acompanha direto no drag do slider e com mola no resto
         LaunchedEffect(scrollLine, settleRequest, following, dragging) {
             val idx = scrollLine
-            if (idx < 0 || swapping) return@LaunchedEffect
+            if (idx < -1 || swapping) return@LaunchedEffect
+            if (idx == -1) {
+                if (dragging) list.scrollToItem(0) else if (following) list.animateScrollToItem(0)
+                return@LaunchedEffect
+            }
             if (dragging) {
                 list.scrollToItem(idx, -gap.roundToInt())
                 return@LaunchedEffect
@@ -1717,27 +1777,31 @@ class LyricsPreviewActivity : ComponentActivity() {
 
         fun targetAtRootY(rootY: Float): LineTarget? {
             val visible = list.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.index }
+            val topLimit = curControlsTop
+            val maxBottom = if (topLimit > 0f) topLimit else Float.MAX_VALUE
+            val y = if (topLimit > 0f) minOf(rootY, topLimit - 1f) else rootY
             var best: LineTarget? = null
             var bestDist = Float.MAX_VALUE
             for ((t, bounds) in targetBounds) {
                 if (t.index !in visible) continue
                 val (top, bottom) = bounds
-                if (rootY in top..bottom) return t
-                val d = minOf(abs(rootY - top), abs(rootY - bottom))
+                if (top >= maxBottom) continue
+                if (y in top..bottom) return t
+                val d = minOf(abs(y - top), abs(y - bottom))
                 if (d < bestDist) { bestDist = d; best = t }
             }
             return if (bestDist < with(density) { 28.dp.toPx() }) best else null
         }
 
         // Multitoque no editor: segurar com o dedo 1 seleciona/arrasta faixa; dedo 2 rola a lista ao mesmo tempo
-        val dragSelectMod = if (voiceEditorOpen) {
+        val dragSelectMod = if (voiceEditorOpen && !saving && !deleting) {
             Modifier.pointerInput(Unit) {
                 val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                 val touchSlop = viewConfiguration.touchSlop
-                val edgePx = with(density) { 56.dp.toPx() }
                 awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        if (editLocked) continue
                         val primaryId = down.id
                         val downPos = down.position
                         var longPressed = false
@@ -1761,10 +1825,12 @@ class LyricsPreviewActivity : ComponentActivity() {
                                 cancelled = true
                             }
                         }
-                        if (!longPressed) continue
+                        if (!longPressed || editLocked) continue
+                        val startRootY = listRootTop + downPos.y
+                        if (curControlsTop > 0f && startRootY >= curControlsTop) continue
 
                         val allTargets = orderedTargets()
-                        val initialHit = targetAtRootY(listRootTop + downPos.y) ?: continue
+                        val initialHit = targetAtRootY(startRootY) ?: continue
                         val startPos = allTargets.indexOf(initialHit)
                         if (startPos < 0) continue
 
@@ -1789,8 +1855,8 @@ class LyricsPreviewActivity : ComponentActivity() {
 
                         try {
                             while (true) {
-                                val nearTop = primaryY < edgePx
-                                val nearBottom = listHeight > 0f && primaryY > listHeight - edgePx
+                                val nearTop = primaryY < 0f
+                                val nearBottom = curControlsTop > 0f && listRootTop + primaryY > curControlsTop
                                 // Pass Initial garante que soltar o dedo 1 após segurar não dispare o clickable (seek) da linha
                                 val event = if (nearTop || nearBottom) {
                                     withTimeoutOrNull(16L) { awaitPointerEvent(PointerEventPass.Initial) }
@@ -1798,9 +1864,9 @@ class LyricsPreviewActivity : ComponentActivity() {
                                     awaitPointerEvent(PointerEventPass.Initial)
                                 }
                                 if (event == null) {
-                                    // Mantém auto-scroll suave nas bordas mesmo com o dedo 1 parado
+                                    // Mantém auto-scroll suave apenas quando o dedo 1 invade o card de cima ou os controles de baixo
                                     following = false
-                                    list.dispatchRawDelta(if (nearTop) -14f else 14f)
+                                    list.dispatchRawDelta(if (nearTop) -7f else 7f)
                                     updateSelectionAt(primaryY)
                                     continue
                                 }
@@ -1817,17 +1883,17 @@ class LyricsPreviewActivity : ComponentActivity() {
                                     if (abs(dy) > 0.5f) {
                                         other.consume()
                                         following = false
-                                        list.dispatchRawDelta(-dy)
+                                        list.dispatchRawDelta(-dy * 2.2f)
                                         secondFingerScrolled = true
                                     }
                                 }
                                 if (!secondFingerScrolled) {
-                                    if (primaryY < edgePx) {
+                                    if (primaryY < 0f) {
                                         following = false
-                                        list.dispatchRawDelta(-16f)
-                                    } else if (listHeight > 0f && primaryY > listHeight - edgePx) {
+                                        list.dispatchRawDelta(-8f)
+                                    } else if (curControlsTop > 0f && listRootTop + primaryY > curControlsTop) {
                                         following = false
-                                        list.dispatchRawDelta(16f)
+                                        list.dispatchRawDelta(8f)
                                     }
                                 }
                                 updateSelectionAt(primaryY)
@@ -1930,10 +1996,11 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun voiceBarLabel(tag: LyricsVoiceEdit.VoiceTag): String = voiceTagLabel(tag)
 
     @Composable
-    private fun VoiceTagCircle(tag: LyricsVoiceEdit.VoiceTag, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    private fun VoiceTagCircle(tag: LyricsVoiceEdit.VoiceTag, onClick: () -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) {
         val (bg, fg) = voiceTagColors(tag)
         Surface(
             onClick = onClick,
+            enabled = enabled,
             shape = CircleShape,
             color = bg,
             border = voiceTagBorder(tag),
@@ -2087,6 +2154,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     toggleSelectTarget(lineTarget)
                                 },
+                                enabled = !saving && !deleting,
                                 modifier = Modifier
                                     .requiredSize(26.dp)
                                     .graphicsLayer {
@@ -2188,8 +2256,16 @@ class LyricsPreviewActivity : ComponentActivity() {
                     tag = rowTag,
                     vPad = lerp(6.dp, 8.dp, editProgress),
                 ) { mod, fillW ->
-                    Box(mod) {
+                    Column(mod) {
                         KaraokeText(i, bgPart, bgStyle, base, wordColor, wordKey, if (fillNow) colors.primary else null, dim = !bgIsPromoted, fillWidth = fillW)
+                        if (standaloneBg) {
+                            for (extra in m.extras) {
+                                Text(
+                                    extra.text, style = style.copy(fontSize = (baseSp * 0.7f).sp), color = colors.onSurfaceVariant.copy(alpha = 0.85f),
+                                    textAlign = extra.side.align(), modifier = if (fillW) Modifier.fillMaxWidth() else Modifier,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2236,8 +2312,10 @@ class LyricsPreviewActivity : ComponentActivity() {
                     val l0 = tl.getLineForOffset(si)
                     val l1 = tl.getLineForOffset(maxOf(si, ei - 1))
                     for (line in l0..l1) {
-                        val left = if (line == l0) xOf(tl, line, s) else tl.getLineLeft(line)
-                        val right = if (line == l1) xOf(tl, line, e) else tl.getLineRight(line)
+                        val a = if (line == l0) xOf(tl, line, s) else tl.getLineLeft(line)
+                        val b = if (line == l1) xOf(tl, line, e) else tl.getLineRight(line)
+                        val left = minOf(a, b)
+                        val right = maxOf(a, b)
                         if (right <= left) continue
                         clipRect(left, tl.getLineTop(line), right, tl.getLineBottom(line)) {
                             drawText(tl, color = fill.copy(alpha = fill.alpha * fade))
@@ -2255,10 +2333,13 @@ class LyricsPreviewActivity : ComponentActivity() {
         val i = pos.toInt().coerceIn(0, maxLen)
         val frac = (pos - i).coerceIn(0f, 1f)
         val end = l.getLineEnd(line)
-        if (i >= end) return l.getLineRight(line)
+        fun endEdge(idx: Int): Float =
+            if (l.getBidiRunDirection(idx.coerceIn(0, maxOf(0, maxLen - 1))) == androidx.compose.ui.text.style.ResolvedTextDirection.Rtl) l.getLineLeft(line)
+            else l.getLineRight(line)
+        if (i >= end) return endEdge(end - 1)
         val x0 = l.getHorizontalPosition(i, usePrimaryDirection = true)
-        val x1 = if (i + 1 < end) l.getHorizontalPosition(i + 1, usePrimaryDirection = true) else l.getLineRight(line)
-        return x0 + (maxOf(x1, x0) - x0) * frac
+        val x1 = if (i + 1 < end) l.getHorizontalPosition(i + 1, usePrimaryDirection = true) else endEdge(i)
+        return x0 + (x1 - x0) * frac
     }
 
     private enum class BottomSlot { NONE, TIMING, DOWNLOAD, REPORT }
@@ -2269,13 +2350,13 @@ class LyricsPreviewActivity : ComponentActivity() {
      * relatório da rodada (logo após baixar); grupo do M3 Expressive com sombra.
      */
     @Composable
-    private fun Controls(modifier: Modifier, editProgress: Float) {
+    private fun Controls(modifier: Modifier, editProgress: Float, onControlsTop: (Float) -> Unit) {
         val surfaces = LocalAppSurfaces.current
         val colors = MaterialTheme.colorScheme
         val bottomSlot = when {
             dockReport -> BottomSlot.REPORT
-            !hasLyricsNow || dockDownloading -> BottomSlot.DOWNLOAD
-            voiceEditorOpen && hasFileNow && (hasTiming || shiftName != null) -> BottomSlot.TIMING
+            (lyricsReady && !hasLyricsNow) || dockDownloading -> BottomSlot.DOWNLOAD
+            voiceEditorOpen && hasFileNow && shiftName != null -> BottomSlot.TIMING
             else -> BottomSlot.NONE
         }
         var lastSlot by remember { mutableStateOf(BottomSlot.TIMING) }
@@ -2286,10 +2367,11 @@ class LyricsPreviewActivity : ComponentActivity() {
         val showTopCard = bottomSlot != BottomSlot.NONE
 
         val view = LocalView.current
+        val editLocked = saving || deleting
         val pillAnim = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
         val showClear = voiceEditorOpen && selectedTargets.isNotEmpty() && !dockReport && !dockDownloading
         val showFollow = hasTiming && !following && !dockReport && !dockDownloading
-        val showEdit = hasFileNow && (hasTiming || shiftName != null) && hasLyricsNow && !dockReport && !dockDownloading
+        val showEdit = hasFileNow && shiftName != null && hasLyricsNow && !dockReport && !dockDownloading
         val showDiscard = hasPendingEdits && !dockReport && !dockDownloading
         val anyPill = showClear || showFollow || showEdit || showDiscard
 
@@ -2313,9 +2395,11 @@ class LyricsPreviewActivity : ComponentActivity() {
                         Box(Modifier.padding(end = if (showFollow || showEdit || showDiscard) 6.dp else 0.dp)) {
                             Surface(
                                 onClick = {
+                                    if (editLocked) return@Surface
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     selectedTargets = emptySet()
                                 },
+                                enabled = !editLocked,
                                 shape = CircleShape,
                                 color = surfaces.card,
                                 shadowElevation = 4.dp,
@@ -2378,9 +2462,11 @@ class LyricsPreviewActivity : ComponentActivity() {
                         Box(Modifier.padding(end = if (showDiscard) 6.dp else 0.dp)) {
                             Surface(
                                 onClick = {
+                                    if (editLocked) return@Surface
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     if (voiceEditorOpen) closeVoiceEditor() else voiceEditorOpen = true
                                 },
+                                enabled = !editLocked,
                                 shape = CircleShape,
                                 color = editBg,
                                 shadowElevation = 4.dp,
@@ -2414,9 +2500,11 @@ class LyricsPreviewActivity : ComponentActivity() {
                     ) {
                         Surface(
                             onClick = {
+                                if (editLocked) return@Surface
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                 undoLastEdit()
                             },
+                            enabled = !editLocked,
                             shape = CircleShape,
                             color = colors.errorContainer,
                             shadowElevation = 4.dp,
@@ -2440,63 +2528,65 @@ class LyricsPreviewActivity : ComponentActivity() {
                 label = "top card progress",
             )
             val t = topCardProgress.coerceIn(0f, 1f)
-            if (t > 0.002f || showTopCard) {
-                val cardBg by animateColorAsState(
-                    targetValue = when (shownSlot) {
-                        BottomSlot.DOWNLOAD -> colors.primaryContainer
-                        BottomSlot.REPORT -> surfaces.dock
-                        BottomSlot.TIMING, BottomSlot.NONE -> surfaces.card
-                    },
-                    animationSpec = tween(180),
-                    label = "bottom card bg",
-                )
-                Box(Modifier.fillMaxWidth().padding(bottom = 3.dp * t)) {
-                    Surface(
-                        shape = groupItemShapes(0, 2).shape,
-                        color = cardBg,
-                        shadowElevation = 6.dp * t,
-                        modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = (t * 2.5f).coerceIn(0f, 1f) },
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .clipToBounds()
-                                .layout { measurable, constraints ->
-                                    val p = measurable.measure(constraints)
-                                    val h = (p.height * t).roundToInt().coerceAtLeast(0)
-                                    layout(p.width, h) { p.placeRelative(0, h - p.height) }
-                                },
+            Column(Modifier.fillMaxWidth().onGloballyPositioned { onControlsTop(it.positionInRoot().y) }) {
+                if (t > 0.002f || showTopCard) {
+                    val cardBg by animateColorAsState(
+                        targetValue = when (shownSlot) {
+                            BottomSlot.DOWNLOAD -> colors.primaryContainer
+                            BottomSlot.REPORT -> surfaces.dock
+                            BottomSlot.TIMING, BottomSlot.NONE -> surfaces.card
+                        },
+                        animationSpec = tween(180),
+                        label = "bottom card bg",
+                    )
+                    Box(Modifier.fillMaxWidth().padding(bottom = 3.dp * t)) {
+                        Surface(
+                            shape = groupItemShapes(0, 2).shape,
+                            color = cardBg,
+                            shadowElevation = 6.dp * t,
+                            modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = (t * 2.5f).coerceIn(0f, 1f) },
                         ) {
-                            AnimatedContent(
-                                targetState = shownSlot,
-                                transitionSpec = {
-                                    (fadeIn(tween(160, delayMillis = 40)) togetherWith fadeOut(tween(90)))
-                                        .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
-                                },
-                                contentAlignment = Alignment.TopCenter,
-                                label = "bottom card switch",
-                            ) { slot ->
-                                when (slot) {
-                                    BottomSlot.TIMING -> Timing()
-                                    BottomSlot.DOWNLOAD -> BottomDownloadContent()
-                                    BottomSlot.REPORT -> BottomReportContent()
-                                    BottomSlot.NONE -> Spacer(Modifier.fillMaxWidth().height(0.dp))
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clipToBounds()
+                                    .layout { measurable, constraints ->
+                                        val p = measurable.measure(constraints)
+                                        val h = (p.height * t).roundToInt().coerceAtLeast(0)
+                                        layout(p.width, h) { p.placeRelative(0, h - p.height) }
+                                    },
+                            ) {
+                                AnimatedContent(
+                                    targetState = shownSlot,
+                                    transitionSpec = {
+                                        (fadeIn(tween(160, delayMillis = 40)) togetherWith fadeOut(tween(90)))
+                                            .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
+                                    },
+                                    contentAlignment = Alignment.TopCenter,
+                                    label = "bottom card switch",
+                                ) { slot ->
+                                    when (slot) {
+                                        BottomSlot.TIMING -> Timing()
+                                        BottomSlot.DOWNLOAD -> BottomDownloadContent()
+                                        BottomSlot.REPORT -> BottomReportContent()
+                                        BottomSlot.NONE -> Spacer(Modifier.fillMaxWidth().height(0.dp))
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                val playerTopRadius by animateDpAsState(
+                    if (showTopCard) 6.dp else 24.dp,
+                    spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+                    label = "player top radius",
+                )
+                Surface(
+                    shape = RoundedCornerShape(topStart = playerTopRadius, topEnd = playerTopRadius, bottomStart = 24.dp, bottomEnd = 24.dp),
+                    color = surfaces.card,
+                    shadowElevation = 6.dp,
+                ) { Player(editProgress) }
             }
-            val playerTopRadius by animateDpAsState(
-                if (showTopCard) 6.dp else 24.dp,
-                spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
-                label = "player top radius",
-            )
-            Surface(
-                shape = RoundedCornerShape(topStart = playerTopRadius, topEnd = playerTopRadius, bottomStart = 24.dp, bottomEnd = 24.dp),
-                color = surfaces.card,
-                shadowElevation = 6.dp,
-            ) { Player(editProgress) }
         }
     }
 
@@ -2555,9 +2645,11 @@ class LyricsPreviewActivity : ComponentActivity() {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = {
+                        if (deleting) return@Button
                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         if (running) Job.stopNow() else downloadFromDock(clean = false)
                     },
+                    enabled = !deleting,
                     shapes = ButtonDefaults.shapes(
                         shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = dockTrailingRadius, bottomEnd = dockTrailingRadius),
                         pressedShape = leadingConnected.pressedShape,
@@ -2587,7 +2679,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     Row {
                         Spacer(Modifier.width(2.dp))
                         CleanDownloadButton(
-                            onClick = { downloadFromDock(clean = true) },
+                            onClick = { if (!deleting) downloadFromDock(clean = true) },
                             height = 56.dp,
                             width = 56.dp,
                             iconSize = 22.dp,
@@ -2651,6 +2743,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     following = true
                     settleRequest++
                 },
+                enabled = playback != null,
                 valueRange = 0f..maxOf(1L, duration).toFloat(),
                 modifier = Modifier.semantics { contentDescription = "Song position" },
             )
@@ -2754,11 +2847,12 @@ class LyricsPreviewActivity : ComponentActivity() {
                 LyricsVoiceEdit.VoiceTag.NONE,
             )
         }
+        val editLocked = saving || deleting
         val tagScroll = rememberScrollState()
         Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 8.dp, bottom = 10.dp)) {
             if (shiftName != null) {
                 val hasSel = selectedTargets.isNotEmpty()
-                val rowAlpha by animateFloatAsState(if (hasSel) 1f else 0.62f, tween(140), label = "voice row alpha")
+                val rowAlpha by animateFloatAsState(if (hasSel && !editLocked) 1f else 0.62f, tween(140), label = "voice row alpha")
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -2771,12 +2865,12 @@ class LyricsPreviewActivity : ComponentActivity() {
                         val (bg, fg) = voiceTagColors(tag)
                         Surface(
                             onClick = {
-                                if (hasSel) {
+                                if (hasSel && !editLocked) {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     applyVoiceTag(tag)
                                 }
                             },
-                            enabled = hasSel,
+                            enabled = hasSel && !editLocked,
                             shape = CircleShape,
                             color = bg,
                             border = voiceTagBorder(tag),
@@ -2808,18 +2902,20 @@ class LyricsPreviewActivity : ComponentActivity() {
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val tonal = IconButtonDefaults.filledTonalIconButtonColors(containerColor = surfaces.inset, contentColor = colors.onSurfaceVariant)
-                    FilledTonalIconButton(onClick = { nudge(-STEP) }, shapes = IconButtonDefaults.shapes(shape = CircleShape), colors = tonal, modifier = Modifier.size(34.dp)) {
+                    FilledTonalIconButton(onClick = { nudge(-STEP) }, enabled = !editLocked, shapes = IconButtonDefaults.shapes(shape = CircleShape), colors = tonal, modifier = Modifier.size(34.dp)) {
                         Icon(painterResource(R.drawable.ic_remove), contentDescription = "50 ms earlier")
                     }
                     // Slider do M3 Expressive em passos de 50 ms: o meio é "sem ajuste"
                     Slider(
                         value = offsetMs.toFloat(),
                         onValueChange = { v ->
-                            if (!timingDragging) {
-                                timingDragging = true
-                                pushUndoSnapshot()
+                            if (!editLocked) {
+                                if (!timingDragging) {
+                                    timingDragging = true
+                                    pushUndoSnapshot()
+                                }
+                                setOffset(Math.round(v / STEP) * STEP)
                             }
-                            setOffset(Math.round(v / STEP) * STEP)
                         },
                         onValueChangeFinished = {
                             timingDragging = false
@@ -2828,11 +2924,13 @@ class LyricsPreviewActivity : ComponentActivity() {
                                 undoStack = undoStack.dropLast(1)
                             }
                             if (!hasPendingEdits) undoStack = emptyList()
+                            flushPendingPlayerChange()
                         },
+                        enabled = !editLocked,
                         valueRange = (-maxOffset).toFloat()..maxOffset.toFloat(),
                         modifier = Modifier.weight(1f).height(34.dp).padding(horizontal = 4.dp).semantics { contentDescription = "Lyrics timing" },
                     )
-                    FilledTonalIconButton(onClick = { nudge(STEP) }, shapes = IconButtonDefaults.shapes(shape = CircleShape), colors = tonal, modifier = Modifier.size(34.dp)) {
+                    FilledTonalIconButton(onClick = { nudge(STEP) }, enabled = !editLocked, shapes = IconButtonDefaults.shapes(shape = CircleShape), colors = tonal, modifier = Modifier.size(34.dp)) {
                         Icon(painterResource(R.drawable.ic_add), contentDescription = "50 ms later")
                     }
                     Spacer(Modifier.width(8.dp))

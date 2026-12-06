@@ -67,14 +67,17 @@ object EmbeddedLyrics {
         s.readFully(h)
         if (String(h, 0, 3, Charsets.ISO_8859_1) != "ID3") return null
         val ver = h[3].toInt()
+        val flags = h[5].toInt()
         val size = synchsafe(h, 6)
         if (size <= 0 || size > 64 * 1024 * 1024) return null
-        val tag = ByteArray(size)
-        s.readFully(tag)
+        val rawTag = ByteArray(size)
+        s.readFully(rawTag)
+        val tag = if (ver < 4 && (flags and 0x80) != 0) Tags.deunsync(rawTag) else rawTag
         var synced: String? = null
+        var syncedUslt: String? = null
         var plain: String? = null
         var p = 0
-        if (ver >= 3 && (h[5].toInt() and 0x40) != 0) {
+        if (ver >= 3 && (flags and 0x40) != 0) {
             if (tag.size < 4) return null
             p = if (ver == 4) synchsafe(tag, 0) else 4 + be32(tag, 0)
             if (p < 4 || p > tag.size) return null
@@ -84,16 +87,37 @@ object EmbeddedLyrics {
             val id = String(tag, p, if (ver == 2) 3 else 4, Charsets.ISO_8859_1)
             if (id[0] == '\u0000') break
             val len = when (ver) { 2 -> be24(tag, p + 3); 4 -> synchsafe(tag, p + 4); else -> be32(tag, p + 4) }
-            if (len < 0 || p + head + len > tag.size) break
+            if (len < 0 || len > tag.size - (p + head)) break
             if (len == 0) { p += head; continue }
-            val from = p + head; val to = from + len
+            val to = p + head + len
+            var from = p + head
+            var data = tag
+            var dTo = to
+            if (ver == 4 && (id == "USLT" || id == "SYLT")) {
+                val f2 = tag[p + 9].toInt()
+                if ((f2 and 0x0C) != 0) { p = to; continue }
+                if ((f2 and 0x40) != 0) from += 1
+                if ((f2 and 0x01) != 0) from += 4
+                if (from >= to) { p = to; continue }
+                if ((f2 and 0x02) != 0 || (flags and 0x80) != 0) {
+                    data = Tags.deunsync(tag, from, to)
+                    from = 0
+                    dTo = data.size
+                }
+            }
             when (id) {
-                "USLT", "ULT" -> if (plain == null) plain = uslt(tag, from, to)
-                "SYLT", "SLT" -> if (synced == null) synced = sylt(tag, from, to)
+                "USLT", "ULT" -> uslt(data, from, dTo)?.let { u ->
+                    if (com.vidal.ttmldownloader.lyrics.LrcInfo.of(u).sync != com.vidal.ttmldownloader.lyrics.Sync.NONE) {
+                        if (syncedUslt == null) syncedUslt = u
+                    } else if (plain == null) {
+                        plain = u
+                    }
+                }
+                "SYLT", "SLT" -> if (synced == null) synced = sylt(data, from, dTo)
             }
             p = to
         }
-        return synced ?: plain
+        return synced ?: syncedUslt ?: plain
     }
 
     /** USLT: codificação, idioma (3), descrição terminada em zero, texto. */
@@ -189,7 +213,7 @@ object EmbeddedLyrics {
             p += 4
             val c = String(b, p, l, Charsets.UTF_8); p += l
             val eq = c.indexOf('=')
-            if (eq > 0 && c.substring(0, eq).uppercase() in setOf("LYRICS", "SYNCEDLYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS")) found += c.substring(eq + 1)
+            if (eq > 0 && c.substring(0, eq).uppercase(java.util.Locale.ROOT) in setOf("LYRICS", "SYNCEDLYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS")) found += c.substring(eq + 1)
         }
         return found.firstOrNull { LRC_TIME.containsMatchIn(it) } ?: found.firstOrNull { it.isNotBlank() }
     }
@@ -265,7 +289,7 @@ object EmbeddedLyrics {
                 if (p + 16 > to) break
                 size = (be32(b, p + 8).toLong() shl 32) or (be32(b, p + 12).toLong() and 0xFFFFFFFFL); header = 16
             } else if (size == 0L) size = (to - p).toLong()
-            if (size < header || p + size > to) break
+            if (size < header || size > (to - p).toLong()) break
             out += Triple(String(b, p + 4, 4, Charsets.ISO_8859_1), p + header, (p + size).toInt())
             p = (p + size).toInt()
         }

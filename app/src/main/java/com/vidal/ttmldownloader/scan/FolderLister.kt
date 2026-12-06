@@ -89,7 +89,9 @@ class FolderLister(private val resolver: ContentResolver, cacheFile: File) {
             return loaded
         }
 
+        @Synchronized
         fun get(key: String): List<Sub>? = ensureLoaded()[key]
+        @Synchronized
         fun put(key: String, subs: List<Sub>) { ensureLoaded()[key] = subs }
 
         private fun load(): MutableMap<String, List<Sub>> = try {

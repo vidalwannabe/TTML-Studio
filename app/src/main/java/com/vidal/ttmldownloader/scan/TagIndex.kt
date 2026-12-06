@@ -28,13 +28,20 @@ object TagIndex {
     fun granted(ctx: Context) = ctx.checkSelfPermission(permission()) == PackageManager.PERMISSION_GRANTED
 
     /** Caminho do arquivo da música, ou null se o documento não for do armazenamento do aparelho. */
+    @Suppress("DEPRECATION")
     fun path(t: Track): String? {
         val id = t.docId
         val i = id.indexOf(':')
         if (i <= 0) return null
         val volume = id.substring(0, i)
-        val rest = id.substring(i + 1)
-        return if (volume.equals("primary", ignoreCase = true)) "/storage/emulated/0/$rest" else "/storage/$volume/$rest"
+        val rest = id.substring(i + 1).trimStart('/')
+        return when {
+            volume.equals("primary", ignoreCase = true) ->
+                android.os.Environment.getExternalStorageDirectory().absolutePath + "/" + rest
+            volume.equals("home", ignoreCase = true) ->
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS).absolutePath + "/" + rest
+            else -> "/storage/$volume/$rest"
+        }
     }
 
     private class Row(val media: Track.Media, val modifiedSec: Long)
@@ -98,9 +105,11 @@ object TagIndex {
      */
     private fun rescanFiles(ctx: Context, paths: List<String>) {
         if (paths.isEmpty()) return
-        val left = CountDownLatch(paths.size)
-        MediaScannerConnection.scanFile(ctx, paths.toTypedArray(), null) { _, _ -> left.countDown() }
-        left.await(2, TimeUnit.MINUTES)
+        for (batch in paths.chunked(200)) {
+            val left = CountDownLatch(batch.size)
+            MediaScannerConnection.scanFile(ctx, batch.toTypedArray(), null) { _, _ -> left.countDown() }
+            left.await(2, TimeUnit.MINUTES)
+        }
     }
 
     /** Uma leitura em andamento: o download espera ela terminar ([awaitIdle]). */

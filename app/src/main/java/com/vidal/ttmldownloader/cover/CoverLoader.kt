@@ -45,6 +45,9 @@ class CoverLoader(context: Context, private val sizePx: Int) {
         }
         /** Álbuns sem capa nenhuma (para não tentar de novo a cada rolagem). */
         private val missing = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        private val knownKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        @Volatile var version: Long = 0L
+            private set
         private val inFlight = java.util.concurrent.ConcurrentHashMap<String, Any>()
         private fun bgFactory(name: String, priority: Int = android.os.Process.THREAD_PRIORITY_BACKGROUND) = ThreadFactory { r ->
             Thread({ android.os.Process.setThreadPriority(priority); r.run() }, name)
@@ -102,6 +105,7 @@ class CoverLoader(context: Context, private val sizePx: Int) {
                 cache.get(k)?.let { return it }
                 if (k in missing) return null
                 val bmp = fromDisk(k) ?: (fromFile(tree, coverId) ?: mediaThumb(mediaId) ?: embedded(tree, firstTrackId))?.let { square(it) }?.also { toDisk(k, it) }?.let { compact(it) }
+                knownKeys += k
                 if (bmp == null) missing += k else cache.put(k, bmp)
                 bmp
             }
@@ -178,15 +182,27 @@ class CoverLoader(context: Context, private val sizePx: Int) {
      * Android releu a música e a capa embutida pode ter mudado).
      */
     fun forget(key: String, coverId: String?) {
-        val k = cacheKey(key, coverId)
-        cache.remove(k)
-        missing.remove(k)
-        try { file(k).delete() } catch (_: Exception) { }
+        val prefix = "$key|${coverId ?: ""}|"
+        val toRemove = (synchronized(knownKeys) { knownKeys.filter { it.startsWith(prefix) } } + cacheKey(key, coverId)).distinct()
+        for (k in toRemove) {
+            val lock = inFlight.computeIfAbsent(k) { Any() }
+            try {
+                synchronized(lock) {
+                    cache.remove(k)
+                    missing.remove(k)
+                    knownKeys.remove(k)
+                    try { file(k).delete() } catch (_: Exception) { }
+                }
+            } finally {
+                inFlight.remove(k, lock)
+            }
+        }
+        version++
     }
 
     private fun embedded(tree: Uri, trackId: String): Bitmap? {
         val r = MediaMetadataRetriever()
-        try {
+        return try {
             r.setDataSource(ctx, DocumentsContract.buildDocumentUriUsingTree(tree, trackId))
             val bytes = r.embeddedPicture ?: return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -194,7 +210,9 @@ class CoverLoader(context: Context, private val sizePx: Int) {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             var sample = 1
             while (bounds.outWidth / (sample * 2) >= sizePx && bounds.outHeight / (sample * 2) >= sizePx) sample *= 2
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (_: Throwable) {
+            null
         } finally {
             try { r.release() } catch (_: Exception) { }
         }

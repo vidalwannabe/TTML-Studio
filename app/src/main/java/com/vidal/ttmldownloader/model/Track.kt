@@ -74,8 +74,12 @@ class Track(
 
     /** As letras que a música tem já foram lidas ([lyricSync] e [censored] valem). */
     val lyricsRead get() = (ttmlId == null || ttmlFacts != null) && (lrcId == null || lrcFacts != null) && embeddedChecked
-    /** Fatos da letra principal: o .ttml, ou o .lrc se não houver .ttml. */
-    private val mainFacts get() = if (ttmlId != null) ttmlFacts else lrcFacts
+    /** Fatos da letra principal: o .ttml, ou o .lrc, ou a letra embutida. */
+    private val mainFacts get() = when {
+        ttmlId != null -> ttmlFacts
+        lrcId != null -> lrcFacts
+        else -> embeddedFacts
+    }
     /** Sincronia da letra principal; nulo sem letra (ou ainda não lida). */
     val lyricSync: Sync? get() = mainFacts?.sync
     /** O app não consegue ler a letra principal ("Unknown format"). */
@@ -167,14 +171,16 @@ class Track(
 
     val hasLyrics get() = ttmlId != null || lrcId != null
 
+    private class MediaSearch(val mediaRef: Media, val text: String)
+
     /** Título e pasta (e tags do MediaStore com "Group using tags") sem acentos e em minúsculas. */
     private val fileSearchText by lazy { norm(title + "\n" + folder) }
-    @Volatile private var mediaSearchText: String? = null
+    @Volatile private var mediaSearchText: MediaSearch? = null
     val searchText: String
         get() {
             if (!useTags) return fileSearchText
             val m = media ?: return fileSearchText
-            mediaSearchText?.let { return it }
+            mediaSearchText?.takeIf { it.mediaRef === m }?.let { return it.text }
             val built = buildString {
                 append(fileSearchText)
                 m.title?.let { append('\n').append(norm(it)) }
@@ -182,7 +188,7 @@ class Track(
                 m.albumArtist?.let { append('\n').append(norm(it)) }
                 m.album?.let { append('\n').append(norm(it)) }
             }
-            mediaSearchText = built
+            mediaSearchText = MediaSearch(m, built)
             return built
         }
     /** Nome do álbum e do artista sem acentos e em minúsculas, calculados uma vez (agrupar e ordenar a lista). */

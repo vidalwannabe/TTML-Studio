@@ -75,6 +75,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
@@ -167,6 +170,7 @@ class MainActivity : ComponentActivity() {
     private var fadeCountsTrigger by mutableIntStateOf(0)
     private var renderTick by mutableLongStateOf(0L)
     private var listResetTick by mutableLongStateOf(0L)
+    private var listStateGen = 0L
     private var handledScanDoneId = 0L
     private var lastInfoRender = 0L
     private var chipsPending = false
@@ -285,6 +289,7 @@ class MainActivity : ComponentActivity() {
         cleanDownload = prefs.getBoolean("smartReplace", false)
         val newTags = prefs.getBoolean("byTags", false)
         if (library.updateByTags(newTags)) {
+            listStateGen++
             byTags = newTags
             loadTags(refresh = false)
         }
@@ -345,12 +350,19 @@ class MainActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- biblioteca e filtros
 
+    private fun pruneSelection(tracks: List<Track>) {
+        if (library.selected.isEmpty()) return
+        val liveKeys = tracks.mapTo(HashSet(tracks.size)) { it.key }
+        if (library.selected.retainAll(liveKeys)) selectedKeys = library.selected.toSet()
+    }
+
     private fun reloadFolders() {
         folders = MusicFolder.load(prefs)
         val next = Filter.FIXED + if (folders.size > 1) folders.map { Filter.folder(it) } else emptyList()
         filterList = next
         val keys = next.map { it.key }.toSet()
         if (library.filter.key !in keys || library.multi.any { it.key !in keys }) {
+            listStateGen++
             library.setFilters(
                 if (library.filter.key !in keys) Filter.ALL else library.filter,
                 library.multi.filter { it.key in keys },
@@ -358,11 +370,14 @@ class MainActivity : ComponentActivity() {
             activeFilter = library.filter
             multiFilters = library.multi
         }
+        pruneSelection(allTracks)
         recountChips()
     }
 
     private fun syncTracksFromJob() {
-        allTracks = Job.tracksSnapshot()
+        val snapshot = Job.tracksSnapshot()
+        allTracks = snapshot
+        pruneSelection(snapshot)
         rebuildList()
         listResetTick++
         recountChips()
@@ -398,11 +413,27 @@ class MainActivity : ComponentActivity() {
             toast("Wait until the download finishes, or tap Stop.")
             return
         }
+        reportCat = null
+        lyricsPickTarget = null
+        if (Job.finished || Job.roundTracks.isNotEmpty() || Job.skippedTracks.isNotEmpty()) {
+            Job.finished = false
+            Job.roundTracks = emptyList()
+            Job.skippedTracks = emptyList()
+            Job.notifyProgress()
+        }
         InfoJob.cancel()
         ScanJob.request(this, full = full)
     }
 
     private fun onScanDone(r: Scanner.Result, full: Boolean) {
+        reportCat = null
+        lyricsPickTarget = null
+        if (!Job.running && (Job.finished || Job.roundTracks.isNotEmpty() || Job.skippedTracks.isNotEmpty())) {
+            Job.finished = false
+            Job.roundTracks = emptyList()
+            Job.skippedTracks = emptyList()
+            Job.notifyProgress()
+        }
         library.invalidate()
         r.errors.firstOrNull()?.let { toast("Can't open $it") }
         val token = Any()
@@ -412,6 +443,7 @@ class MainActivity : ComponentActivity() {
             if (settleToken === token) {
                 val snapshot = Job.tracksSnapshot()
                 val filtersSnap = filterList
+                val expectedGen = listStateGen
                 Thread {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LESS_FAVORABLE)
                     library.invalidate()
@@ -420,7 +452,7 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread {
                         if (isDestroyed || settleToken !== token) return@runOnUiThread
                         covers.preload(lead) {
-                            if (settleToken === token) finishSettle(snapshot, builtTree, builtCounts, filtersSnap)
+                            if (settleToken === token) finishSettle(snapshot, builtTree, builtCounts, filtersSnap, expectedGen)
                         }
                     }
                 }.start()
@@ -434,12 +466,14 @@ class MainActivity : ComponentActivity() {
         preTree: List<Library.GroupNode>? = null,
         preCounts: IntArray? = null,
         preFilters: List<Filter>? = null,
+        expectedGen: Long = -1L,
     ) {
         settleToken = null
         settling = false
         if (isDestroyed) return
-        if (preTracks != null && preTree != null && preCounts != null && preFilters === filterList) {
+        if (preTracks != null && preTree != null && preCounts != null && preFilters === filterList && expectedGen == listStateGen) {
             allTracks = preTracks
+            pruneSelection(preTracks)
             tree = preTree
             filterCounts = preCounts
             searching = library.query.isNotEmpty()
@@ -473,6 +507,7 @@ class MainActivity : ComponentActivity() {
             if (!settling) {
                 val snapshot = Job.tracksSnapshot()
                 val filtersSnap = filterList
+                val expectedGen = listStateGen
                 Thread {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                     library.invalidate()
@@ -480,11 +515,19 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread {
                         if (isDestroyed || settling) return@runOnUiThread
                         allTracks = snapshot
-                        tree = builtTree
-                        filterCounts = if (filtersSnap === filterList) builtCounts else library.counts(snapshot, filterList)
-                        searching = library.query.isNotEmpty()
-                        renderTick++
-                        listResetTick++
+                        pruneSelection(snapshot)
+                        if (expectedGen == listStateGen) {
+                            tree = builtTree
+                            filterCounts = if (filtersSnap === filterList) builtCounts else library.counts(snapshot, filterList)
+                            searching = library.query.isNotEmpty()
+                            renderTick++
+                            listResetTick++
+                        } else {
+                            library.invalidate()
+                            rebuildList()
+                            listResetTick++
+                            recountChips()
+                        }
                     }
                 }.start()
             }
@@ -504,6 +547,7 @@ class MainActivity : ComponentActivity() {
 
     private fun applyGrouping(tags: Boolean, then: () -> Unit) {
         awaitingTagsPerm = false
+        listStateGen++
         prefs.edit().putBoolean("byTags", tags).putBoolean("groupAsked", true).remove("pendingGrouping").apply()
         library.updateByTags(tags)
         byTags = tags
@@ -568,6 +612,7 @@ class MainActivity : ComponentActivity() {
             else -> library.setFilters(Filter.ALL, library.multi + f)
         }
         if (changed) {
+            listStateGen++
             activeFilter = library.filter
             multiFilters = library.multi
             rebuildList()
@@ -749,6 +794,7 @@ class MainActivity : ComponentActivity() {
         val target = text.trim()
         if (target.isEmpty()) return
         if (searchFocused) focusManagerRef?.clearFocus()
+        listStateGen++
         quickSearchCollapseChildren = collapseChildren
         if (collapseChildren) quickSearchToken++
         query = target
@@ -939,16 +985,19 @@ class MainActivity : ComponentActivity() {
                 onRescan = { rescan(full = true) },
                 onOpenSettings = { openSettings() },
                 onQueryChange = {
+                    listStateGen++
                     quickSearchCollapseChildren = false
                     query = it
                 },
                 onSearchBoundsChanged = { searchBounds = it },
                 onSearchFocusChanged = { searchFocused = it },
                 onPickSort = { s, asc ->
-                    if (library.setSort(s, asc)) {
-                        currentSort = s
+                    val nextSort = if (s == library.effectiveSort && asc != sortAsc) currentSort else s
+                    if (library.setSort(nextSort, asc)) {
+                        listStateGen++
+                        currentSort = nextSort
                         sortAsc = asc
-                        prefs.edit().putString("sort", s.key).putBoolean("sortAsc", asc).apply()
+                        prefs.edit().putString("sort", nextSort.key).putBoolean("sortAsc", asc).apply()
                         rebuildList()
                         listResetTick++
                     }
@@ -961,9 +1010,19 @@ class MainActivity : ComponentActivity() {
             // Faixa opaca atrás da barra de status (a linha do nome do app passa por baixo dela)
             Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(surfaces.screen).zIndex(3f))
 
+            val reportOpen = !jobState.running && jobState.finished && lyricsPickTarget == null && folders.isNotEmpty()
+            LaunchedEffect(reportOpen) {
+                if (reportOpen) {
+                    focusManager.clearFocus(force = true)
+                    (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                        .hideSoftInputFromWindow(window.decorView.windowToken, 0)
+                    clearSelection()
+                }
+            }
+
             var scrollToTopJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
             AnimatedVisibility(
-                visible = showScrollToTop && folders.isNotEmpty() && reportCat == null && lyricsPickTarget == null,
+                visible = showScrollToTop && !reportOpen && folders.isNotEmpty() && reportCat == null && lyricsPickTarget == null,
                 enter = fadeIn(tween(150)) + scaleIn(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), initialScale = 0.8f),
                 exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.8f),
                 modifier = Modifier
@@ -1020,6 +1079,27 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            AnimatedVisibility(
+                visible = reportOpen,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier.fillMaxSize().zIndex(3.5f),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        },
+                )
+            }
+
             val selectedCensoredCount = remember(allTracks, selectedKeys, renderTick) {
                 if (selectedKeys.isEmpty()) 0
                 else allTracks.count { it.key in selectedKeys && it.ttmlId != null && it.ttmlFacts?.censored == true }
@@ -1061,7 +1141,7 @@ class MainActivity : ComponentActivity() {
                 onSelectAll = { selectAllVisible() },
                 onInvertSelection = { invertSelection() },
                 onHeightChanged = { dockHeightPx = it },
-                modifier = Modifier.align(Alignment.BottomCenter).zIndex(3f),
+                modifier = Modifier.align(Alignment.BottomCenter).zIndex(4f),
             )
         }
 
@@ -1150,7 +1230,7 @@ class MainActivity : ComponentActivity() {
                 onDismissRequest = { deleteDialog = null },
                 title = {
                     Text(
-                        if (d.selecting) "Delete ${plural(d.targets.size, "lyric", "lyrics")}?"
+                        if (d.selecting) "Delete ${plural(d.ttmlCount + d.lrcCount, "lyric", "lyrics")}?"
                         else if (d.shownOnly) "Delete the lyrics shown?"
                         else "Delete all lyrics?",
                     )

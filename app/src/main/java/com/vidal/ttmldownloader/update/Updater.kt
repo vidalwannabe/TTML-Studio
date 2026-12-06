@@ -45,6 +45,7 @@ object Updater {
         started++
         val came = started == 1 && !recreating
         recreating = false
+        if (came && pending != null && !a.packageManager.canRequestPackageInstalls()) pending = null
         if (!came || pending != null || !BuildConfig.UPDATES) return
         if (!a.getSharedPreferences("app", Context.MODE_PRIVATE).getBoolean("autoUpdate", false)) return
         checkAndOffer(a, quiet = true)
@@ -155,7 +156,7 @@ object Updater {
             val file = try { download(app, r) { } } catch (_: Exception) { null } finally { downloading.set(false) }
             a.runOnUiThread {
                 if (file == null) { android.widget.Toast.makeText(app, "Couldn't download the update.", android.widget.Toast.LENGTH_LONG).show(); return@runOnUiThread }
-                if (!a.isDestroyed) install(a, file)
+                if (!a.isDestroyed) install(a, file) else pending = file
             }
         }.start()
     }
@@ -173,16 +174,16 @@ object Updater {
         }
         // O GitHub redireciona o download para outro endereço
         var hops = 0
-        while (con.responseCode in 301..308 && hops++ < 5) {
-            val next = con.getHeaderField("Location") ?: break
-            con.disconnect()
-            url = URL(url, next)
-            con = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15000
-                readTimeout = 30000
-            }
-        }
         try {
+            while (con.responseCode in 301..308 && hops++ < 5) {
+                val next = con.getHeaderField("Location") ?: break
+                con.disconnect()
+                url = URL(url, next)
+                con = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 30000
+                }
+            }
             if (con.responseCode != 200) error("HTTP ${con.responseCode}")
             val total = con.contentLengthLong
             var done = 0L

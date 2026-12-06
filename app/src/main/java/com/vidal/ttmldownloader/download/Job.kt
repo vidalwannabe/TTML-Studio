@@ -88,8 +88,8 @@ object Job {
      * espera acabava (minutos, ou até uma hora). Gravando um arquivo, a thread não é interrompida.
      */
     fun stopNow() {
+        if (!running) return
         stop = true
-        if (!running) { notifyProgress(); return }
         Net.blocked = true
         Net.abortAll()
         if (!writing) worker?.interrupt()
@@ -127,6 +127,7 @@ object Job {
         com.vidal.ttmldownloader.info.InfoJob.cancel() // recomeça quando o download terminar
         ctx.startForegroundService(android.content.Intent(ctx, DownloadService::class.java))
         running = true
+        stop = false
         paused = false; Net.blocked = false
         finished = false; done = 0; total = 1; counts = Counts()
         notifyProgress()

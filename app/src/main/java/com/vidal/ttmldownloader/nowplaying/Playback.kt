@@ -123,8 +123,13 @@ class LocalPlayback(
                     return
                 }
                 if (pending != null) pendingAt = SystemClock.elapsedRealtime()
-                mp.start()
-                onPlayingChanged(true)
+                try {
+                    mp.start()
+                    onPlayingChanged(true)
+                } catch (_: IllegalStateException) {
+                    abandonFocus()
+                    onPlayingChanged(false)
+                }
             }
         } catch (_: IllegalStateException) { }
     }
@@ -143,7 +148,7 @@ class LocalPlayback(
                 pendingAt = SystemClock.elapsedRealtime()
             }
         }
-        try { mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST) } catch (_: IllegalStateException) { seekDone = true }
+        try { mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST) } catch (_: IllegalStateException) { pending = null; seekDone = true }
     }
     override fun release() {
         abandonFocus()
@@ -160,6 +165,7 @@ class RemotePlayback(private val c: MediaController) : Playback {
     private var pending: Long? = null
     private var pendingAt = 0L
     private var pendingStateTime = Long.MIN_VALUE
+    private var pendingInitialPos = -1L
     private var pendingConfirmedPaused = false
     override fun position(): Long {
         val state = c.playbackState
@@ -168,7 +174,8 @@ class RemotePlayback(private val c: MediaController) : Playback {
         val now = SystemClock.elapsedRealtime()
         val since = now - pendingAt
         val stateTime = state?.lastPositionUpdateTime ?: Long.MIN_VALUE
-        val stateUpdated = stateTime != pendingStateTime
+        val stateUpdated = (stateTime > 0L && stateTime != pendingStateTime) ||
+            (stateTime <= 0L && live != pendingInitialPos)
         val isActivelyPlaying = state?.state == PlaybackState.STATE_PLAYING
 
         if (pendingConfirmedPaused) {
@@ -198,7 +205,8 @@ class RemotePlayback(private val c: MediaController) : Playback {
         }
 
         // O player enviou um novo PlaybackState depois do seekTo confirmando o ponto (descarta heartbeats da posição antiga)
-        if (live >= target && live - target <= since + 400L) {
+        val speed = (state?.playbackSpeed ?: 1f).coerceAtLeast(1f)
+        if (live >= target && live - target <= (since * speed).toLong() + 1500L) {
             pending = null
             return live
         }
@@ -225,6 +233,7 @@ class RemotePlayback(private val c: MediaController) : Playback {
         pending = ms
         pendingAt = SystemClock.elapsedRealtime()
         pendingStateTime = c.playbackState?.lastPositionUpdateTime ?: Long.MIN_VALUE
+        pendingInitialPos = NowPlaying.positionMs(c.playbackState) ?: -1L
         pendingConfirmedPaused = false
         c.transportControls.seekTo(ms)
     }

@@ -31,15 +31,17 @@ object TtmlPrep {
     private val CLOCK = Regex("""^(\d+):(\d{2}):(\d{2})(?:\.(\d+)|:(\d+)(?:\.(\d+))?)?$""")
     private val OFFSET = Regex("""^(\d+(?:\.\d+)?|\.\d+)(h|m|s|ms|f|t)$""")
 
-    fun prepare(input: String): String {
+    fun prepare(input: String, absolutize: Boolean = true): String {
         var t = input.removePrefix("﻿")
         if (t.contains("<!--")) t = COMMENT.replace(t, "")
         if (t.contains("<![CDATA[")) t = CDATA.replaceEach(t) { escape(it.groupValues[1]) }
         if (t.contains("&#")) t = NUM_ENTITY.replaceEach(t) { m ->
             val code = m.groupValues[1].takeIf { it.isNotEmpty() }?.toIntOrNull(16) ?: m.groupValues[2].toIntOrNull() ?: return@replaceEach m.value
+            val xmlValid = code == 0x9 || code == 0xA || code == 0xD ||
+                (code in 0x20..0xD7FF) || (code in 0xE000..0xFFFD) || (code in 0x10000..0x10FFFF)
             when (code) {
-                '&'.code -> "&amp;"; '<'.code -> "&lt;"; '>'.code -> "&gt;"; '"'.code -> "&quot;"
-                else -> if (Character.isValidCodePoint(code)) String(Character.toChars(code)) else m.value
+                '&'.code -> "&amp;"; '<'.code -> "&lt;"; '>'.code -> "&gt;"; '"'.code -> "&quot;"; '\''.code -> "&#39;"
+                else -> if (xmlValid) String(Character.toChars(code)) else ""
             }
         }
         t = BR.replace(t, " ")
@@ -54,7 +56,7 @@ object TtmlPrep {
             if (attrs.contains("begin=") || attrs.contains("end=") || attrs.contains("dur=")) attrs = fixTimes(attrs, rates)
             "<" + m.groupValues[1] + attrs + m.groupValues[3] + ">"
         }
-        if (runCatching { TtmlStandard.layout(t) }.getOrNull() == TtmlStandard.Layout.UNKNOWN) t = absolutize(t)
+        if (absolutize && runCatching { TtmlStandard.layout(t) }.getOrNull() == TtmlStandard.Layout.UNKNOWN) t = absolutize(t)
         return t
     }
 
@@ -129,7 +131,7 @@ object TtmlPrep {
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")
     private val BEGIN_END = Regex("""\b(begin|end)="([^"]+)"""")
-    private val TT_PREFIX = Regex("<tt\\b")
+    private val TT_PREFIX = Regex("""<((?:[\w.-]+:)?tt)(?=[\s/>])""")
 
     /**
      * Contagem misturada: para cada elemento, o tempo que cabe dentro do intervalo do elemento de
@@ -152,7 +154,10 @@ object TtmlPrep {
             if (cb != null) {
                 val inside = cb >= pb - 0.05 && (pe == null || (ce ?: cb) <= pe + 0.05)
                 val shift = if (inside || pb == 0.0) 0.0 else pb
-                newAttrs = BEGIN_END.replaceEach(attrs) { a -> "${a.groupValues[1]}=\"${TtmlStandard.fmt(TtmlStandard.secs(a.groupValues[2]) + shift)}\"" }
+                newAttrs = BEGIN_END.replaceEach(attrs) { a ->
+                    val parsed = runCatching { TtmlStandard.secs(a.groupValues[2]) }.getOrNull()
+                    if (parsed != null) "${a.groupValues[1]}=\"${TtmlStandard.fmt(parsed + shift)}\"" else a.value
+                }
                 mine = (cb + shift) to ce?.let { it + shift }
             }
             out.append('<').append(name).append(newAttrs).append(if (self.isNotEmpty()) "/>" else ">")
@@ -161,7 +166,11 @@ object TtmlPrep {
         out.append(text, last, text.length)
         var result = out.toString()
         // Marca de tempos absolutos (como o Apple Music), para o leitor converter sem dúvida
-        if (!result.contains("xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\"")) result = result.replaceFirst(TT_PREFIX, "<tt xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\"")
+        if (!result.contains("xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\"")) {
+            TT_PREFIX.find(result)?.let { m ->
+                result = result.replaceRange(m.range, "<${m.groupValues[1]} xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\"")
+            }
+        }
         return result
     }
 }

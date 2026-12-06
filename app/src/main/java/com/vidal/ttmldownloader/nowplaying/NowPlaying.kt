@@ -205,6 +205,7 @@ object NowPlaying {
                 val list = m.getActiveSessions(component(c))
                 if (list.map { it.sessionToken } != watched.map { it.first.sessionToken }) watch(list) else refresh()
             } catch (_: SecurityException) {
+                try { m.removeOnActiveSessionsChangedListener(sessionsListener) } catch (_: Exception) { }
                 manager = null
                 main.removeCallbacks(this)
                 unwatch()
@@ -330,10 +331,12 @@ object NowPlaying {
      */
     private fun titleOf(m: MediaMetadata?) = m?.let { first(clean(it.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)), clean(it.getString(MediaMetadata.METADATA_KEY_TITLE))) }
 
-    private fun hasArtwork(m: MediaMetadata): Boolean =
-        m.containsKey(MediaMetadata.METADATA_KEY_ALBUM_ART) ||
-            m.containsKey(MediaMetadata.METADATA_KEY_ART) ||
-            m.containsKey(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+    private fun artworkId(m: MediaMetadata): Int {
+        val bmp = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: m.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: m.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        return bmp?.generationId ?: 0
+    }
 
     private fun lightKeyOf(c: MediaController, m: MediaMetadata): List<Any?>? {
         val title = titleOf(m) ?: return null
@@ -342,9 +345,8 @@ object NowPlaying {
         val dur = m.getLong(MediaMetadata.METADATA_KEY_DURATION).takeIf { it > 0 }
         val uri = first(m.getString(MediaMetadata.METADATA_KEY_MEDIA_URI))
         val mediaId = first(m.getString(MediaMetadata.METADATA_KEY_MEDIA_ID))
-        val rawTitle = clean(m.getString(MediaMetadata.METADATA_KEY_TITLE))
-        val trackKey = listOf(c.packageName, title, artist, album, dur, uri, mediaId, rawTitle).joinToString("|")
-        return listOf(trackKey, hasArtwork(m), c.sessionToken)
+        val trackKey = listOf(c.packageName, title, artist, album, dur, uri, mediaId).joinToString("|")
+        return listOf(trackKey, artworkId(m), c.sessionToken)
     }
 
     private fun toTrack(c: MediaController, m: MediaMetadata): NowPlayingTrack? {
@@ -461,10 +463,15 @@ object NowPlaying {
         matchTitle(np, np.title, tracks) ?: np.altTitle?.let { matchTitle(np, it, tracks) }
 
     private fun matchTitle(np: NowPlayingTrack, title: String, tracks: List<Track>): Track? {
-        val id = (np.mediaUri?.takeIf { it.startsWith("content://media/") } ?: np.mediaId?.takeIf { it.all(Char::isDigit) })
-            ?.let { ID_AT_END.find(it)?.groupValues?.get(1)?.toLongOrNull() }
-        if (id != null) tracks.firstOrNull { it.media?.id == id }?.let { return it }
         val wanted = norm(title)
+        val uriId = np.mediaUri?.takeIf { it.startsWith("content://media/") }
+            ?.let { ID_AT_END.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+        if (uriId != null) tracks.firstOrNull { it.media?.id == uriId }?.let { return it }
+        val rawId = np.mediaId?.takeIf { it.all(Char::isDigit) }
+            ?.let { ID_AT_END.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+        if (rawId != null && wanted.isNotEmpty()) {
+            tracks.firstOrNull { it.media?.id == rawId && wanted in keysOf(it).titles }?.let { return it }
+        }
         if (wanted.isEmpty()) return null
         val npArtistAll = words(np.artist)
         val npArtist = npArtistAll.filterTo(LinkedHashSet()) { it !in STOPWORDS }.ifEmpty { npArtistAll }

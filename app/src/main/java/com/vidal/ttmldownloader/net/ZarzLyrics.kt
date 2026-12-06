@@ -77,13 +77,16 @@ class ZarzLyrics(
             }.getOrNull()
         }
 
+        private fun JSONObject.optStr(k: String): String? =
+            if (isNull(k)) null else optString(k).takeIf { it.isNotBlank() }
+
         fun parseJson(body: String): Result? {
             val o = JSONObject(body)
-            val ttml = o.optString("ttmlContent")
-            if (ttml.isBlank() || !ttml.contains("<tt")) return null
-            val syncType = o.optString("syncType").takeIf { it.isNotBlank() }
+            val ttml = o.optStr("ttmlContent") ?: return null
+            if (!ttml.contains("<tt")) return null
+            val syncType = o.optStr("syncType")
             val ti = o.optJSONObject("trackInfo")
-            val isrc = ti?.optString("isrc")?.takeIf { it.isNotBlank() }
+            val isrc = ti?.optStr("isrc")
             val ms = ti?.optLong("durationInMillis") ?: 0L
             val durationSec = if (ms > 0L) ms / 1000.0 else null
             return Result(ttml.toByteArray(Charsets.UTF_8), syncType, isrc, durationSec)

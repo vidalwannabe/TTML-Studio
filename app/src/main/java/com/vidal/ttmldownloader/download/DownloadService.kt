@@ -50,18 +50,27 @@ class DownloadService : Service() {
         } catch (e: Throwable) { android.util.Log.w("DownloadService", "can't start in the foreground", e) }
     }
 
+    private var myRunId = 0L
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            Job.stopNow()
-            Job.main.post { Job.notifyProgress() }
-            notifyProgress()
+            if (active) {
+                Job.stopNow()
+                Job.main.post { Job.notifyProgress() }
+                notifyProgress()
+            } else {
+                stopSelf(startId)
+            }
             return START_NOT_STICKY
         }
-        if (active) {
+        if (active && Job.running) {
             // Se outro startForegroundService chegou enquanto o serviço já rodava, confirma o primeiro plano para evitar timeout do Android
             promoteForeground()
             return START_NOT_STICKY
         }
+        val runId = ++runSeq
+        myRunId = runId
+        activeRunId = runId
         active = true
 
         Job.running = true; Job.stop = false; Job.finished = false; Job.paused = false; Net.blocked = false
@@ -87,13 +96,15 @@ class DownloadService : Service() {
                 android.util.Log.w("DownloadService", "download stopped", e)
                 CrashLog.note(this, e)
             } finally {
-                Job.main.post { finish() }
+                if (activeRunId == runId) active = false
+                Job.main.post { finish(runId) }
             }
         }.start()
         return START_NOT_STICKY
     }
 
-    private fun finish() {
+    private fun finish(runId: Long) {
+        if (runId != activeRunId) return
         active = false
         Job.running = false
         Job.paused = false
@@ -114,14 +125,30 @@ class DownloadService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        Job.stopNow()
+        if (myRunId == activeRunId) {
+            active = false
+            Job.stopNow()
+            Job.running = false
+            Job.paused = false
+            Net.blocked = false
+            Job.onNotify = null
+            Job.notifyProgress()
+        }
         try { wake?.release() } catch (_: Exception) { }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
     }
 
     override fun onDestroy() {
-        if (active) Job.stopNow()
+        if (myRunId == activeRunId) {
+            if (active) Job.stopNow()
+            active = false
+            Job.running = false
+            Job.paused = false
+            Net.blocked = false
+            Job.onNotify = null
+            Job.notifyProgress()
+        }
         try { wake?.release() } catch (_: Exception) { }
         wake = null
         super.onDestroy()
@@ -175,6 +202,8 @@ class DownloadService : Service() {
     companion object {
         /** O serviço já está baixando (a tela marca Job.running antes de o serviço começar). */
         @Volatile private var active = false
+        @Volatile private var activeRunId = 0L
+        private var runSeq = 0L
         const val ACTION_STOP = "com.vidal.ttmldownloader.STOP"
         private const val CHANNEL = "downloads"
         private const val CHANNEL_DONE = "done"
