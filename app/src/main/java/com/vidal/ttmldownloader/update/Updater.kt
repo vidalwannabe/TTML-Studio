@@ -20,7 +20,7 @@ import org.json.JSONObject
  */
 object Updater {
 
-    private const val API = "https://api.github.com/repos/vidalwannabe/ttml-downloader/releases/latest"
+    private const val API = "https://api.github.com/repos/vidalwannabe/TTML-Studio/releases/latest"
 
     class Release(val version: String, val apkUrl: String, val notes: String)
 

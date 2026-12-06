@@ -523,7 +523,7 @@ class SettingsActivity : ComponentActivity() {
                 buildAnnotatedString {
                     withLink(
                         LinkAnnotation.Url(
-                            "https://github.com/vidalwannabe/ttml-downloader/releases",
+                            "https://github.com/vidalwannabe/TTML-Studio/releases",
                             TextLinkStyles(SpanStyle(color = linkColor, fontWeight = FontWeight.Bold)),
                         ),
                     ) { append("GitHub release page") }
