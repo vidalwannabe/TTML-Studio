@@ -103,6 +103,33 @@ object NowPlaying {
         for (i in intents) try { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return } catch (_: ActivityNotFoundException) { } catch (_: SecurityException) { }
     }
 
+    /** Abre o app que está tocando agora (pela tela da sessão de mídia ou pelo ícone do app). */
+    fun openPlayer(ctx: Context, np: NowPlayingTrack): Boolean {
+        np.controller?.sessionActivity?.let { pi ->
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    @Suppress("DEPRECATION")
+                    val opts = android.app.ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(
+                            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                        )
+                        .toBundle()
+                    pi.send(ctx, 0, null, null, null, null, opts)
+                } else {
+                    pi.send()
+                }
+                return true
+            } catch (_: Exception) { }
+        }
+        val launch = ctx.packageManager.getLaunchIntentForPackage(np.packageName) ?: return false
+        return try {
+            ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     // ---------------------------------------------------------------- acompanhar o player
 
     /** O que está tocando agora (nulo: nada tocando, sem acesso ou desligado). */

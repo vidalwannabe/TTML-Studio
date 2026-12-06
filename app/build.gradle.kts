@@ -17,8 +17,8 @@ android {
         applicationId = "com.vidal.ttmldownloader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 90
-        versionName = "4.181"
+        versionCode = 93
+        versionName = "4.193"
         resValue("string", "app_name", "TTML Studio")
         // Branch compose: sem Auto update (o release da main instalaria o app antigo). No merge, true
         buildConfigField("boolean", "UPDATES", "false")

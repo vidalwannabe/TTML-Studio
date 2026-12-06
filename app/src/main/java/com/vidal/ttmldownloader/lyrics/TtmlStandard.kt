@@ -22,7 +22,7 @@ object TtmlStandard {
 
     private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*"[^"]*")*)\s*(/?)>""")
     private val ITUNES_KEY = Regex("""\bitunes:(key=")""")
-    private val APPLE = Regex("""\s+xmlns:itunes="http://music\.apple\.com/lyric-ttml-internal"|\s+itunes:[A-Za-z_][\w.-]*="[^"]*"""")
+    private val APPLE = Regex("""\s+xmlns(?::itunes)?="http://music\.apple\.com/lyric-ttml-internal"|\s+itunes:[A-Za-z_][\w.-]*="[^"]*"""")
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")
     private val BEGIN_END = Regex("""\b(begin|end)="([^"]+)"""")
@@ -102,7 +102,7 @@ object TtmlStandard {
      * coerente: se algum elemento só se encaixa numa contagem e outro só na outra, dá UNKNOWN.
      */
     fun layout(text: String): Layout {
-        if (text.contains("music.apple.com/lyric-ttml-internal")) return Layout.ABSOLUTE
+        if (text.contains(APPLE_ITUNES_NS)) return Layout.ABSOLUTE
         // Para cada elemento aberto: begin e end (como estão escritos) do elemento de cima com tempo.
         val stack = ArrayDeque<Pair<Double, Double?>?>().apply { addLast(null) }
         var timed = 0; var absOnly = 0; var relOnly = 0; var both = 0; var neither = 0
@@ -192,6 +192,28 @@ object TtmlStandard {
     }
 
     private const val APPLE_NS = "http://music.apple.com/lyric-ttml-internal"
+    private const val APPLE_ITUNES_NS = "xmlns:itunes=\"$APPLE_NS\""
+
+    private fun formatTimesOnly(input: String): String {
+        val out = StringBuilder(input.length + input.length / 8)
+        var last = 0
+        for (m in TAG.scan(input)) {
+            out.append(input, last, m.range.first)
+            last = m.range.last + 1
+            val (closing, name, attrs, selfClose) = m.destructured
+            if (closing.isNotEmpty() || !ANY_TIME.containsMatchIn(attrs)) {
+                out.append(m.value)
+                continue
+            }
+            var newAttrs = BEGIN_END.replaceEach(attrs) {
+                "${it.groupValues[1]}=\"${fmt(secs(it.groupValues[2]))}\""
+            }
+            newAttrs = DUR.replaceEach(newAttrs) { "dur=\"${fmt(secs(it.groupValues[1]))}\"" }
+            out.append('<').append(name).append(newAttrs).append(if (selfClose.isNotEmpty()) "/>" else ">")
+        }
+        out.append(input, last, input.length)
+        return out.toString()
+    }
 
     /**
      * Passa um TTML do padrão (tempos relativos) para o formato do Apple Music: cada begin/end
@@ -220,12 +242,45 @@ object TtmlStandard {
         }
         out.append(standard, last, standard.length)
         var text = out.toString()
-        if (!text.contains(APPLE_NS)) {
+        if (!text.contains(APPLE_ITUNES_NS)) {
             val timing = LRC_TIMING.find(text)?.groupValues?.get(1)
                 ?: when (TtmlInfo.of(standard).sync) { Sync.WORD -> "Word"; Sync.LINE -> "Line"; Sync.NONE -> "None" }
-            text = text.replaceFirst(TT_OPEN, "<tt xmlns:itunes=\"$APPLE_NS\" itunes:timing=\"$timing\"")
+            text = text.replaceFirst(TT_OPEN, "<tt $APPLE_ITUNES_NS itunes:timing=\"$timing\"")
         }
         return text
+    }
+
+    /**
+     * Prepara o TTML diretamente para o formato escolhido ([apple] = Apple Music, caso contrário
+     * padrão TTML), evitando converter absoluto → relativo → absoluto quando o destino já é Apple.
+     */
+    fun prepare(body: ByteArray, apple: Boolean): Result = if (apple) prepareApple(body) else standardize(body)
+
+    /** Prepara um TTML diretamente no formato Apple Music (tempos absolutos em hh:mm:ss.fff). */
+    fun prepareApple(body: ByteArray): Result {
+        val raw = String(body, Charsets.UTF_8).removePrefix("﻿")
+        val before = layout(raw)
+        val (text, action) = when (before) {
+            Layout.ABSOLUTE -> {
+                val hasBadTimes = ANY_TIME.scan(raw).any { !STANDARD_TIME.matches(it.groupValues[1].trim()) }
+                var cur = if (hasBadTimes) formatTimesOnly(raw) else raw
+                if (!cur.contains(APPLE_ITUNES_NS)) {
+                    val timing = LRC_TIMING.find(cur)?.groupValues?.get(1)
+                        ?: when (TtmlInfo.of(cur).sync) { Sync.WORD -> "Word"; Sync.LINE -> "Line"; Sync.NONE -> "None" }
+                    cur = cur.replaceFirst(TT_OPEN, "<tt $APPLE_ITUNES_NS itunes:timing=\"$timing\"")
+                }
+                cur to if (cur == raw) Action.UNCHANGED else Action.FORMAT_ONLY
+            }
+            Layout.RELATIVE, Layout.SAME, Layout.UNTIMED -> {
+                val formatted = if (ANY_TIME.scan(raw).any { !STANDARD_TIME.matches(it.groupValues[1].trim()) }) formatTimesOnly(raw) else raw
+                val converted = toApple(formatted)
+                converted to if (before == Layout.UNTIMED) Action.FORMAT_ONLY else Action.CONVERTED
+            }
+            Layout.UNKNOWN -> error("could not tell how the times are counted")
+        }
+        val data = if (action == Action.UNCHANGED) body else text.toByteArray(Charsets.UTF_8)
+        DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(ByteArrayInputStream(data))
+        return Result(data, before, action)
     }
 
     /**

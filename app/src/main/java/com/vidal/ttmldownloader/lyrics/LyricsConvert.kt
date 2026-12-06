@@ -51,8 +51,9 @@ object LyricsConvert {
     private val DIV_AND_P = Regex("""<(/?)div\b([^>]*)>|<p\b([^>]*?(?<!/))>.*?</p>""", RegexOption.DOT_MATCHES_ALL)
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
 
-    /** As linhas (<p>) de todos os <div> num <div> só, na ordem de tempo (padrão: p conta do div). */
+    /** As linhas (<p>) de todos os <div> num <div> só, na ordem de tempo. */
     private fun inTimeOrder(ttml: String): String {
+        val isAbsolute = TtmlStandard.layout(ttml) == TtmlStandard.Layout.ABSOLUTE
         val stack = ArrayDeque<Double>().apply { addLast(0.0) }
         val ps = ArrayList<Pair<Double, String>>()
         var firstDivStart = -1
@@ -61,7 +62,8 @@ object LyricsConvert {
         for (m in DIV_AND_P.scan(ttml)) {
             val (closing, divAttrs, pAttrs) = m.destructured
             if (m.value.startsWith("<p", ignoreCase = true) && closing.isEmpty()) {
-                val pStart = stack.last() + (BEGIN.find(pAttrs)?.let { secs(it.groupValues[1]) } ?: 0.0)
+                val b = BEGIN.find(pAttrs)?.let { secs(it.groupValues[1]) } ?: 0.0
+                val pStart = if (isAbsolute) b else stack.last() + b
                 ps += pStart to m.value
             } else if (closing.isNotEmpty()) {
                 if (stack.size > 1) stack.removeLast()
@@ -72,7 +74,8 @@ object LyricsConvert {
                     firstDivOpen = m.value
                 }
                 if (!m.value.endsWith("/>")) {
-                    val dStart = stack.last() + (BEGIN.find(divAttrs)?.let { secs(it.groupValues[1]) } ?: 0.0)
+                    val db = BEGIN.find(divAttrs)?.let { secs(it.groupValues[1]) } ?: 0.0
+                    val dStart = if (isAbsolute) db else stack.last() + db
                     stack.addLast(dStart)
                 }
                 lastDivEnd = m.range.last + 1

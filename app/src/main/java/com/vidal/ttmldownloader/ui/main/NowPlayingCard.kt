@@ -2,6 +2,7 @@ package com.vidal.ttmldownloader.ui.main
 
 import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Spring
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,10 +34,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
@@ -58,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -150,6 +157,7 @@ internal fun NowPlayingCard(
     covers: CoverLoader,
     onDismiss: (String) -> Unit,
     onOpenLyrics: (Track) -> Unit,
+    onQuickSearch: (String, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val motion = MaterialTheme.motionScheme
@@ -177,76 +185,184 @@ internal fun NowPlayingCard(
             },
             backgroundContent = {},
         ) {
-            Card(
-                onClick = { onOpenLyrics(track) },
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics { contentDescription = desc },
-            ) {
-                AnimatedContent(
-                    targetState = np,
-                    transitionSpec = {
-                        ((slideInHorizontally(motion.defaultSpatialSpec()) { slidePx } + fadeIn(motion.defaultEffectsSpec())) togetherWith
-                            (slideOutHorizontally(motion.fastEffectsSpec()) { -slidePx } + fadeOut(motion.fastEffectsSpec())))
-                            .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
-                    },
-                    contentKey = { it.key },
-                    label = "now playing track",
-                ) { activeNp ->
-                    val currentTrack = remember(activeNp.key, np.key, track, tracks) {
-                        if (activeNp.key == np.key) track else NowPlaying.match(activeNp, tracks) ?: track
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(12.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        NowPlayingCover(activeNp, currentTrack, byTags, covers)
-                        Spacer(Modifier.width(13.dp))
-                        val sub = listOfNotNull(activeNp.artist, activeNp.album).joinToString("  ·  ")
-                        CoverAlignedTextLayout(
-                            height = 110.dp,
-                            gap = 2.dp,
-                            modifier = Modifier.weight(1f),
-                            title = {
-                                BasicText(
-                                    activeNp.title,
-                                    style = MaterialTheme.typography.headlineMediumEmphasized.copy(
-                                        color = colors.onSecondaryContainer,
-                                        fontFamily = LocalAppFonts.current.display,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = (-0.01).em,
-                                        lineHeight = 1.05.em,
-                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                    ),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 24.sp, stepSize = 0.5.sp),
-                                )
-                            },
-                            subtitle = {
-                                if (sub.isNotEmpty()) {
-                                    Text(
-                                        sub,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontSize = 11.5.sp,
-                                            lineHeight = 14.sp,
+            Column(Modifier.fillMaxWidth()) {
+                Card(
+                    onClick = { onOpenLyrics(track) },
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
+                    colors = CardDefaults.cardColors(containerColor = colors.secondaryContainer),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = desc },
+                ) {
+                    AnimatedContent(
+                        targetState = np,
+                        transitionSpec = {
+                            ((slideInHorizontally(motion.defaultSpatialSpec()) { slidePx } + fadeIn(motion.defaultEffectsSpec())) togetherWith
+                                (slideOutHorizontally(motion.fastEffectsSpec()) { -slidePx } + fadeOut(motion.fastEffectsSpec())))
+                                .using(SizeTransform(clip = true) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
+                        },
+                        contentKey = { it.key },
+                        label = "now playing track",
+                    ) { activeNp ->
+                        val currentTrack = remember(activeNp.key, np.key, track, tracks) {
+                            if (activeNp.key == np.key) track else NowPlaying.match(activeNp, tracks) ?: track
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            NowPlayingCover(activeNp, currentTrack, byTags, covers)
+                            Spacer(Modifier.width(13.dp))
+                            val sub = listOfNotNull(activeNp.artist, activeNp.album).joinToString("  ·  ")
+                            CoverAlignedTextLayout(
+                                height = 110.dp,
+                                gap = 2.dp,
+                                modifier = Modifier.weight(1f),
+                                title = {
+                                    BasicText(
+                                        activeNp.title,
+                                        style = MaterialTheme.typography.headlineMediumEmphasized.copy(
+                                            color = colors.onSecondaryContainer,
+                                            fontFamily = LocalAppFonts.current.display,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = (-0.01).em,
+                                            lineHeight = 1.05.em,
                                             platformStyle = PlatformTextStyle(includeFontPadding = false),
                                         ),
-                                        color = colors.onSecondaryContainer.copy(alpha = 0.8f),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
+                                        autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 24.sp, stepSize = 0.5.sp),
                                     )
-                                }
-                            },
-                            pills = {
-                                NowPlayingStatus(activeNp, currentTrack, renderTick)
-                            },
-                        )
+                                },
+                                subtitle = {
+                                    if (sub.isNotEmpty()) {
+                                        Text(
+                                            sub,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 14.sp,
+                                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                            ),
+                                            color = colors.onSecondaryContainer.copy(alpha = 0.8f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                },
+                                pills = {
+                                    NowPlayingStatus(activeNp, currentTrack, renderTick)
+                                },
+                            )
+                        }
                     }
                 }
+                Spacer(Modifier.height(3.dp))
+                NowPlayingActions(np, track, byTags, onQuickSearch)
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun NowPlayingActions(
+    np: NowPlayingTrack,
+    track: Track,
+    byTags: Boolean,
+    onQuickSearch: (String, Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val view = LocalView.current
+    val context = LocalContext.current
+    val btnColors = ButtonDefaults.filledTonalButtonColors(
+        containerColor = colors.secondaryContainer,
+        contentColor = colors.onSecondaryContainer,
+    )
+    val pressedShape = RoundedCornerShape(12.dp)
+    val openDesc = np.appLabel?.let { "Open $it" } ?: "Open player"
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (byTags) {
+            val artistQuery = track.artistName.ifBlank { np.artist.orEmpty() }.trim()
+            val albumQuery = track.albumName.ifBlank { np.album.orEmpty() }.trim()
+            FilledTonalButton(
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onQuickSearch(artistQuery, true)
+                },
+                enabled = artistQuery.isNotEmpty(),
+                shapes = ButtonDefaults.shapes(
+                    shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 6.dp),
+                    pressedShape = pressedShape,
+                ),
+                colors = btnColors,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier.weight(1f).height(44.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_person), contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Go to artist", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            FilledTonalButton(
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onQuickSearch(albumQuery, false)
+                },
+                enabled = albumQuery.isNotEmpty(),
+                shapes = ButtonDefaults.shapes(
+                    shape = RoundedCornerShape(6.dp),
+                    pressedShape = pressedShape,
+                ),
+                colors = btnColors,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier.weight(1f).height(44.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_album), contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Go to album", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        } else {
+            val folderQuery = track.folder.substringAfterLast("  ·  ").ifBlank { track.folder }.trim()
+            FilledTonalButton(
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onQuickSearch(folderQuery, false)
+                },
+                enabled = folderQuery.isNotEmpty(),
+                shapes = ButtonDefaults.shapes(
+                    shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 6.dp),
+                    pressedShape = pressedShape,
+                ),
+                colors = btnColors,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                modifier = Modifier.weight(1f).height(44.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_folder), contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Go to folder", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        FilledTonalIconButton(
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                if (!NowPlaying.openPlayer(context, np)) {
+                    Toast.makeText(context, "Couldn't open player.", Toast.LENGTH_SHORT).show()
+                }
+            },
+            shapes = IconButtonDefaults.shapes(
+                shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 6.dp, bottomEnd = 24.dp),
+                pressedShape = pressedShape,
+            ),
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = colors.secondaryContainer,
+                contentColor = colors.onSecondaryContainer,
+            ),
+            modifier = Modifier.width(48.dp).height(44.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_open_in_new), contentDescription = openDesc, modifier = Modifier.size(18.dp))
         }
     }
 }

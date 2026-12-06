@@ -30,12 +30,12 @@ data class WordFixRecord(val from: String, val to: String, val source: String)
 
 /** Modo de download/substituição da rodada atual. */
 enum class DownloadMode {
-    /** Download direto (só letras faltando; sem uncensor/merge). */
-    DIRECT,
-    /** Download and replace direto (brute force: substitui sempre, sem checar qualidade, sem merge e sem uncensor). */
-    FORCE_REPLACE,
-    /** Smart replace (botão ✨: descensura com LRCLIB, evita downgrade de sincronia/vozes e faz merge da letra atual). */
+    /** Download principal (só letras faltando; com uncensor). */
+    SMART,
+    /** Download principal substituindo existentes (uncensor, evita downgrade de sincronia/vozes e faz merge da letra atual). */
     SMART_REPLACE,
+    /** Clean download: substitui com a letra crua da fonte, sem scripts de correção além de Standard/Apple Music. */
+    CLEAN,
 }
 
 /**
@@ -97,11 +97,11 @@ object Job {
     }
     /** Só estas músicas (chave = pasta mãe + id); null = todas. */
     @Volatile var only: Set<String>? = null
-    /** Modo da rodada atual ([DownloadMode.DIRECT], [DownloadMode.FORCE_REPLACE] ou [DownloadMode.SMART_REPLACE]). */
-    @Volatile var mode = DownloadMode.DIRECT
+    /** Modo da rodada atual ([DownloadMode.SMART], [DownloadMode.SMART_REPLACE] ou [DownloadMode.CLEAN]). */
+    @Volatile var mode = DownloadMode.SMART
     /**
      * Esta rodada baixa de novo e troca a letra que a música já tem, mesmo com "Download and
-     * replace" desligado em Settings (o botão de download da tela de letra ou o botão Smart replace).
+     * replace" desligado em Settings (o botão de download da tela de letra ou o Clean download).
      */
     @Volatile var forceReplace = false
     /**
@@ -111,14 +111,14 @@ object Job {
     @Volatile var quiet = false
 
     /**
-     * Baixa de novo a letra de [t] e troca a que ela tem (botão de download ou Smart replace da tela
+     * Baixa de novo a letra de [t] e troca a que ela tem (botão de download ou Clean download da tela
      * de letra), mesmo com "Download and replace" desligado; o backup segue a opção de Settings.
      */
-    fun startReplace(ctx: android.content.Context, t: Track, smart: Boolean = false) {
+    fun startReplace(ctx: android.content.Context, t: Track, clean: Boolean = false) {
         only = setOf(t.key)
         fixing = false
         forceReplace = true
-        mode = if (smart) DownloadMode.SMART_REPLACE else DownloadMode.FORCE_REPLACE
+        mode = if (clean) DownloadMode.CLEAN else DownloadMode.SMART_REPLACE
         quiet = true
         skippedHasLyrics = 0; skippedTracks = emptyList()
         roundTracks = listOf(t)

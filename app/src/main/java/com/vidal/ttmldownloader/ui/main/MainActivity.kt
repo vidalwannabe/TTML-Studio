@@ -69,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
@@ -145,11 +146,14 @@ class MainActivity : ComponentActivity() {
     private var tree by mutableStateOf<List<Library.GroupNode>>(emptyList())
     private var selectedKeys by mutableStateOf<Set<String>>(emptySet())
     private var query by mutableStateOf("")
+    private var quickSearchCollapseChildren by mutableStateOf(false)
+    private var quickSearchToken by mutableLongStateOf(0L)
     private var searching by mutableStateOf(false)
     private var currentSort by mutableStateOf(Sort.ALBUM)
     private var sortAsc by mutableStateOf(true)
     private var byTags by mutableStateOf(false)
-    private var smartReplace by mutableStateOf(false)
+    private var autoScroll by mutableStateOf(true)
+    private var cleanDownload by mutableStateOf(false)
     private var activeFilter by mutableStateOf(Filter.ALL)
     private var multiFilters by mutableStateOf<List<Filter>>(emptyList())
     private var filterList by mutableStateOf(Filter.FIXED)
@@ -242,7 +246,8 @@ class MainActivity : ComponentActivity() {
         currentSort = initialSort
         sortAsc = initialAsc
         byTags = initialTags
-        smartReplace = prefs.getBoolean("smartReplace", false)
+        autoScroll = prefs.getBoolean("autoScroll", true)
+        cleanDownload = prefs.getBoolean("smartReplace", false)
 
         handledScanDoneId = ScanJob.state.value.done?.id ?: 0L
         if (!Job.running) {
@@ -276,7 +281,8 @@ class MainActivity : ComponentActivity() {
         }
         npEnabled = prefs.getBoolean(NowPlaying.PREF, false) && NowPlaying.isGranted(this)
         npStarted = NowPlaying.start(this)
-        smartReplace = prefs.getBoolean("smartReplace", false)
+        autoScroll = prefs.getBoolean("autoScroll", true)
+        cleanDownload = prefs.getBoolean("smartReplace", false)
         val newTags = prefs.getBoolean("byTags", false)
         if (library.updateByTags(newTags)) {
             byTags = newTags
@@ -569,15 +575,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startDownload(smart: Boolean = false) {
-        if (!prefs.getBoolean("lrcred", true) && !prefs.getBoolean("lrclib", true)) {
+    private fun startDownload(clean: Boolean = false) {
+        if (!prefs.getBoolean("lrcred", true) && !prefs.getBoolean("zarz", true) && !prefs.getBoolean("lrclib", true)) {
             sourcesOffDialog = true
             return
         }
-        beginDownload(smart)
+        beginDownload(clean)
     }
 
-    private fun beginDownload(smart: Boolean = false) {
+    private fun beginDownload(clean: Boolean = false) {
         val scanningNow = ScanJob.running || deleting || settling
         if (scanningNow) {
             toast("Wait for the song search to finish.")
@@ -587,7 +593,7 @@ class MainActivity : ComponentActivity() {
             toast(if (folders.isEmpty()) "Add a music folder first." else "No songs in these folders.")
             return
         }
-        val replace = smart || prefs.getBoolean("force", false)
+        val replace = clean || prefs.getBoolean("force", false)
         val sel = library.selecting
         val shownOnly = !sel && library.narrowed
         val base = if (sel) library.selectedTracks(allTracks) else library.visibleTracks(allTracks)
@@ -606,21 +612,39 @@ class MainActivity : ComponentActivity() {
         Job.skippedHasLyrics = base.size - todo.size
         Job.skippedTracks = if (replace) emptyList() else base.filter { it.hasLyrics }
         val mode = when {
-            smart -> DownloadMode.SMART_REPLACE
-            replace -> DownloadMode.FORCE_REPLACE
-            else -> DownloadMode.DIRECT
+            clean -> DownloadMode.CLEAN
+            replace -> DownloadMode.SMART_REPLACE
+            else -> DownloadMode.SMART
         }
         startJob(todo, fix = false, mode = mode)
     }
 
-    private fun startJob(todo: List<Track>, fix: Boolean, mode: DownloadMode = DownloadMode.DIRECT) {
+    private fun startFixCensored() {
+        val scanningNow = ScanJob.running || deleting || settling
+        if (scanningNow) {
+            toast("Wait for the song search to finish.")
+            return
+        }
+        if (Job.running) {
+            toast("Wait until the download finishes, or tap Stop.")
+            return
+        }
+        val todo = library.selectedTracks(allTracks).filter { it.ttmlId != null && it.ttmlFacts?.censored == true }
+        if (todo.isEmpty()) {
+            toast("No selected TTML lyrics have censored words.")
+            return
+        }
+        startJob(todo, fix = true, mode = DownloadMode.SMART)
+    }
+
+    private fun startJob(todo: List<Track>, fix: Boolean, mode: DownloadMode = DownloadMode.SMART) {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         Job.only = todo.map { it.key }.toSet()
         Job.fixing = fix
         Job.mode = mode
-        Job.forceReplace = mode != DownloadMode.DIRECT
+        Job.forceReplace = mode == DownloadMode.SMART_REPLACE || mode == DownloadMode.CLEAN
         Job.quiet = false
         if (fix) {
             Job.skippedHasLyrics = 0
@@ -721,6 +745,15 @@ class MainActivity : ComponentActivity() {
         folderPicker.launch(Intent(this, FolderPickerActivity::class.java))
     }
 
+    private fun applyQuickSearch(text: String, collapseChildren: Boolean = false) {
+        val target = text.trim()
+        if (target.isEmpty()) return
+        if (searchFocused) focusManagerRef?.clearFocus()
+        quickSearchCollapseChildren = collapseChildren
+        if (collapseChildren) quickSearchToken++
+        query = target
+    }
+
     private fun versionName() = try {
         packageManager.getPackageInfo(packageName, 0).versionName ?: ""
     } catch (_: Exception) {
@@ -780,19 +813,18 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(Unit) {
             var initialized = false
-            snapshotFlow { query }
-                .collectLatest { q ->
+            snapshotFlow { Triple(query, quickSearchCollapseChildren, quickSearchToken) }
+                .collectLatest { (q, collapseChildren, _) ->
                     if (!initialized) {
                         initialized = true
                         return@collectLatest
                     }
-                    if (q.trim() == library.query) return@collectLatest
                     var snapTracks = allTracks
                     var snapFilters = filterList
                     var result = withContext(Dispatchers.Default) {
-                        library.updateQuery(q)
+                        if (!library.updateQuery(q, collapseChildren)) return@withContext null
                         library.buildTreeAndCounts(snapTracks, snapFilters)
-                    }
+                    } ?: return@collectLatest
                     if (allTracks !== snapTracks || filterList !== snapFilters) {
                         snapTracks = allTracks
                         snapFilters = filterList
@@ -872,6 +904,7 @@ class MainActivity : ComponentActivity() {
                 selectedKeys = selectedKeys,
                 filtered = library.narrowed,
                 byTags = byTags,
+                autoScroll = autoScroll,
                 effectiveSort = library.effectiveSort,
                 canSelect = !jobState.running,
                 renderTick = renderTick,
@@ -882,6 +915,7 @@ class MainActivity : ComponentActivity() {
                 onToggleSong = { toggleSongSelection(it) },
                 onToggleGroup = { toggleGroupSelection(it) },
                 onOpenLyrics = { t, follow -> openPreview(t, follow) },
+                onQuickSearch = { text, collapseChildren -> applyQuickSearch(text, collapseChildren) },
                 onPickFolders = { pickFolders() },
             )
 
@@ -904,7 +938,10 @@ class MainActivity : ComponentActivity() {
                 nf = nf,
                 onRescan = { rescan(full = true) },
                 onOpenSettings = { openSettings() },
-                onQueryChange = { query = it },
+                onQueryChange = {
+                    quickSearchCollapseChildren = false
+                    query = it
+                },
                 onSearchBoundsChanged = { searchBounds = it },
                 onSearchFocusChanged = { searchFocused = it },
                 onPickSort = { s, asc ->
@@ -924,6 +961,7 @@ class MainActivity : ComponentActivity() {
             // Faixa opaca atrás da barra de status (a linha do nome do app passa por baixo dela)
             Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(surfaces.screen).zIndex(3f))
 
+            var scrollToTopJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
             AnimatedVisibility(
                 visible = showScrollToTop && folders.isNotEmpty() && reportCat == null && lyricsPickTarget == null,
                 enter = fadeIn(tween(150)) + scaleIn(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), initialScale = 0.8f),
@@ -936,9 +974,38 @@ class MainActivity : ComponentActivity() {
                 Surface(
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        scope.launch {
-                            if (listState.firstVisibleItemIndex > 12) listState.scrollToItem(12)
-                            listState.animateScrollToItem(0)
+                        scrollToTopJob?.cancel()
+                        scrollToTopJob = scope.launch {
+                            if (listState.firstVisibleItemIndex > 20) {
+                                listState.scrollToItem(14)
+                            }
+                            listState.scroll {
+                                var lastNanos = 0L
+                                while (true) {
+                                    val info = listState.layoutInfo
+                                    val visible = info.visibleItemsInfo
+                                    val item0 = visible.firstOrNull { it.index == 0 }
+                                    val remaining = if (item0 != null) {
+                                        item0.offset.toFloat()
+                                    } else {
+                                        val avg = if (visible.isNotEmpty()) visible.sumOf { it.size }.toFloat() / visible.size else 180f
+                                        -(listState.firstVisibleItemIndex * avg + listState.firstVisibleItemScrollOffset)
+                                    }
+                                    if (item0 != null && remaining >= -1f) {
+                                        if (remaining < 0f) scrollBy(remaining)
+                                        break
+                                    }
+                                    val step = withFrameNanos { now ->
+                                        val dt = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000f).coerceIn(1f / 240f, 0.05f)
+                                        lastNanos = now
+                                        val decay = (1f - kotlin.math.exp(-10.5 * dt)).toFloat()
+                                        val raw = remaining * decay
+                                        if (item0 != null) raw.coerceAtMost(-1.5f).coerceAtLeast(remaining) else raw.coerceAtMost(-4f)
+                                    }
+                                    val consumed = scrollBy(step)
+                                    if (kotlin.math.abs(consumed) < 0.1f) break
+                                }
+                            }
                         }
                     },
                     shape = CircleShape,
@@ -953,18 +1020,24 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val selectedCensoredCount = remember(allTracks, selectedKeys, renderTick) {
+                if (selectedKeys.isEmpty()) 0
+                else allTracks.count { it.key in selectedKeys && it.ttmlId != null && it.ttmlFacts?.censored == true }
+            }
             DownloadDock(
                 hasFolders = folders.isNotEmpty(),
                 selectedCount = selectedKeys.size,
+                selectedCensoredCount = selectedCensoredCount,
                 jobState = jobState,
                 reportCat = reportCat,
                 lyricsPick = lyricsPickTarget?.first,
                 byTags = byTags,
                 covers = covers,
                 nf = nf,
-                showSmart = smartReplace,
-                onStartDownload = { startDownload(smart = false) },
-                onStartSmartDownload = { startDownload(smart = true) },
+                showClean = cleanDownload,
+                onStartDownload = { startDownload(clean = false) },
+                onStartCleanDownload = { startDownload(clean = true) },
+                onFixCensored = { startFixCensored() },
                 onStopDownload = { stopDownload() },
                 onTogglePause = {
                     if (Job.paused) Job.resume() else Job.pause()
@@ -1109,7 +1182,7 @@ class MainActivity : ComponentActivity() {
             AlertDialog(
                 onDismissRequest = { sourcesOffDialog = false },
                 title = { Text("No lyrics sources") },
-                text = { Text("lrc.red and LRCLIB are both off, so nothing can be downloaded. Turn on at least one of them in Settings.") },
+                text = { Text("All lyrics sources are off, so nothing can be downloaded. Turn on at least one of them in Settings.") },
                 confirmButton = {
                     TextButton(
                         onClick = {

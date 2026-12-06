@@ -42,20 +42,28 @@ object Decision {
      * [canWriteLrc]: pode gravar um .lrc (não existe nenhum, ou o "Download and replace" está ligado).
      * [note] completa a mensagem (quantos asteriscos foram trocados), ou fica vazio.
      */
-    fun choose(info: TtmlInfo, old: LrcInfo?, canWriteLrc: Boolean, lib: Lrclib.Lyrics?, title: String?, note: String): Choice =
+    fun choose(
+        info: TtmlInfo,
+        old: LrcInfo?,
+        canWriteLrc: Boolean,
+        lib: Lrclib.Lyrics?,
+        title: String?,
+        note: String,
+        sourceLabel: String = "lrc.red",
+    ): Choice =
         when (info.sync) {
             Sync.WORD -> Choice.Ttml(note)
             Sync.NONE -> when {
                 old != null && old.sync != Sync.NONE -> Choice.Keep("Kept the existing LRC (the TTML has no timing)")
                 lib != null && lib.synced && canWriteLrc -> {
-                    Choice.Lrc(bestLrc(lib, WordLrc.lrcLineStarts(lib.text), title).first, "the lrc.red TTML had no timing")
+                    Choice.Lrc(bestLrc(lib, WordLrc.lrcLineStarts(lib.text), title).first, "the $sourceLabel TTML had no timing")
                 }
                 else -> Choice.Ttml(note)
             }
             Sync.LINE -> {
                 val words = lib?.takeIf { it.hasWordSync && canWriteLrc }?.lyricsfile?.let { WordLrc.parse(it) }
                 if (words != null && WordLrc.agrees(words, info.lineStarts)) {
-                    Choice.Lrc(WordLrc.toLrc(words, title, null), "more precise timing than the lrc.red TTML")
+                    Choice.Lrc(WordLrc.toLrc(words, title, null), "more precise timing than the $sourceLabel TTML")
                 } else {
                     Choice.Ttml(note)
                 }

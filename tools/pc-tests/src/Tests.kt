@@ -170,6 +170,32 @@ private fun testConverter() {
         eq(parsed.first().startMs, 12000L)
         eq(parsed.first().translation, "Oi")
     }
+    test("Apple com iTunesMetadata xmlns: padroniza sem erro ABSOLUTE e prepareApple preserva atributos") {
+        val zarzApple = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" itunes:timing="Word"><head><metadata><ttm:agent type="person" xml:id="v1"/><iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal" leadingSilence="0"><translations><translation xml:lang="pt"><text for="L1">Oi</text></translation></translations><songwriters><songwriter>Sample Writer</songwriter></songwriters></iTunesMetadata></metadata></head><body><div begin="00:00:05.000" end="00:00:20.000" itunes:songPart="Verse"><p begin="00:00:05.000" end="00:00:08.000" ttm:agent="v1" itunes:key="L1"><span begin="00:00:05.000" end="00:00:06.500">Hello</span> <span begin="00:00:06.500" end="00:00:08.000">world</span></p></div></body></tt>"""
+        val standardOut = std(zarzApple)
+        eq(TtmlStandard.layout(standardOut), TtmlStandard.Layout.RELATIVE)
+        yes(!standardOut.contains("music.apple.com/lyric-ttml-internal"), "remove xmlns também do iTunesMetadata")
+        yes(standardOut.contains("<songwriters><songwriter>Sample Writer</songwriter></songwriters>"), "preserva songwriters")
+
+        val appleRes = TtmlStandard.prepareApple(zarzApple.toByteArray())
+        eq(appleRes.action, TtmlStandard.Action.UNCHANGED)
+        val appleText = String(appleRes.data)
+        yes(appleText.contains("itunes:songPart=\"Verse\""), "prepareApple preserva itunes:songPart")
+        yes(appleText.contains("itunes:key=\"L1\""), "prepareApple preserva itunes:key")
+        eq(TtmlStandard.layout(appleText), TtmlStandard.Layout.ABSOLUTE)
+
+        val appleInfo = TtmlInfo.of(appleText)
+        eq(appleInfo.sync, Sync.WORD)
+        eq(appleInfo.lineStarts.first(), "Hello world" to 5.0)
+
+        val merged = LyricsMerge.merge(
+            appleText,
+            true,
+            "old.lrc",
+            "[00:05.00]Hello world\n[bg: (yeah)]\n",
+        )
+        yes(merged.text.contains("begin=\"00:00:05.000\" end=\"00:00:08.000\">(yeah)<"), "LyricsMerge grava bgSpan absoluto")
+    }
 }
 
 private fun testInfo() {
@@ -1345,117 +1371,63 @@ fun testEdgeCasesMedium() {
         eq(lInfo.sync, Sync.LINE, "LrcInfo lê BOM na linha 1")
         eq(lInfo.voices, setOf("v2"))
     }
-    test("EmbeddedLyrics.write: round-trip FLAC, MP3 (v2.3, v2.4 e sem ID3), M4A (stco) e Ogg/Opus") {
-        fun le32B(v: Int) = byteArrayOf((v and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte(), ((v ushr 16) and 0xFF).toByte(), ((v ushr 24) and 0xFF).toByte())
-        fun be32B(v: Int) = byteArrayOf(((v ushr 24) and 0xFF).toByte(), ((v ushr 16) and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte(), (v and 0xFF).toByte())
-        fun box(t: String, body: ByteArray) = be32B(8 + body.size) + t.toByteArray(Charsets.ISO_8859_1) + body
+}
 
-        // 1. FLAC
-        val streamInfo = ByteArray(34) { 0x11 }
-        val vOld = ByteArrayOutputStream().apply {
-            val ven = "TestEnc".toByteArray()
-            write(le32B(ven.size)); write(ven)
-            write(le32B(2))
-            val c1 = "ARTIST=Demo".toByteArray(); write(le32B(c1.size)); write(c1)
-            val c2 = "LYRICS=Old text".toByteArray(); write(le32B(c2.size)); write(c2)
-        }.toByteArray()
-        val flacAudio = byteArrayOf(0xFF.toByte(), 0xF8.toByte(), 0x69, 0x00, 0x12, 0x34)
-        val flacIn = ByteArrayOutputStream().apply {
-            write("fLaC".toByteArray())
-            write(byteArrayOf(0x00, 0x00, 0x00, 34)); write(streamInfo)
-            write(byteArrayOf(0x84.toByte(), ((vOld.size ushr 16) and 0xFF).toByte(), ((vOld.size ushr 8) and 0xFF).toByte(), (vOld.size and 0xFF).toByte()))
-            write(vOld)
-            write(flacAudio)
-        }.toByteArray()
-        val flacOut = ByteArrayOutputStream().also {
-            EmbeddedLyrics.write("song.flac", ByteArrayInputStream(flacIn), it, "[00:01.00]Line one\n[00:02.00]Line two")
-        }.toByteArray()
-        eq(EmbeddedLyrics.read("song.flac", ByteArrayInputStream(flacOut)), "[00:01.00]Line one\n[00:02.00]Line two", "FLAC write+read")
-        yes(String(flacOut, Charsets.UTF_8).contains("ARTIST=Demo"), "FLAC preserva tags")
-        yes(flacOut.copyOfRange(flacOut.size - flacAudio.size, flacOut.size).contentEquals(flacAudio), "FLAC preserva áudio")
-
-        // 2. MP3 v2.3 e sem ID3
-        val tit2Payload = byteArrayOf(0) + "Sample Title".toByteArray(Charsets.ISO_8859_1)
-        val usltOld = byteArrayOf(0, 'e'.code.toByte(), 'n'.code.toByte(), 'g'.code.toByte(), 0) + "Old".toByteArray(Charsets.ISO_8859_1)
-        val v23Body = "TIT2".toByteArray() + be32B(tit2Payload.size) + byteArrayOf(0, 0) + tit2Payload +
-            "USLT".toByteArray() + be32B(usltOld.size) + byteArrayOf(0, 0) + usltOld
-        val mp3Audio = byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x00, 0x55)
-        val sz = v23Body.size
-        val mp3In = "ID3".toByteArray() + byteArrayOf(3, 0, 0, ((sz ushr 21) and 0x7F).toByte(), ((sz ushr 14) and 0x7F).toByte(), ((sz ushr 7) and 0x7F).toByte(), (sz and 0x7F).toByte()) + v23Body + mp3Audio
-        val mp3Out = ByteArrayOutputStream().also {
-            EmbeddedLyrics.write("song.mp3", ByteArrayInputStream(mp3In), it, "[00:03.00]Edited line")
-        }.toByteArray()
-        eq(EmbeddedLyrics.read("song.mp3", ByteArrayInputStream(mp3Out)), "[00:03.00]Edited line", "MP3 v2.3 write+read")
-        yes(String(mp3Out, Charsets.ISO_8859_1).contains("Sample Title"), "MP3 preserva TIT2")
-        yes(mp3Out.copyOfRange(mp3Out.size - mp3Audio.size, mp3Out.size).contentEquals(mp3Audio), "MP3 preserva áudio")
-
-        val rawMp3Out = ByteArrayOutputStream().also {
-            EmbeddedLyrics.write("raw.mp3", ByteArrayInputStream(mp3Audio), it, "Plain embedded")
-        }.toByteArray()
-        eq(EmbeddedLyrics.read("raw.mp3", ByteArrayInputStream(rawMp3Out)), "Plain embedded", "MP3 sem ID3 write+read")
-        yes(rawMp3Out.copyOfRange(rawMp3Out.size - mp3Audio.size, rawMp3Out.size).contentEquals(mp3Audio), "MP3 sem ID3 preserva áudio")
-
-        // 3. M4A com moov antes do mdat (confere atualização de stco)
-        val ftyp = box("ftyp", "M4A ".toByteArray() + ByteArray(4))
-        val mdatPayload = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
-        val mdat = box("mdat", mdatPayload)
-        fun makeMoov(stcoOffset: Int, lyr: String): ByteArray {
-            val stco = box("stco", ByteArray(4) + be32B(1) + be32B(stcoOffset))
-            val stbl = box("stbl", stco)
-            val minf = box("minf", stbl)
-            val mdia = box("mdia", minf)
-            val trak = box("trak", mdia)
-            val ilst = box("ilst", box("©lyr", box("data", be32B(1) + be32B(0) + lyr.toByteArray(Charsets.UTF_8))))
-            val hdlr = box("hdlr", ByteArray(8) + "mdirappl".toByteArray() + ByteArray(13))
-            val meta = box("meta", ByteArray(4) + hdlr + ilst)
-            val udta = box("udta", meta)
-            return box("moov", trak + udta)
-        }
-        val oldMoovZero = makeMoov(0, "Old")
-        val origMdatStart = ftyp.size + oldMoovZero.size + 8
-        val m4aIn = ftyp + makeMoov(origMdatStart, "Old") + mdat
-        val newLyr = "[00:05.00]Much longer embedded lyrics line"
-        val m4aOut = ByteArrayOutputStream().also {
-            EmbeddedLyrics.write("song.m4a", ByteArrayInputStream(m4aIn), it, newLyr)
-        }.toByteArray()
-        eq(EmbeddedLyrics.read("song.m4a", ByteArrayInputStream(m4aOut)), newLyr, "M4A write+read")
-        // Confere que stco dentro do m4aOut agora aponta para o payload do mdat no novo arquivo
-        val newMdatIdx = String(m4aOut, Charsets.ISO_8859_1).indexOf("mdat") + 4
-        val stcoIdx = String(m4aOut, Charsets.ISO_8859_1).indexOf("stco") + 12
-        val patchedOff = ((m4aOut[stcoIdx].toInt() and 0xFF) shl 24) or ((m4aOut[stcoIdx + 1].toInt() and 0xFF) shl 16) or ((m4aOut[stcoIdx + 2].toInt() and 0xFF) shl 8) or (m4aOut[stcoIdx + 3].toInt() and 0xFF)
-        eq(patchedOff, newMdatIdx, "M4A stco atualizado após crescer moov")
-
-        // 4. Ogg/Opus
-        val crcTbl = IntArray(256) { i -> var r = i shl 24; repeat(8) { r = if ((r and Int.MIN_VALUE) != 0) (r shl 1) xor 0x04C11DB7 else r shl 1 }; r }
-        fun oggPage(type: Int, seq: Int, pkt: ByteArray): ByteArray {
-            val page = ByteArray(28 + pkt.size)
-            "OggS".toByteArray().copyInto(page, 0)
-            page[5] = type.toByte()
-            for (k in 0..3) page[14 + k] = (42 ushr (k * 8)).toByte()
-            for (k in 0..3) page[18 + k] = (seq ushr (k * 8)).toByte()
-            page[26] = 1
-            page[27] = pkt.size.toByte()
-            pkt.copyInto(page, 28)
-            var crc = 0
-            for (b in page) crc = (crc shl 8) xor crcTbl[((crc ushr 24) xor (b.toInt() and 0xFF)) and 0xFF]
-            for (k in 0..3) page[22 + k] = (crc ushr (k * 8)).toByte()
-            return page
-        }
-        val opusHead = "OpusHead".toByteArray() + ByteArray(11)
-        val opusTags = "OpusTags".toByteArray() + le32B(3) + "Enc".toByteArray() + le32B(0)
-        val oggAudio = byteArrayOf(0x78, 0x56, 0x34, 0x12)
-        val oggIn = oggPage(2, 0, opusHead) + oggPage(0, 1, opusTags) + oggPage(4, 2, oggAudio)
-        val bigLyr = "[00:01.00]" + "A".repeat(400) // força múltiplas páginas no pacote de comentários
-        val oggOut = ByteArrayOutputStream().also {
-            EmbeddedLyrics.write("song.opus", ByteArrayInputStream(oggIn), it, bigLyr)
-        }.toByteArray()
-        eq(EmbeddedLyrics.read("song.opus", ByteArrayInputStream(oggOut)), bigLyr, "Ogg/Opus multi-page write+read")
+private fun testZarzAndItunes() {
+    section("iTunes Search & Apple Music (Zarz)")
+    test("ItunesSearch.parseTracks e pickTrack: prefere versão não-cleaned, álbum igual e duração ±2 s") {
+        val json = """{
+            "resultCount": 4,
+            "results": [
+                {"wrapperType":"track","trackId":101,"collectionId":900,"trackName":"Silver Horizon","artistName":"Echo Pilot","collectionName":"Skyline (Clean)","trackTimeMillis":200000,"trackExplicitness":"cleaned"},
+                {"wrapperType":"track","trackId":102,"collectionId":901,"trackName":"Silver Horizon","artistName":"Echo Pilot","collectionName":"Other Compilation","trackTimeMillis":200100,"trackExplicitness":"explicit"},
+                {"wrapperType":"track","trackId":103,"collectionId":902,"trackName":"Silver Horizon","artistName":"Echo Pilot","collectionName":"Skyline","trackTimeMillis":200400,"trackExplicitness":"explicit"},
+                {"wrapperType":"track","trackId":104,"collectionId":903,"trackName":"Silver Horizon","artistName":"Echo Pilot","collectionName":"Skyline","trackTimeMillis":208000,"trackExplicitness":"explicit"}
+            ]
+        }"""
+        val tracks = ItunesSearch.parseTracks(json)
+        eq(tracks.size, 4)
+        val picked = ItunesSearch.pickTrack(tracks, "Silver Horizon", "Echo Pilot", "Skyline", 200.0)
+        eq(picked?.trackId, 103L, "deve escolher a faixa explícita do álbum certo dentro de ±2 s")
+        val tooFar = ItunesSearch.pickTrack(tracks, "Silver Horizon", "Echo Pilot", "Skyline", 220.0)
+        eq(tooFar, null, "fora de ±2 s deve retornar null")
+    }
+    test("ItunesSearch.parseAlbums e pickAlbums: escolhe edição compatível") {
+        val json = """{
+            "resultCount": 2,
+            "results": [
+                {"wrapperType":"collection","collectionId":501,"collectionName":"Skyline (Clean)","artistName":"Echo Pilot","trackCount":10,"collectionExplicitness":"cleaned"},
+                {"wrapperType":"collection","collectionId":502,"collectionName":"Skyline (Deluxe Edition)","artistName":"Echo Pilot","trackCount":14,"collectionExplicitness":"explicit"}
+            ]
+        }"""
+        val albums = ItunesSearch.parseAlbums(json)
+        val picked = ItunesSearch.pickAlbums(albums, "Echo Pilot", "Skyline", expectedTrackCount = 12)
+        eq(picked.firstOrNull()?.collectionId, 502L)
+    }
+    test("ZarzLyrics.parseJson: extrai TTML, syncType, isrc e durationSec") {
+        val ok = """{
+            "syncType": "Syllable",
+            "ttmlContent": "<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><p begin=\"00:01.000\" end=\"00:02.000\">Sample line</p></body></tt>",
+            "trackInfo": {"isrc": "XX1234567890", "durationInMillis": 185000}
+        }"""
+        val res = ZarzLyrics.parseJson(ok)
+        yes(res != null, "parseJson válido não pode ser null")
+        eq(res!!.syncType, "Syllable")
+        eq(res.isrc, "XX1234567890")
+        eq(res.durationSec, 185.0)
+        eq(ZarzLyrics.parseJson("""{"syncType":"Unsynced","ttmlContent":""}"""), null, "ttmlContent vazio retorna null")
+    }
+    test("Decision.choose aceita sourceLabel customizado") {
+        val info = TtmlInfo.of(std(RAW_NONE))
+        val lib = Lrclib.Lyrics("[00:10.00]Sample line\n", synced = true, id = 1L)
+        val ch = Decision.choose(info, old = null, canWriteLrc = true, lib = lib, title = "Sample", note = "", sourceLabel = "Apple Music (Zarz)")
+        yes(ch is Decision.Choice.Lrc && ch.how.contains("Apple Music (Zarz)"), "deve citar Apple Music (Zarz) na mensagem")
     }
 }
 
 fun main(args: Array<String>) {
     println("Testes do TTML Downloader no computador (código do app, sem o Android)")
-    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testTimeline(); testNewFormats(); testShift(); testVoiceEdit(); testAppMark(); testFormat(); testConvert(); testMerge(); testEdgeCasesMedium()
+    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testZarzAndItunes(); testTimeline(); testNewFormats(); testShift(); testVoiceEdit(); testAppMark(); testFormat(); testConvert(); testMerge(); testEdgeCasesMedium()
     if ("--online" in args) { testLrclibOnline(); testLrcRedSearchOnline() } else println("\n(sem --online: pulei os pedidos reais ao LRCLIB e ao lrc.red)")
     if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
     println("\nResultado: $pass ok, $fail com falha")

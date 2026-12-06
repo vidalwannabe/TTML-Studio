@@ -23,19 +23,19 @@ import androidx.compose.ui.unit.dp
 import com.vidal.ttmldownloader.R
 
 /**
- * Botão conectado "Smart replace" (ícone sparkles), pensado para ir imediatamente à direita de
+ * Botão conectado "Clean download" (ícone sparkles), pensado para ir imediatamente à direita de
  * qualquer botão Download no padrão M3 Expressive (lado esquerdo reto/6dp, lado direito circular).
  * Usa [MaterialTheme.colorScheme.tertiaryContainer] e deslocamento óptico de -1.5 dp para compensar
  * a assimetria do formato conectado.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun SmartReplaceButton(
+fun CleanDownloadButton(
     onClick: () -> Unit,
     height: Dp = 56.dp,
     width: Dp = height,
     iconSize: Dp = 20.dp,
-    contentDescription: String = "Smart replace lyrics",
+    contentDescription: String = "Clean download lyrics",
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme

@@ -21,14 +21,18 @@ import com.vidal.ttmldownloader.lyrics.Uncensor
 import com.vidal.ttmldownloader.lyrics.WordLrc
 import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.model.Track
+import com.vidal.ttmldownloader.net.AppleIdCache
 import com.vidal.ttmldownloader.net.HttpStatusException
+import com.vidal.ttmldownloader.net.ItunesSearch
 import com.vidal.ttmldownloader.net.LrcRedSearch
 import com.vidal.ttmldownloader.net.Lrclib
 import com.vidal.ttmldownloader.net.Net
+import com.vidal.ttmldownloader.net.ZarzLyrics
 import com.vidal.ttmldownloader.scan.Scanner
 import com.vidal.ttmldownloader.scan.Tags
 import com.vidal.ttmldownloader.util.SafeWrite
 import java.io.IOException
+import kotlin.math.abs
 
 /** O trabalho de baixar as letras, uma música por vez. Roda numa thread do [DownloadService]. */
 class Downloader(private val ctx: Context) {
@@ -45,18 +49,21 @@ class Downloader(private val ctx: Context) {
 
     private val prefs = ctx.getSharedPreferences("app", Context.MODE_PRIVATE)
     private val resolver = ctx.contentResolver
-    /** Toggle "lrc.red" em Settings. Desligado, o download vai só ao LRCLIB (se ele estiver ligado). */
+    /** Toggle "lrc.red" em Settings. */
     private val useLrcRed = prefs.getBoolean("lrcred", true)
+    /** Toggle "Apple Music (Zarz)" em Settings. */
+    private val useZarz = prefs.getBoolean("zarz", true)
     private val ua = LRCRED_UA
     /**
      * Modo da rodada:
-     * - [DownloadMode.DIRECT]: baixa só letras faltando (sem uncensor/merge).
-     * - [DownloadMode.FORCE_REPLACE]: substitui existentes em qualquer caso (sem checar qualidade, sem merge e sem uncensor).
-     * - [DownloadMode.SMART_REPLACE]: descensura com LRCLIB, protege contra downgrade de sincronia/vozes e faz merge da letra atual.
+     * - [DownloadMode.SMART]: baixa só letras faltando, descensurando com LRCLIB.
+     * - [DownloadMode.SMART_REPLACE]: substitui sem downgrade de sincronia/vozes, descensura e faz merge da letra atual.
+     * - [DownloadMode.CLEAN]: substitui com a letra crua da fonte, sem scripts de correção além de Standard/Apple Music.
      */
     private val mode = Job.mode
-    private val smart = mode == DownloadMode.SMART_REPLACE
-    private val force = mode == DownloadMode.FORCE_REPLACE || mode == DownloadMode.SMART_REPLACE || Job.forceReplace || prefs.getBoolean("force", false)
+    private val clean = mode == DownloadMode.CLEAN
+    private val smart = !clean
+    private val force = mode == DownloadMode.SMART_REPLACE || mode == DownloadMode.CLEAN || Job.forceReplace || prefs.getBoolean("force", false)
     /**
      * "Backup instead of replacing" (só com [force]): antes de gravar a letra nova, as letras antigas
      * da música (.ttml e .lrc) vão para a pasta "old_lyrics" ao lado delas, em vez de serem apagadas.
@@ -72,6 +79,12 @@ class Downloader(private val ctx: Context) {
     private val apple = prefs.getBoolean("apple", false)
     // O LRCLIB pede só a identificação do app (nome, versão e endereço do projeto).
     private val lrclib = if (prefs.getBoolean("lrclib", true)) Lrclib(LRCLIB_UA) else null
+    private val appleIds = AppleIdCache(ctx)
+    private val itunes = ItunesSearch(LRCLIB_UA)
+    private val zarz = ZarzLyrics(LRCLIB_UA)
+    private var albumQueueCounts: Map<String, Int> = emptyMap()
+    private val checkedAlbumKeys = mutableSetOf<String>()
+    private val roundAlbumTracks = mutableMapOf<String, List<ItunesSearch.ItunesTrack>>()
     private val c = Job.counts
     private var last = 0L
     /** Músicas cujas letras foram gravadas ou apagadas nesta rodada. */
@@ -79,7 +92,12 @@ class Downloader(private val ctx: Context) {
 
     fun run() {
         val list = Job.roundList()
-        eachPausable(list) { processWithRetry(it) }
+        albumQueueCounts = list.groupingBy { it.albumKey }.eachCount()
+        try {
+            eachPausable(list) { processWithRetry(it) }
+        } finally {
+            appleIds.flush()
+        }
         Job.current = null
         refreshCache()
     }
@@ -312,41 +330,196 @@ class Downloader(private val ctx: Context) {
         return lrcRedSearch.find(m.title, m.artist, m.durationSec)
     }
 
-    private fun process(t: Track) {
-        if (!useLrcRed) { fallback(t, "LRCLIB only (lrc.red is off)"); return }
-        val tagIsrc = t.isrc ?: try {
-            Tags.isrc(t.name, resolver.openInputStream(doc(t, t.docId)) ?: throw java.io.FileNotFoundException(t.name)) { n -> tail(doc(t, t.docId), n) }
-        } catch (e: IOException) {
-            // Música movida ou pasta sem permissão: erro do arquivo, não da rede
-            throw LocalError("Couldn't read the song file (${e.message})", e)
+    private fun syncRank(s: Sync) = when (s) {
+        Sync.WORD -> 2
+        Sync.LINE -> 1
+        else -> 0
+    }
+
+    private inline fun <T> optionalZarz(allowNetworkFail: Boolean = true, block: () -> T): T? = try {
+        block()
+    } catch (e: HttpStatusException) {
+        if (Job.stop) throw Stopped()
+        if (Job.paused) throw Paused()
+        null
+    } catch (e: IOException) {
+        if (Job.stop) throw Stopped()
+        if (Job.paused) throw Paused()
+        if (!allowNetworkFail) throw e
+        null
+    } catch (e: Exception) {
+        if (Job.stop && e !is LocalError) throw Stopped()
+        if (Job.paused || e is InterruptedException) throw Paused()
+        if (e is LocalError) throw e
+        null
+    }
+
+    /**
+     * Obtém o `trackId` do Apple Music para [t] sob demanda:
+     * 1. Cache persistente do app (`apple_music_ids.tsv`);
+     * 2. Lista de faixas já buscada para o mesmo álbum nesta rodada;
+     * 3. Se houver 2+ faixas do álbum na fila, busca o `collectionId` e grava os IDs de todas as faixas casadas;
+     * 4. Busca isolada pela música (ou quando a faixa não bateu na edição do álbum).
+     */
+    private fun resolveAppleTrackId(t: Track, m: Meta): Long? {
+        appleIds.get(t.key)?.let { return it }
+        if (m.title.isNullOrBlank() || m.artist.isNullOrBlank() || m.durationSec == null) return null
+
+        roundAlbumTracks[t.albumKey]?.let { alb ->
+            ItunesSearch.pickTrack(alb, m.title, m.artist, m.album, m.durationSec)?.let { hit ->
+                appleIds.put(t.key, hit.trackId)
+                appleIds.flush()
+                return hit.trackId
+            }
         }
-        t.isrc = tagIsrc
-        var via = ""
-        var body: ByteArray
-        if (tagIsrc == null) {
-            // Sem ISRC nas tags: tenta achar a música no lrc.red pelo título e pelo artista
-            val found = searchLrcRed(t) ?: run { fallback(t, "No ISRC in tags"); return }
-            update(t, State.WORKING, "Downloading from lrc.red…")
-            paceLrcRed()
-            body = fromLrcRed(t, found) ?: return
-            via = ", found by title (no ISRC in tags)"
+
+        fun cacheAlbumSiblings(albTracks: List<ItunesSearch.ItunesTrack>) {
+            if (albTracks.isEmpty()) return
+            roundAlbumTracks[t.albumKey] = albTracks
+            val locals = Job.tracksSnapshot().filter { it.albumKey == t.albumKey }
+            for (sib in locals) {
+                if (appleIds.get(sib.key) != null) continue
+                val sibTitle: String
+                val sibArtist: String
+                val sibAlbum: String?
+                val sibDur: Double?
+                if (sib.key == t.key) {
+                    sibTitle = m.title
+                    sibArtist = m.artist
+                    sibAlbum = m.album
+                    sibDur = m.durationSec
+                } else {
+                    val sm = sib.media ?: continue
+                    sibTitle = sm.title?.takeIf { it.isNotBlank() } ?: continue
+                    sibArtist = (sm.artist ?: sm.albumArtist)?.takeIf { it.isNotBlank() } ?: continue
+                    sibAlbum = sm.album
+                    sibDur = sm.durationMs?.takeIf { it > 0L }?.let { it / 1000.0 } ?: continue
+                }
+                ItunesSearch.pickTrack(albTracks, sibTitle, sibArtist, sibAlbum, sibDur)?.let { hit ->
+                    appleIds.put(sib.key, hit.trackId)
+                }
+            }
+            appleIds.flush()
+        }
+
+        val inAlbumBatch = (albumQueueCounts[t.albumKey] ?: 1) >= 2
+        if (inAlbumBatch && t.albumKey !in checkedAlbumKeys) {
+            checkedAlbumKeys += t.albumKey
+            val albName = m.album?.takeIf { it.isNotBlank() }
+            if (albName != null) {
+                val localCount = Job.tracksSnapshot().count { it.albumKey == t.albumKey }
+                update(t, State.WORKING, "Searching Apple Music album…")
+                val albTracks = itunes.searchAlbumTracks(m.artist, albName, localCount.takeIf { it > 0 })
+                cacheAlbumSiblings(albTracks)
+                appleIds.get(t.key)?.let { return it }
+            }
+        }
+
+        update(t, State.WORKING, "Searching Apple Music…")
+        val hit = itunes.searchTrack(m.title, m.artist, m.album, m.durationSec) ?: return null
+        appleIds.put(t.key, hit.trackId)
+        if (inAlbumBatch && hit.collectionId != null && roundAlbumTracks[t.albumKey].isNullOrEmpty()) {
+            val albTracks = runCatching { itunes.lookupAlbumTracks(hit.collectionId) }.getOrDefault(emptyList())
+            cacheAlbumSiblings(albTracks)
         } else {
-            update(t, State.WORKING, "Downloading from lrc.red…")
-            paceLrcRed()
-            body = fromLrcRed(t, tagIsrc) ?: return
-            if (body.isEmpty()) {
-                // O ISRC das tags não está no lrc.red: a música pode estar lá com outro ISRC
+            appleIds.flush()
+        }
+        return hit.trackId
+    }
+
+    private fun fromZarz(t: Track, syllableOnly: Boolean): ByteArray? {
+        val m = meta(t)
+        val trackId = resolveAppleTrackId(t, m) ?: return null
+        update(t, State.WORKING, "Downloading from Apple Music (Zarz)…")
+        val res = zarz.fetch(trackId, syllableOnly = syllableOnly) ?: return null
+        if (m.durationSec != null && res.durationSec != null && abs(res.durationSec - m.durationSec) > 3.0) {
+            return null
+        }
+        return res.ttml
+    }
+
+    private fun process(t: Track) {
+        if (!useLrcRed && !useZarz) { fallback(t, "LRCLIB only (lrc.red and Apple Music (Zarz) are off)"); return }
+
+        var lrcRedMissReason = "Not on lrc.red"
+        var via = ""
+        var body = ByteArray(0)
+
+        if (useLrcRed) {
+            val tagIsrc = t.isrc ?: try {
+                Tags.isrc(t.name, resolver.openInputStream(doc(t, t.docId)) ?: throw java.io.FileNotFoundException(t.name)) { n -> tail(doc(t, t.docId), n) }
+            } catch (e: IOException) {
+                // Música movida ou pasta sem permissão: erro do arquivo, não da rede
+                throw LocalError("Couldn't read the song file (${e.message})", e)
+            }
+            t.isrc = tagIsrc
+            if (tagIsrc == null) {
+                // Sem ISRC nas tags: tenta achar a música no lrc.red pelo título e pelo artista
                 val found = searchLrcRed(t)
-                if (found != null && found != tagIsrc) {
+                if (found == null) {
+                    lrcRedMissReason = "No ISRC in tags"
+                } else {
                     update(t, State.WORKING, "Downloading from lrc.red…")
                     paceLrcRed()
                     body = fromLrcRed(t, found) ?: return
-                    via = ", found by title (lrc.red uses another ISRC)"
+                    via = ", found by title (no ISRC in tags)"
+                }
+            } else {
+                update(t, State.WORKING, "Downloading from lrc.red…")
+                paceLrcRed()
+                body = fromLrcRed(t, tagIsrc) ?: return
+                if (body.isEmpty()) {
+                    // O ISRC das tags não está no lrc.red: a música pode estar lá com outro ISRC
+                    val found = searchLrcRed(t)
+                    if (found != null && found != tagIsrc) {
+                        update(t, State.WORKING, "Downloading from lrc.red…")
+                        paceLrcRed()
+                        body = fromLrcRed(t, found) ?: return
+                        via = ", found by title (lrc.red uses another ISRC)"
+                    }
                 }
             }
         }
-        if (body.isEmpty()) { fallback(t, "Not on lrc.red"); return }
-        decide(t, body, via)
+
+        if (body.isNotEmpty()) {
+            val std = try {
+                TtmlStandard.prepare(body, apple)
+            } catch (e: Exception) {
+                c.errors++; update(t, State.ERROR, "Not saved: ${e.message}"); return
+            }
+            val info = TtmlInfo.of(String(std.data, Charsets.UTF_8))
+            if (useZarz && info.sync != Sync.WORD && (clean || syncPref == "word" || (syncPref == "line" && info.sync == Sync.NONE))) {
+                val zarzBody = optionalZarz(allowNetworkFail = true) { fromZarz(t, syllableOnly = info.sync == Sync.LINE) }
+                if (zarzBody != null) {
+                    val zStd = runCatching { TtmlStandard.prepare(zarzBody, apple) }.getOrNull()
+                    if (zStd != null) {
+                        val zInfo = TtmlInfo.of(String(zStd.data, Charsets.UTF_8))
+                        if (syncRank(zInfo.sync) > syncRank(info.sync)) {
+                            decide(t, zarzBody, via = "", sourceName = "Apple Music (Zarz)")
+                            return
+                        }
+                    }
+                }
+            }
+            decide(t, body, via = via, sourceName = "lrc.red")
+            return
+        }
+
+        if (useZarz) {
+            val zarzBody = optionalZarz(allowNetworkFail = lrclib != null) { fromZarz(t, syllableOnly = false) }
+            if (zarzBody != null) {
+                decide(t, zarzBody, via = "", sourceName = "Apple Music (Zarz)")
+                return
+            }
+        }
+
+        val reason = when {
+            !useLrcRed -> "Not on Apple Music (Zarz)"
+            !useZarz -> lrcRedMissReason
+            lrcRedMissReason == "No ISRC in tags" -> "No ISRC in tags; not on Apple Music (Zarz)"
+            else -> "Not on lrc.red or Apple Music (Zarz)"
+        }
+        fallback(t, reason)
     }
 
     /**
@@ -392,10 +565,10 @@ class Downloader(private val ctx: Context) {
      * Com asteriscos no TTML, troca as palavras censuradas pelas do LRCLIB, quando batem.
      * O .lrc que já existe nunca é apagado nem trocado, a não ser no "Download and replace".
      */
-    private fun decide(t: Track, body: ByteArray, via: String = "") {
-        // Formato padrão TTML (não converte de novo o que já está no padrão)
+    private fun decide(t: Track, body: ByteArray, via: String = "", sourceName: String = "lrc.red") {
+        // Prepara o TTML diretamente para o formato de destino (Apple Music ou padrão)
         val std = try {
-            TtmlStandard.standardize(body)
+            TtmlStandard.prepare(body, apple)
         } catch (e: Exception) {
             c.errors++; update(t, State.ERROR, "Not saved: ${e.message}"); return
         }
@@ -411,8 +584,8 @@ class Downloader(private val ctx: Context) {
             return
         }
 
-        // No download direto, só consulta LRCLIB se o TTML não for word-sync (sem uncensor automático);
-        // no Smart replace, consulta também quando há asteriscos para descensurar.
+        // No download principal (smart), consulta LRCLIB quando falta word-sync ou há asteriscos;
+        // no Clean download, só consulta LRCLIB quando o TTML não é word-sync (para escolher melhor fonte).
         val needsLib = if (smart) Decision.needsLrclib(info) else info.sync != Sync.WORD
         val lib = if (lrclib != null && needsLib) optionalLrclib { lookup(t) } else null
 
@@ -448,8 +621,8 @@ class Downloader(private val ctx: Context) {
         }
 
         // Regras 1 a 4 (Decision.kt)
-        when (val ch = Decision.choose(info, oldInfo, t.lrcId == null || force, lib, t.title, note)) {
-            is Decision.Choice.Ttml -> writeTtml(t, ttml, ch.how, uncensorRecords)
+        when (val ch = Decision.choose(info, oldInfo, t.lrcId == null || force, lib, t.title, note, sourceLabel = sourceName)) {
+            is Decision.Choice.Ttml -> writeTtml(t, ttml, ch.how, uncensorRecords, sourceName)
             is Decision.Choice.Lrc -> writeLrc(t, ch.text, ch.how)
             is Decision.Choice.Keep -> { c.keptLrc++; update(t, State.HAS_LRC, ch.why) }
         }
@@ -472,8 +645,8 @@ class Downloader(private val ctx: Context) {
         return (lrclib?.find(m.title, m.artist, m.album, m.durationSec) as? Lrclib.Outcome.Found)?.lyrics
     }
 
-    private fun writeTtml(t: Track, ttml: String, how: String, uncensorRecords: List<WordFixRecord> = emptyList()) =
-        save(t, ttml, isTtml = true, "Downloaded from lrc.red", how, uncensorRecords)
+    private fun writeTtml(t: Track, ttml: String, how: String, uncensorRecords: List<WordFixRecord> = emptyList(), sourceName: String = "lrc.red") =
+        save(t, ttml, isTtml = true, "Downloaded from $sourceName", how, uncensorRecords)
 
     private fun writeLrc(t: Track, lrc: String, how: String) =
         save(t, lrc, isTtml = false, "Downloaded from LRCLIB", if (how.isEmpty()) "" else ", $how")
@@ -498,39 +671,41 @@ class Downloader(private val ctx: Context) {
         var body = text
         var ttml = isTtml
         val before = syncOf(body, ttml)
-        when (syncPref) {
-            "line" -> if (before == Sync.WORD) body = if (ttml) LyricsConvert.ttmlToLine(body) else LyricsConvert.lrcToLine(body)
-            "plain" -> if (before != Sync.NONE) body = if (ttml) LyricsConvert.ttmlToPlain(body) else LyricsConvert.lrcToPlain(body)
-        }
-        val after = syncOf(body, ttml)
         var note = ""
-        if (after != before) note += ", converted to " + (if (after == Sync.LINE) "line synced" else "plain lyrics")
         var converted = false
-        if (typePref == "ttml" && !ttml) {
-            body = LyricsConvert.lrcToTtml(body); ttml = true; converted = true
-            note += ", converted to TTML"
-        } else if (typePref == "lrc" && ttml) {
-            val r = LyricsConvert.ttmlToLrc(body, words = after == Sync.WORD)
-            body = r.text; ttml = false; converted = true
-            note += ", converted to LRC" + if (r.lost.isEmpty()) "" else " (${r.lost} left out)"
+        var after = before
+        if (!clean) {
+            when (syncPref) {
+                "line" -> if (before == Sync.WORD) body = if (ttml) LyricsConvert.ttmlToLine(body) else LyricsConvert.lrcToLine(body)
+                "plain" -> if (before != Sync.NONE) body = if (ttml) LyricsConvert.ttmlToPlain(body) else LyricsConvert.lrcToPlain(body)
+            }
+            after = syncOf(body, ttml)
+            if (after != before) note += ", converted to " + (if (after == Sync.LINE) "line synced" else "plain lyrics")
+            if (typePref == "ttml" && !ttml) {
+                body = LyricsConvert.lrcToTtml(body); ttml = true; converted = true
+                note += ", converted to TTML"
+            } else if (typePref == "lrc" && ttml) {
+                val r = LyricsConvert.ttmlToLrc(body, words = after == Sync.WORD)
+                body = r.text; ttml = false; converted = true
+                note += ", converted to LRC" + if (r.lost.isEmpty()) "" else " (${r.lost} left out)"
+            }
         }
-        // A música já tem uma letra no formato final: só o "Download and replace" troca
+        // A música já tem uma letra no formato final: só quando force está ligado troca
         if (!force && (if (ttml) t.ttmlId != null && converted else t.lrcId != null)) {
             c.keptLrc++
             update(t, State.HAS_LRC, "Kept the existing " + (if (ttml) "TTML" else "LRC") + " (it would be replaced$note)")
             return
         }
-        // Smart replace: não substitui por uma letra pior (menos sincronia ou, em empate de TTML, menos vozes)
+        // Download principal (smart): não substitui por uma letra pior (menos sincronia ou menos vozes)
         // e transfere da letra atual o que faltar na nova (vozes, fundo, traduções, palavras sem censura).
-        // Se a letra existente estiver censurada, ainda assim aplica o uncensor nela antes de manter.
-        if (smart) worseThanExisting(t, text, isTtml, before)?.let { why ->
+        if (smart && force) worseThanExisting(t, text, isTtml, before)?.let { why ->
             if (tryUncensorExisting(t, text, isTtml, from, why)) return
             c.keptLrc++
             update(t, State.HAS_LRC, "Kept the existing lyrics ($why)")
             return
         }
         var extraUncensor = emptyList<WordFixRecord>()
-        if (smart) mergeExisting(t, body, ttml).let { (merged, kept, pairs) ->
+        if (smart && force) mergeExisting(t, body, ttml).let { (merged, kept, pairs) ->
             if (kept.isNotEmpty()) note += ", kept " + kept.joinToString(", ") + " from the current lyrics"
             body = merged
             extraUncensor = pairs
@@ -545,9 +720,10 @@ class Downloader(private val ctx: Context) {
         val oldTtmlName = t.ttmlFile
         val oldLrcName = t.lrcFile
         if (ttml) {
-            // As decisões usam o padrão TTML; o formato Apple é aplicado só na hora de gravar.
+            // Se o destino é Apple e o TTML veio relativo (ex.: convertido de LRC), converte uma vez só.
             // Marca do app ([AppMark]), para a lista mostrar que a letra foi baixada por ele
-            val out = AppMark.markTtml(if (apple) TtmlStandard.toApple(body) else body, converted)
+            val finalBody = if (apple && TtmlStandard.layout(body) != TtmlStandard.Layout.ABSOLUTE) TtmlStandard.toApple(body) else body
+            val out = AppMark.markTtml(finalBody, converted)
             val prevAltTtmlId = t.ttmlId.takeIf { t.ttmlName != null }
             val backed = backupOld(t)
             val newId = try {
@@ -627,7 +803,11 @@ class Downloader(private val ctx: Context) {
         val id = t.ttmlId ?: return false
         val oldTtml = readDecoded(t, id) ?: return false
         if (Censor.count(oldTtml) == 0) return false
-        val candidateSource = if (candidateFrom.contains("LRCLIB")) "LRCLIB" else "lrc.red"
+        val candidateSource = when {
+            candidateFrom.contains("LRCLIB") -> "LRCLIB"
+            candidateFrom.contains("Zarz") -> "Apple Music (Zarz)"
+            else -> "lrc.red"
+        }
         val candidatePlain = if (candidateIsTtml) {
             try {
                 LyricsTimeline.parseText("x.ttml", candidateText)
@@ -753,7 +933,15 @@ class Downloader(private val ctx: Context) {
             Lrclib.Outcome.Instrumental -> if (t.hasLyrics) { c.keptLrc++; update(t, State.HAS_LRC, "Kept the existing lyrics (LRCLIB lists it as instrumental)") }
                 else { c.instrumental++; Instrumentals.mark(ctx, t, true); update(t, State.INSTRUMENTAL, "$reason; instrumental on LRCLIB") }
             Lrclib.Outcome.NotFound -> if (t.hasLyrics) { c.keptLrc++; update(t, State.HAS_LRC, "Kept the existing lyrics (nothing better found)") }
-                else { c.none++; update(t, State.NONE, if (reason == "Not on lrc.red") "Not on lrc.red or LRCLIB" else "$reason; not on LRCLIB") }
+                else {
+                    val msg = when (reason) {
+                        "Not on lrc.red" -> "Not on lrc.red or LRCLIB"
+                        "Not on lrc.red or Apple Music (Zarz)" -> "Not on lrc.red, Apple Music (Zarz) or LRCLIB"
+                        "Not on Apple Music (Zarz)" -> "Not on Apple Music (Zarz) or LRCLIB"
+                        else -> "$reason; not on LRCLIB"
+                    }
+                    c.none++; update(t, State.NONE, msg)
+                }
         }
     }
 

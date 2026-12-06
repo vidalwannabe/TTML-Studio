@@ -122,7 +122,9 @@ import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import com.vidal.ttmldownloader.ui.theme.groupItemColors
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job as CoroutineJob
 import kotlinx.coroutines.channels.BufferOverflow
@@ -252,6 +254,7 @@ internal fun TrackList(
     selectedKeys: Set<String>,
     filtered: Boolean,
     byTags: Boolean,
+    autoScroll: Boolean,
     effectiveSort: Sort,
     canSelect: Boolean,
     renderTick: Long,
@@ -262,6 +265,7 @@ internal fun TrackList(
     onToggleSong: (Track) -> Unit,
     onToggleGroup: (List<Track>) -> Unit,
     onOpenLyrics: (Track, Boolean) -> Unit,
+    onQuickSearch: (String, Boolean) -> Unit,
     onPickFolders: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -276,14 +280,15 @@ internal fun TrackList(
     var autoScrolling by remember { mutableStateOf(false) }
     var scrollToGroupKey by remember { mutableStateOf<String?>(null) }
     var scrollToGroupToken by remember { mutableLongStateOf(0L) }
-    var collapseGapKey by remember { mutableStateOf<String?>(null) }
-    var collapseGapToken by remember { mutableLongStateOf(0L) }
-    val collapseGapExtraPx = remember { Animatable(0f) }
-    val collapseExtraInitPx = with(density) { 7.dp.toPx() }
+    var gapAnchorKey by remember { mutableStateOf<String?>(null) }
+    var gapAnchorOpening by remember { mutableStateOf(false) }
+    var gapAnchorToken by remember { mutableLongStateOf(0L) }
+    var gapAnchorPx by remember { mutableFloatStateOf(0f) }
+    val gapExtraMaxPx = with(density) { 7.dp.toPx() }
     LaunchedEffect(listResetTick) {
         curtain = null
-        collapseGapKey = null
-        collapseGapExtraPx.snapTo(0f)
+        gapAnchorKey = null
+        gapAnchorPx = 0f
     }
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress && !autoScrolling && curtain != null) curtain = null
@@ -300,18 +305,27 @@ internal fun TrackList(
                 ActiveCurtain(key, opening, closingChildren, nextToken, sessionId)
             } else null
             if (opening) {
-                collapseGapKey = null
-                scrollToGroupKey = if (!byTags || node.row.artist) key else null
+                scrollToGroupKey = if (autoScroll) key else null
                 scrollToGroupToken++
+                if (hasClosedPrevSibling(tree, key)) {
+                    gapAnchorKey = key
+                    gapAnchorOpening = true
+                    gapAnchorPx = 0f
+                    gapAnchorToken++
+                } else {
+                    gapAnchorKey = null
+                }
             } else {
                 // Cancela qualquer rolagem de abertura em curso imediatamente ao colapsar
                 scrollToGroupKey = null
                 scrollToGroupToken++
                 if (hasClosedPrevSibling(tree, key)) {
-                    collapseGapKey = key
-                    collapseGapToken++
+                    gapAnchorKey = key
+                    gapAnchorOpening = false
+                    gapAnchorPx = gapExtraMaxPx
+                    gapAnchorToken++
                 } else {
-                    collapseGapKey = null
+                    gapAnchorKey = null
                 }
             }
         }
@@ -376,58 +390,100 @@ internal fun TrackList(
         out
     }
 
-    LaunchedEffect(collapseGapToken) {
-        if (collapseGapToken == 0L || collapseGapKey == null) return@LaunchedEffect
-        collapseGapExtraPx.snapTo(collapseExtraInitPx)
-        var prev = collapseExtraInitPx
+    LaunchedEffect(gapAnchorToken) {
+        if (gapAnchorToken == 0L || gapAnchorKey == null) return@LaunchedEffect
+        val start = if (gapAnchorOpening) 0f else gapExtraMaxPx
+        val target = if (gapAnchorOpening) gapExtraMaxPx else 0f
+        val anim = Animatable(start)
+        var prev = start
+        gapAnchorPx = start
         try {
-            collapseGapExtraPx.animateTo(
-                0f,
+            anim.animateTo(
+                target,
                 spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium, visibilityThreshold = 0.25f),
             ) {
-                val step = prev - value
+                gapAnchorPx = value
+                val step = value - prev
                 prev = value
-                if (step > 0f) listState.dispatchRawDelta(-step)
+                if (step != 0f) listState.dispatchRawDelta(step)
             }
         } finally {
-            collapseGapKey = null
-            collapseGapExtraPx.snapTo(0f)
+            gapAnchorKey = null
+            gapAnchorPx = 0f
         }
     }
 
     LaunchedEffect(scrollToGroupToken) {
         if (scrollToGroupToken == 0L) return@LaunchedEffect
         val key = scrollToGroupKey ?: return@LaunchedEffect
-        withFrameNanos { }
+        var lastNanos = withFrameNanos { it }
         val flatIdx = flatItems.indexOfFirst { it.stableKey == "g:$key" }
         if (flatIdx < 0) return@LaunchedEffect
         val targetIndex = 1 + flatIdx
-        val gapOffset = if (flatIdx == 0) 0 else with(density) { 10.dp.roundToPx() }
+        val base3Px = with(density) { 3.dp.toPx() }
+        val full10Px = with(density) { 10.dp.roundToPx() }
+        fun currentTopGapPx(): Int = when {
+            flatIdx == 0 -> 0
+            gapAnchorKey == key -> (base3Px + gapAnchorPx).roundToInt()
+            else -> full10Px
+        }
         autoScrolling = true
         try {
-            suspend fun smoothDelta(totalDelta: Float, stiffness: Float) {
-                if (abs(totalDelta) <= 1f) return
-                val anim = Animatable(0f)
-                var prev = 0f
-                anim.animateTo(
-                    totalDelta,
-                    spring(Spring.DampingRatioNoBouncy, stiffness, visibilityThreshold = 0.5f),
-                ) {
+            val initialVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
+            if (initialVisible != null) {
+                val omega = sqrt(Spring.StiffnessMediumLow)
+                val startNanos = lastNanos
+                var vel = 0f
+                var stalledFrames = 0
+                while (true) {
+                    val nowNanos = withFrameNanos { it }
                     if (listState.isScrollInProgress) throw kotlinx.coroutines.CancellationException()
-                    val step = value - prev
-                    prev = value
-                    if (step != 0f) listState.dispatchRawDelta(step)
-                }
-            }
-            val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
-            if (visible != null) {
-                smoothDelta((visible.offset + gapOffset).toFloat(), Spring.StiffnessMediumLow)
-                val after = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
-                if (after != null && after.offset + gapOffset > 4 && listState.canScrollForward) {
-                    smoothDelta((after.offset + gapOffset).toFloat(), Spring.StiffnessMedium)
+                    val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex } ?: break
+                    val remaining = (visible.offset + currentTopGapPx()).toFloat()
+                    val curtainOpening = curtain?.let { it.key == key && it.opening } == true
+                    val gapAnimating = gapAnchorKey == key
+                    if (abs(remaining) <= 1f && !gapAnimating) break
+                    if (nowNanos - startNanos > 1_500_000_000L) break
+
+                    val dt = ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(1f / 240f, 1f / 20f)
+                    lastNanos = nowNanos
+
+                    val yPrime0 = -vel
+                    val c2 = yPrime0 + omega * remaining
+                    val decay = exp(-omega * dt)
+                    val nextRemaining = decay * (remaining + c2 * dt)
+                    val nextYPrime = decay * (yPrime0 - omega * c2 * dt)
+                    val step = remaining - nextRemaining
+
+                    val consumed = if (abs(step) > 0.01f) listState.dispatchRawDelta(step) else 0f
+                    val blocked = (remaining > 0f && !listState.canScrollForward) ||
+                        (remaining < 0f && !listState.canScrollBackward)
+                    val hitLimit = blocked || (abs(step) >= 0.5f && abs(consumed) < 0.1f)
+                    if (hitLimit && abs(remaining) > 1f) {
+                        vel = 0f
+                        if (!curtainOpening && !gapAnimating) {
+                            stalledFrames++
+                            if (stalledFrames >= 3) break
+                        } else {
+                            stalledFrames = 0
+                        }
+                    } else {
+                        stalledFrames = 0
+                        val nextVel = if (abs(step - consumed) <= 0.5f) {
+                            -nextYPrime
+                        } else {
+                            consumed / dt
+                        }
+                        val postRem = remaining - consumed
+                        vel = when {
+                            postRem > 0f -> nextVel.coerceIn(0f, omega * postRem)
+                            postRem < 0f -> nextVel.coerceIn(omega * postRem, 0f)
+                            else -> 0f
+                        }
+                    }
                 }
             } else {
-                listState.animateScrollToItem(targetIndex, gapOffset)
+                listState.animateScrollToItem(targetIndex, full10Px)
             }
         } finally {
             autoScrolling = false
@@ -446,7 +502,7 @@ internal fun TrackList(
                 bottom = maxOf(bottomDp + 4.dp, 100.dp),
             ),
         ) {
-            item(key = "now_playing") {
+            item(key = "now_playing", contentType = "now_playing") {
                 val showNp = npState.visible && npState.np != null && npState.track != null
                 AnimatedVisibility(
                     visible = showNp,
@@ -474,6 +530,7 @@ internal fun TrackList(
                                 covers = covers,
                                 onDismiss = { npState.dismiss(it) },
                                 onOpenLyrics = { t -> onOpenLyrics(t, true) },
+                                onQuickSearch = onQuickSearch,
                             )
                         }
                     }
@@ -481,8 +538,8 @@ internal fun TrackList(
             }
 
             itemsIndexed(flatItems, key = { _, it -> it.stableKey }, contentType = { _, it -> it.contentType }) { _, item ->
-                val overrideTopGapPx = if (item is FlatItem.Group && item.row.key == collapseGapKey && collapseGapExtraPx.value > 0f) {
-                    with(density) { 3.dp.toPx() } + collapseGapExtraPx.value
+                val overrideTopGapPx = if (item is FlatItem.Group && item.row.key == gapAnchorKey) {
+                    with(density) { 3.dp.toPx() } + gapAnchorPx
                 } else null
                 when (item) {
                     is FlatItem.Group, is FlatItem.Song -> {

@@ -142,10 +142,11 @@ class SettingsActivity : ComponentActivity() {
 
     // O que está na tela (gravado a cada mudança por [commit])
     private var lrcred by mutableStateOf(true)
+    private var zarz by mutableStateOf(true)
     private var lrclib by mutableStateOf(true)
     private var apple by mutableStateOf(false)
     private var force by mutableStateOf(false)
-    private var smartReplace by mutableStateOf(false)
+    private var cleanDownload by mutableStateOf(false)
     /** Sync preference ("word", "line", "plain") e Lyrics type ("both", "ttml", "lrc"). */
     private var syncPref by mutableStateOf("word")
     private var lyricsType by mutableStateOf("both")
@@ -162,6 +163,8 @@ class SettingsActivity : ComponentActivity() {
     private var dynamic by mutableStateOf(false)
     /** Agrupar por tags (artista e álbum do MediaStore) em vez das pastas. */
     private var byTags by mutableStateOf(false)
+    /** Rolar automaticamente o grupo expandido até o topo da lista. */
+    private var autoScroll by mutableStateOf(true)
     /** Animação das letras sincronizadas na tela de letra. */
     private var animateLyrics by mutableStateOf(false)
     private var nowPlaying by mutableStateOf(false)
@@ -189,10 +192,11 @@ class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         lrcred = prefs.getBoolean("lrcred", true)
+        zarz = prefs.getBoolean("zarz", true)
         lrclib = prefs.getBoolean("lrclib", true)
         apple = prefs.getBoolean("apple", false)
         force = prefs.getBoolean("force", false)
-        smartReplace = prefs.getBoolean("smartReplace", false)
+        cleanDownload = prefs.getBoolean("smartReplace", false)
         syncPref = prefs.getString(Downloader.SYNC_PREF, "word") ?: "word"
         lyricsType = prefs.getString(Downloader.TYPE_PREF, "both") ?: "both"
         backup = prefs.getBoolean("backup", false)
@@ -205,6 +209,7 @@ class SettingsActivity : ComponentActivity() {
         theme = look.theme
         dynamic = look.dynamic
         byTags = prefs.getBoolean("byTags", false)
+        autoScroll = prefs.getBoolean("autoScroll", true)
         animateLyrics = prefs.getBoolean("animateLyrics", false)
         nowPlaying = prefs.getBoolean(NowPlaying.PREF, false) && NowPlaying.isGranted(this)
         setContent {
@@ -237,10 +242,11 @@ class SettingsActivity : ComponentActivity() {
         val updateTurnedOn = autoUpdate && !prefs.getBoolean("autoUpdate", false)
         prefs.edit()
             .putBoolean("lrcred", lrcred)
+            .putBoolean("zarz", zarz)
             .putBoolean("lrclib", lrclib)
             .putBoolean("apple", apple)
             .putBoolean("force", force)
-            .putBoolean("smartReplace", smartReplace)
+            .putBoolean("smartReplace", cleanDownload)
             .putString(Downloader.SYNC_PREF, syncPref)
             .putString(Downloader.TYPE_PREF, lyricsType)
             .putBoolean("backup", backup)
@@ -250,6 +256,7 @@ class SettingsActivity : ComponentActivity() {
             .putString(Appearance.THEME, theme)
             .putBoolean("dynamic", dynamic)
             .putBoolean("byTags", byTags)
+            .putBoolean("autoScroll", autoScroll)
             .putBoolean("animateLyrics", animateLyrics)
             .putBoolean(NowPlaying.PREF, nowPlaying)
             .apply()
@@ -347,10 +354,11 @@ class SettingsActivity : ComponentActivity() {
                 Header("Music folders")
                 FoldersCard()
 
-                // Fontes das letras: lrc.red e LRCLIB (Decision.kt)
+                // Fontes das letras: lrc.red, Apple Music (Zarz) e LRCLIB (Decision.kt)
                 Header("Sources")
                 Group {
                     item { SwitchRow("lrc.red", lrcred, it) { v -> lrcred = v; commit() } }
+                    item { SwitchRow("Apple Music (Zarz)", zarz, it) { v -> zarz = v; commit() } }
                     item { SwitchRow("LRCLIB", lrclib, it) { v -> lrclib = v; commit() } }
                 }
 
@@ -389,16 +397,16 @@ class SettingsActivity : ComponentActivity() {
                     item { SwitchRow("Download and replace", force, it, AnnotatedString("Replace existing lyrics in every case instead of skipping them.")) { v -> force = v; commit() } }
                     item {
                         SwitchRow(
-                            "Smart replace", smartReplace, it,
-                            AnnotatedString("Adds a button next to Download. Replaces lyrics without downgrading sync or voices, keeping missing voices, translations and uncensored words."),
-                        ) { v -> smartReplace = v; commit() }
+                            "Clean download", cleanDownload, it,
+                            AnnotatedString("Adds a button next to Download. Downloads fresh lyrics as they came from the source, without applying any fixes other than converting between standard and Apple Music format."),
+                        ) { v -> cleanDownload = v; commit() }
                     }
-                    // Backup vale quando "Download and replace" ou "Smart replace" está ligado
+                    // Backup vale quando "Download and replace" ou "Clean download" está ligado
                     item {
                         SwitchRow(
                             "Backup instead of replacing", backup, it,
                             AnnotatedString("Move the lyrics being replaced to an old_lyrics folder instead of deleting them."),
-                            enabled = force || smartReplace,
+                            enabled = force || cleanDownload,
                         ) { v -> backup = v; commit() }
                     }
                 }
@@ -427,6 +435,11 @@ class SettingsActivity : ComponentActivity() {
                         SwitchRow("Now playing", nowPlaying, it, AnnotatedString("Show the song playing in other apps at the top of the list. Needs notification access.")) { on ->
                             if (on && !NowPlaying.isGranted(this@SettingsActivity)) askingNotificationAccess = true
                             else switchNowPlaying(on)
+                        }
+                    }
+                    item {
+                        SwitchRow("Auto scroll", autoScroll, it, AnnotatedString("Scroll the expanded artist or album to the top of the list.")) { v ->
+                            autoScroll = v; commit()
                         }
                     }
                     item {
@@ -790,12 +803,14 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    /** "Lyrics from lrc.red and LRCLIB", "Designed by vidalwannabe" e "Made by Opus 5.5 and Neon 4", com os nomes tocáveis. */
+    /** "Lyrics from lrc.red, Apple Music (Zarz) and LRCLIB", "Designed by vidalwannabe" e "Made by Opus 5.5 and Neon 4", com os nomes tocáveis. */
     private fun credits(color: Color): AnnotatedString = buildAnnotatedString {
         val style = TextLinkStyles(SpanStyle(color = color, fontWeight = FontWeight.Bold))
         fun link(label: String, url: String) = withLink(LinkAnnotation.Url(url, style)) { append(label) }
         append("Lyrics from ")
         link("lrc.red", "https://lrc.red")
+        append(", ")
+        link("Apple Music (Zarz)", "https://api.zarz.moe/apple-music/docs")
         append(" and ")
         link("LRCLIB", "https://lrclib.net")
         append("\nDesigned by ")

@@ -80,10 +80,10 @@ import com.vidal.ttmldownloader.download.JobState
 import com.vidal.ttmldownloader.model.Filter
 import com.vidal.ttmldownloader.model.Track
 import com.vidal.ttmldownloader.cover.CoverLoader
+import com.vidal.ttmldownloader.ui.theme.CleanDownloadButton
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
-import com.vidal.ttmldownloader.ui.theme.SmartReplaceButton
 import java.text.NumberFormat
 import kotlin.math.roundToInt
 
@@ -100,15 +100,17 @@ private enum class TopSlot { NONE, PROGRESS, SELECTION }
 internal fun DownloadDock(
     hasFolders: Boolean,
     selectedCount: Int,
+    selectedCensoredCount: Int,
     jobState: JobState,
     reportCat: String?,
     lyricsPick: Track?,
     byTags: Boolean,
     covers: CoverLoader,
     nf: NumberFormat,
-    showSmart: Boolean,
+    showClean: Boolean,
     onStartDownload: () -> Unit,
-    onStartSmartDownload: () -> Unit,
+    onStartCleanDownload: () -> Unit,
+    onFixCensored: () -> Unit,
     onStopDownload: () -> Unit,
     onTogglePause: () -> Unit,
     onDeleteLyrics: () -> Unit,
@@ -140,18 +142,21 @@ internal fun DownloadDock(
     // Congela o conteúdo enquanto o cartão desliza para fora, evitando piscar os botões ao fechar
     var lastPanelMode by remember { mutableStateOf(rawPanelMode) }
     var lastSelectedCount by remember { mutableIntStateOf(selectedCount) }
+    var lastSelectedCensoredCount by remember { mutableIntStateOf(selectedCensoredCount) }
     var lastRunning by remember { mutableStateOf(running) }
     var lastLyricsPick by remember { mutableStateOf(lyricsPick) }
     SideEffect {
         if (visible) {
             lastPanelMode = rawPanelMode
             lastSelectedCount = selectedCount
+            lastSelectedCensoredCount = selectedCensoredCount
             lastRunning = running
             if (lyricsPick != null) lastLyricsPick = lyricsPick
         }
     }
     val panelMode = if (visible) rawPanelMode else lastPanelMode
     val shownSelected = if (visible) selectedCount else lastSelectedCount
+    val shownCensored = if (visible) selectedCensoredCount else lastSelectedCensoredCount
     val effRunning = if (visible) running else lastRunning
     val shownLyricsPick = if (visible && lyricsPick != null) lyricsPick else lastLyricsPick
 
@@ -257,15 +262,48 @@ internal fun DownloadDock(
                                     }
                                 }
 
+                                val showFixRow = !effRunning && shownSelected > 0 && shownCensored > 0 && !(visible && jobState.finished)
+                                AnimatedVisibility(
+                                    visible = showFixRow,
+                                    enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Bottom) + fadeIn(tween(140)),
+                                    exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Bottom) + fadeOut(tween(90)),
+                                ) {
+                                    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                                        val view = LocalView.current
+                                        FilledTonalButton(
+                                            onClick = {
+                                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                                onFixCensored()
+                                            },
+                                            shapes = ButtonDefaults.shapes(shape = CircleShape),
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = colors.onPrimaryContainer.copy(alpha = 0.14f),
+                                                contentColor = colors.onPrimaryContainer,
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                                        ) {
+                                            Icon(painterResource(R.drawable.ic_edit), contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                "Fix censored words",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+
                                 DockButtonsRow(
                                     running = effRunning || (visible && jobState.finished),
                                     stop = jobState.stop,
                                     paused = jobState.paused,
                                     selectedCount = shownSelected,
-                                    showSmart = showSmart,
+                                    showClean = showClean,
                                     nf = nf,
                                     onDownloadClick = { if (effRunning) onStopDownload() else onStartDownload() },
-                                    onSmartClick = onStartSmartDownload,
+                                    onCleanClick = onStartCleanDownload,
                                     onPauseClick = onTogglePause,
                                     onDeleteClick = onDeleteLyrics,
                                 )
@@ -554,10 +592,10 @@ private fun DockButtonsRow(
     stop: Boolean,
     paused: Boolean,
     selectedCount: Int,
-    showSmart: Boolean,
+    showClean: Boolean,
     nf: NumberFormat,
     onDownloadClick: () -> Unit,
-    onSmartClick: () -> Unit,
+    onCleanClick: () -> Unit,
     onPauseClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
@@ -568,8 +606,8 @@ private fun DockButtonsRow(
     val view = LocalView.current
 
     val showPause = running && !stop
-    val showSmartBtn = !running && showSmart
-    val partner = showPause || showSmartBtn
+    val showCleanBtn = !running && showClean
+    val partner = showPause || showCleanBtn
     val leadingConnected = ButtonGroupDefaults.connectedLeadingButtonShapes()
     val trailingConnected = ButtonGroupDefaults.connectedTrailingButtonShapes()
     val trailingRadius by animateDpAsState(if (partner) 8.dp else 28.dp, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "dl trailing radius")
@@ -637,18 +675,18 @@ private fun DockButtonsRow(
         }
 
         AnimatedVisibility(
-            visible = showSmartBtn,
+            visible = showCleanBtn,
             enter = expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
             exit = shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
         ) {
             Row {
                 Spacer(Modifier.width(2.dp))
-                SmartReplaceButton(
-                    onClick = onSmartClick,
+                CleanDownloadButton(
+                    onClick = onCleanClick,
                     height = 56.dp,
                     width = 56.dp,
                     iconSize = 22.dp,
-                    contentDescription = if (selectedCount > 0) "Smart replace ${nf.format(selectedCount)} lyrics" else "Smart replace lyrics",
+                    contentDescription = if (selectedCount > 0) "Clean download ${nf.format(selectedCount)} lyrics" else "Clean download lyrics",
                 )
             }
         }

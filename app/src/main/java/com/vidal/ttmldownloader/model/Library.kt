@@ -63,6 +63,8 @@ class Library {
 
     private val expanded = mutableSetOf<String>()
     private val searchClosed = mutableSetOf<String>()
+    private val searchOpened = mutableSetOf<String>()
+    private var searchCollapseChildren = false
     val selected = linkedSetOf<String>()
     val selecting: Boolean get() = selected.isNotEmpty()
 
@@ -75,17 +77,24 @@ class Library {
         version++
     }
 
+    private fun isCollapsedByDefaultInSearch(key: String): Boolean =
+        searchCollapseChildren && byTags && !key.startsWith("artist:")
+
     fun isOpen(key: String): Boolean = synchronized(lock) {
-        if (query.isNotEmpty()) key !in searchClosed else key in expanded
+        when {
+            query.isEmpty() -> key in expanded
+            isCollapsedByDefaultInSearch(key) -> key in searchOpened
+            else -> key !in searchClosed
+        }
     }
 
     /** Abre ou fecha o grupo [key]; devolve true se abriu. */
     fun toggleOpen(key: String): Boolean = synchronized(lock) {
         val opening = !isOpen(key)
-        if (query.isNotEmpty()) {
-            if (opening) searchClosed.remove(key) else searchClosed += key
-        } else {
-            if (opening) expanded += key else expanded.remove(key)
+        when {
+            query.isEmpty() -> if (opening) expanded += key else expanded.remove(key)
+            isCollapsedByDefaultInSearch(key) -> if (opening) searchOpened += key else searchOpened.remove(key)
+            else -> if (opening) searchClosed.remove(key) else searchClosed += key
         }
         opening
     }
@@ -114,13 +123,22 @@ class Library {
         opened to updated
     }
 
-    fun updateQuery(v: String): Boolean = synchronized(lock) {
+    fun updateQuery(v: String, collapseChildren: Boolean = false): Boolean = synchronized(lock) {
         val t = v.trim()
-        if (t == query) return@synchronized false
+        val effectiveCollapse = t.isNotEmpty() && collapseChildren
+        if (t == query && effectiveCollapse == searchCollapseChildren) {
+            if (!effectiveCollapse) return@synchronized false
+            if (searchOpened.isEmpty() && searchClosed.isEmpty()) return@synchronized false
+            searchOpened.clear()
+            searchClosed.clear()
+            return@synchronized true
+        }
         query = t
         normQuery = Track.norm(t)
-        // Pesquisa nova: todos os grupos abrem de novo
+        searchCollapseChildren = effectiveCollapse
+        // Pesquisa nova: reseta os estados manuais da busca
         searchClosed.clear()
+        searchOpened.clear()
         true
     }
 

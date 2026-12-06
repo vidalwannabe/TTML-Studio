@@ -95,6 +95,7 @@ object LyricsMerge {
         val addTrans = !ttml.contains("ttm:role=\"x-translation\"") && !ttml.contains("<translation") && matched.any { !it.translation.isNullOrBlank() }
         val addRoman = !ttml.contains("ttm:role=\"x-roman\"") && !ttml.contains("<transliteration") && matched.any { !it.roman.isNullOrBlank() }
         if (!addSides && !addBg && !addTrans && !addRoman) return ttml
+        val isAbsolute = TtmlStandard.layout(ttml) == TtmlStandard.Layout.ABSOLUTE
         val oldOf = pairs.associate { (ni, oi) -> lines[ni].index to old[oi] }
         // O primeiro cantor fica com o id que a letra nova já usava (e o nome dele, se tiver)
         val leftId = agents.firstOrNull() ?: "v1"
@@ -113,7 +114,7 @@ object LyricsMerge {
             if (open != m.groupValues[1]) edits += m.groups[1]!!.range to open
             if (o == null) continue
             var inner = ""
-            if (addBg && o.bgText.isNotBlank()) inner += bgSpan(m.groupValues[1], m.groupValues[2], o.bgText)
+            if (addBg && o.bgText.isNotBlank()) inner += bgSpan(m.groupValues[1], m.groupValues[2], o.bgText, isAbsolute)
             if (addTrans && !o.translation.isNullOrBlank()) inner += "<span ttm:role=\"x-translation\">${esc(o.translation)}</span>"
             if (addRoman && !o.roman.isNullOrBlank()) inner += "<span ttm:role=\"x-roman\">${esc(o.roman)}</span>"
             if (inner.isNotEmpty()) edits += IntRange(m.groups[3]!!.range.first, m.groups[3]!!.range.first - 1) to inner
@@ -135,12 +136,20 @@ object LyricsMerge {
      * inteira (como as palavras, para os players destacarem); numa linha sem tempo de palavra, sem
      * tempo (um span com tempo faria a letra parecer sincronizada por palavra).
      */
-    private fun bgSpan(open: String, body: String, text: String): String {
+    private fun bgSpan(open: String, body: String, text: String, isAbsolute: Boolean): String {
         val b = BEGIN.find(open)?.groupValues?.get(1)
         val e = END.find(open)?.groupValues?.get(1)
-        val dur = if (b != null && e != null && BEGIN.containsMatchIn(body)) try { TtmlStandard.secs(e) - TtmlStandard.secs(b) } catch (_: Exception) { null } else null
-        return if (dur != null && dur > 0) "<span ttm:role=\"x-bg\"><span begin=\"00:00:00.000\" end=\"${clock(dur)}\">${esc(text)}</span></span>"
-        else "<span ttm:role=\"x-bg\">${esc(text)}</span>"
+        val times = if (b != null && e != null && BEGIN.containsMatchIn(body)) try {
+            val bs = TtmlStandard.secs(b)
+            val es = TtmlStandard.secs(e)
+            if (es > bs) bs to es else null
+        } catch (_: Exception) { null } else null
+        return if (times != null) {
+            val (bs, es) = times
+            val bgBegin = if (isAbsolute) clock(bs) else "00:00:00.000"
+            val bgEnd = if (isAbsolute) clock(es) else clock(es - bs)
+            "<span ttm:role=\"x-bg\"><span begin=\"$bgBegin\" end=\"$bgEnd\">${esc(text)}</span></span>"
+        } else "<span ttm:role=\"x-bg\">${esc(text)}</span>"
     }
 
     private fun clock(sec: Double): String {

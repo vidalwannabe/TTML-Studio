@@ -22,18 +22,19 @@ class TtmlInfo(
         private val BEGIN = Regex("""\bbegin="([^"]+)"""")
         private val AGENT = Regex("""\bttm:agent="([^"]+)"""")
         private val ROLE = Regex("""\bttm:role="([^"]+)"""")
-        private val TIMING = Regex("""\blrc:timing="(\w+)"""")
+        private val TIMING = Regex("""\b(?:lrc|itunes):timing="(\w+)"""")
         private val SPACES = Regex("\\s+")
         private val P_BLOCK = Regex("""<p\b[^>]*?(?<!/)>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
         private val EXTRA_SPAN = Regex("""<span\b[^>]*ttm:role="x-(translation|roman)"[^>]*>.*?</span>""", RegexOption.DOT_MATCHES_ALL)
         private val ANY_TAG = Regex("<[^>]+>")
 
         fun of(text: String): TtmlInfo {
+            val isAbsolute = TtmlStandard.layout(text) == TtmlStandard.Layout.ABSOLUTE
             var sync = Sync.NONE
             val voices = mutableSetOf<String>()
             var lines = 0
             val starts = mutableListOf<Pair<String, Double>>()
-            // Pilha com o início absoluto de cada elemento aberto (tempos relativos, padrão TTML) e se está em tradução/romanização.
+            // Pilha com o início absoluto de cada elemento aberto e se está em tradução/romanização.
             class Frame(val abs: Double, val extra: Boolean)
             val stack = ArrayDeque<Frame>().apply { addLast(Frame(0.0, false)) }
             var inP = false
@@ -58,7 +59,7 @@ class TtmlInfo(
                 }
                 val parent = top.abs
                 val b = BEGIN.find(attrs)?.let { TtmlStandard.secs(it.groupValues[1]) }
-                val abs = if (b != null) parent + b else parent
+                val abs = if (b != null) (if (isAbsolute) b else parent + b) else parent
                 val extra = top.extra || ROLE.find(attrs)?.groupValues?.get(1) in setOf("x-translation", "x-roman")
                 when (local) {
                     "p" -> {

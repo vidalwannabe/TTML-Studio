@@ -135,7 +135,7 @@ import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
-import com.vidal.ttmldownloader.ui.theme.SmartReplaceButton
+import com.vidal.ttmldownloader.ui.theme.CleanDownloadButton
 import com.vidal.ttmldownloader.ui.theme.groupItemShapes
 import com.vidal.ttmldownloader.ui.theme.prepareWindow
 import com.vidal.ttmldownloader.update.Updater
@@ -295,9 +295,9 @@ class LyricsPreviewActivity : ComponentActivity() {
     // Avisos
     private var askDelete by mutableStateOf(false)
     private var askReplace by mutableStateOf(false)
-    private var askReplaceSmart by mutableStateOf(false)
+    private var askReplaceClean by mutableStateOf(false)
     private var showTitle by mutableStateOf(false)
-    private var smartReplaceEnabled by mutableStateOf(false)
+    private var cleanDownloadEnabled by mutableStateOf(false)
 
     // A tela só aparece pronta ([waitUntilReady]): título da tag lido, letra carregada e capa carregada (ou sem capa).
     // [shown]: já apareceu (só depois disso as trocas têm fade)
@@ -346,7 +346,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val initDirId = dirId
         val startAt = intent.getLongExtra("startAt", -1L)
         val autoPlay = intent.getBooleanExtra("autoPlay", false)
-        smartReplaceEnabled = prefs.getBoolean("smartReplace", false)
+        cleanDownloadEnabled = prefs.getBoolean("smartReplace", false)
         // Título do nome do arquivo até a tag chegar ([loadTagTitle])
         title = intent.getStringExtra("title") ?: ""
         loadCover()
@@ -537,12 +537,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         val synced = parsed.any { it.startMs != null }
         // Tempos que o app não lê (TTML que não abre, LRC com tempos em outro formato): "Unknown format"
         if (!unreadable && decoded != null && hasFile) unreadable = if (isTtml) LyricsFormat.ttmlUnknown(decoded) else !synced && LyricsFormat.lrcUnknown(decoded)
-        val audioExt = audioName.substringAfterLast('.', "").lowercase()
-        val canWriteEmbedded = !hasFile && decoded != null && !unreadable && fileDirId != null &&
-            audioExt in setOf("mp3", "flac", "m4a", "ogg", "opus")
         val computedShift = when {
-            fileDirId == null -> null
-            !hasFile -> if (canWriteEmbedded) (if (isTtml) "x.ttml" else "x.lrc") else null
+            !hasFile || fileDirId == null -> null
             isTtml -> "x.ttml"
             ext == "lrc" || ext == "elrc" || (ext == "txt" && synced) -> "x.lrc"
             else -> null
@@ -864,15 +860,12 @@ class LyricsPreviewActivity : ComponentActivity() {
         val text = rawText
         val dir = dirId
         val format = shiftName
-        val isEmbedded = !hasFileNow
         val fileName = lyricsName
         val curLyricsId = lyricsId
-        val curAudioId = audioId
-        val curAudioName = audioName
         if ((ms == 0L && edits.isEmpty() && bgEdits.isEmpty()) || saving) return
+        if (!hasFileNow) { toast("Can't save embedded lyrics."); return }
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
         if (text == null || dir == null || format == null) { toast("Can't save these lyrics."); return }
-        if (isEmbedded && curAudioName.isEmpty()) { toast("Can't save these lyrics."); return }
         val appCtx = applicationContext
         val appResolver = appCtx.contentResolver
         saving = true
@@ -881,7 +874,6 @@ class LyricsPreviewActivity : ComponentActivity() {
         Thread {
             var saved: String? = null
             var newId: String? = null
-            var newMtime = 0L
             var error: String? = null
             try {
                 var out = text
@@ -898,31 +890,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     out = if (format == "x.ttml") AppMark.markTimingEditedTtml(out) else AppMark.markTimingEditedLrc(out)
                 }
                 handler.post { if (!isDestroyed) saveProgress = 0.55f }
-                if (isEmbedded) {
-                    val audioUri = DocumentsContract.buildDocumentUriUsingTree(tree, curAudioId)
-                    val writtenId = SafeWrite.writeStream(
-                        resolver = appResolver,
-                        tree = tree,
-                        dirId = dir,
-                        name = curAudioName,
-                        existingId = curAudioId,
-                        writer = { os ->
-                            (appResolver.openInputStream(audioUri) ?: error("Can't read $curAudioName")).use { ins ->
-                                EmbeddedLyrics.write(curAudioName, ins, os, out)
-                            }
-                        },
-                        verify = { partUri ->
-                            appResolver.openInputStream(partUri)?.let { EmbeddedLyrics.read(curAudioName, it) } == out.trim()
-                        },
-                    )
-                    val mtimes = try {
-                        com.vidal.ttmldownloader.scan.Scanner(appCtx).refreshDirs(listOf(tree to dir))
-                    } catch (_: Exception) { emptyMap() }
-                    newMtime = mtimes["$tree|$writtenId"] ?: 0L
-                    newId = writtenId
-                } else {
-                    newId = SafeWrite.write(appResolver, tree, dir, fileName, out.toByteArray(Charsets.UTF_8), curLyricsId)
-                }
+                newId = SafeWrite.write(appResolver, tree, dir, fileName, out.toByteArray(Charsets.UTF_8), curLyricsId)
                 saved = out
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName
@@ -937,11 +905,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     return@post
                 }
                 // Atualiza a lista mesmo se o usuário já tiver voltado para a home
-                if (isEmbedded) {
-                    updateEmbeddedTrack(curAudioId, id, newMtime, out)
-                } else {
-                    updateTrackId(id, out)
-                }
+                updateTrackId(id, out)
                 Toast.makeText(appCtx, if (edits.isNotEmpty() || bgEdits.isNotEmpty()) "Lyrics saved" else "Timing saved", Toast.LENGTH_SHORT).show()
                 if (isDestroyed) {
                     saving = false
@@ -950,21 +914,9 @@ class LyricsPreviewActivity : ComponentActivity() {
                 }
                 saveProgress = 1f
                 saveWaving = false
-                if (isEmbedded) {
-                    audioId = id
-                    intent.putExtra("audio", id)
-                } else {
-                    lyricsId = id
-                }
+                lyricsId = id
                 rawText = out
-                val parseName = if (isEmbedded) {
-                    when {
-                        loaded?.isTtml == true -> "embedded.ttml"
-                        EmbeddedLyrics.looksSynced(out) -> "embedded.lrc"
-                        else -> "embedded.txt"
-                    }
-                } else fileName
-                val newLines = try { LyricsTimeline.parseText(parseName, out) } catch (_: Exception) { lines }
+                val newLines = try { LyricsTimeline.parseText(fileName, out) } catch (_: Exception) { lines }
                 loaded?.let { cur ->
                     loaded = Loaded(cur.hasFile, out, cur.isTtml, cur.synced, cur.words, cur.unreadable, cur.kind, cur.format, newLines, out, cur.shiftName, cur.animate)
                 }
@@ -991,16 +943,6 @@ class LyricsPreviewActivity : ComponentActivity() {
             if (t.lrcId != id) { val n = t.lrcName; t.lrcId = id; t.lrcName = n }
             t.lrcFacts = TrackInfoReader.lrcFacts(savedText, t.lrcFile)
         }
-        Job.notifyTrackChanged()
-    }
-
-    /** Atualiza os fatos da letra embutida e o id/mtime do arquivo de áudio na lista após gravar. */
-    private fun updateEmbeddedTrack(oldAudioId: String, newAudioId: String, newMtime: Long, savedText: String) {
-        val t = Job.tracksSnapshot().firstOrNull { it.tree == tree && (it.docId == oldAudioId || it.docId == newAudioId) } ?: return
-        t.docId = newAudioId
-        if (newMtime > 0L) t.mtime = newMtime
-        t.embeddedFacts = TrackInfoReader.embeddedFacts(savedText)
-        t.embeddedChecked = true
         Job.notifyTrackChanged()
     }
 
@@ -1055,8 +997,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return null }
         // Uma busca de músicas terminando no meio troca a lista que o download está lendo
         if (ScanJob.running) { toast("Wait for the song search to finish."); return null }
-        if (!prefs.getBoolean("lrcred", true) && !prefs.getBoolean("lrclib", true)) {
-            toast("lrc.red and LRCLIB are both off. Turn on at least one of them in Settings."); return null
+        if (!prefs.getBoolean("lrcred", true) && !prefs.getBoolean("zarz", true) && !prefs.getBoolean("lrclib", true)) {
+            toast("All lyrics sources are off. Turn on at least one of them in Settings."); return null
         }
         val key = (intent.getStringExtra("tree") ?: "") + "|" + audioId
         return Job.tracksSnapshot().firstOrNull { it.key == key } ?: run {
@@ -1070,13 +1012,13 @@ class LyricsPreviewActivity : ComponentActivity() {
      * progresso ondulada; ao concluir, aplica a letra nova (se houver) e abre o relatório no cartão
      * de baixo (no lugar do Lyrics timing).
      */
-    private fun downloadHere(smart: Boolean = false) {
+    private fun downloadHere(clean: Boolean = false) {
         val t = findTrackForDownload() ?: return
         dlTrack = t
         dockDownloading = false
         dockReport = false
         dockReportCat = null
-        Job.startReplace(this, t, smart = smart)
+        Job.startReplace(this, t, clean = clean)
         dlProgress = 0.06f
         dlWaving = true
         downloading = true
@@ -1087,13 +1029,13 @@ class LyricsPreviewActivity : ComponentActivity() {
      * Baixa a letra desta música pelo cartão de baixo (quando não há letra): usa o mesmo painel de
      * progresso do dock da home; ao concluir, aplica a letra nova e troca o cartão para o relatório.
      */
-    private fun downloadFromDock(smart: Boolean = false) {
+    private fun downloadFromDock(clean: Boolean = false) {
         val t = findTrackForDownload() ?: return
         dlTrack = t
         downloading = false
         dockReport = false
         dockReportCat = null
-        Job.startReplace(this, t, smart = smart)
+        Job.startReplace(this, t, clean = clean)
         dockDownloading = true
         handler.post(dlPoll)
     }
@@ -1101,6 +1043,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     /** Etapa do download pelo texto de estado da música: a barra anda até ela. */
     private fun stepOf(status: String): Float = when {
         status.contains("LRCLIB") -> 0.75f
+        status.contains("Apple Music") -> 0.55f
         status.startsWith("Downloading from lrc.red") -> 0.5f
         status.contains("lrc.red") -> 0.25f
         else -> 0.06f
@@ -1184,7 +1127,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumedNow = true
-        smartReplaceEnabled = prefs.getBoolean("smartReplace", false)
+        cleanDownloadEnabled = prefs.getBoolean("smartReplace", false)
         // Sem player (arquivo que não toca), nada muda na tela: o relógio não roda
         syncTick()
         if (follow) {
@@ -1283,25 +1226,24 @@ class LyricsPreviewActivity : ComponentActivity() {
         )
         if (askReplace) {
             val backup = prefs.getBoolean("backup", false)
-            val smart = askReplaceSmart
+            val clean = askReplaceClean
             ConfirmDialog(
                 title = when {
-                    smart && hasFileNow -> "Smart replace lyrics?"
-                    smart -> "Smart download lyrics?"
+                    clean -> "Clean download lyrics?"
                     hasFileNow -> "Download and replace lyrics?"
                     else -> "Download lyrics?"
                 },
                 text = when {
-                    smart && hasFileNow -> "This downloads lyrics again and replaces $lyricsName only if sync and voices aren't worse, keeping missing voices, translations and uncensored words" +
-                        (if (backup) ". Replaced lyrics go to the old_lyrics folder." else ".")
-                    smart -> "This downloads lyrics for this song and fixes censored words using LRCLIB when available."
-                    hasFileNow -> "This downloads the lyrics for this song again and replaces $lyricsName" +
-                        (if (backup) ". The current lyrics go to the old_lyrics folder." else ". If nothing is found, the current lyrics stay.")
-                    else -> "This downloads lyrics for this song."
+                    clean && hasFileNow -> "This downloads fresh lyrics as they came from the source and replaces $lyricsName, without applying any fixes other than converting between standard and Apple Music format" +
+                        (if (backup) ". Replaced lyrics go to the old_lyrics folder." else ". If nothing is found, the current lyrics stay.")
+                    clean -> "This downloads fresh lyrics for this song as they came from the source, without applying any fixes other than converting between standard and Apple Music format."
+                    hasFileNow -> "This downloads lyrics again and replaces $lyricsName only if sync and voices aren't worse, keeping missing voices, translations and uncensored words" +
+                        (if (backup) ". Replaced lyrics go to the old_lyrics folder." else ". If nothing is found, the current lyrics stay.")
+                    else -> "This downloads lyrics for this song and fixes censored words using LRCLIB when available."
                 },
-                confirm = if (smart) "Smart replace" else "Download",
-                onConfirm = { downloadHere(smart = smart) },
-                onDismiss = { askReplace = false; askReplaceSmart = false },
+                confirm = if (clean) "Clean download" else "Download",
+                onConfirm = { downloadHere(clean = clean) },
+                onDismiss = { askReplace = false; askReplaceClean = false },
             )
         }
         if (showTitle) AlertDialog(
@@ -1366,7 +1308,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             val full = maxWidth - 48.dp - 8.dp
             val showSave = hasPendingEdits && shiftName != null
             val targetPx = if (showSave) saveBtnPx else dlBtnPx
-            val fallback = if (showSave) 96.dp else if (smartReplaceEnabled) 174.dp else 124.dp
+            val fallback = if (showSave) 96.dp else if (cleanDownloadEnabled) 174.dp else 124.dp
             val button = if (targetPx > 0) with(density) { targetPx.toDp() } else fallback
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalIconButton(onClick = { handleBack() }, shapes = IconButtonDefaults.shapes(shape = CircleShape), modifier = Modifier.size(48.dp)) {
@@ -1374,7 +1316,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 }
                 Spacer(Modifier.weight(1f))
                 AnimatedVisibility(
-                    visible = hasLyricsNow && !dockReport,
+                    visible = hasFileNow && hasLyricsNow && !dockReport,
                     enter = fadeIn(tween(180)),
                     exit = fadeOut(tween(120)),
                 ) {
@@ -1422,8 +1364,8 @@ class LyricsPreviewActivity : ComponentActivity() {
                                     }
                                 }
                                 if (buttonAlpha.value > 0f) {
-                                    val showSmartTop = smartReplaceEnabled && !showSave && !working
-                                    val topTrailingRadius by animateDpAsState(if (showSmartTop) 8.dp else 24.dp, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "top dl trailing radius")
+                                    val showCleanTop = cleanDownloadEnabled && !showSave && !working
+                                    val topTrailingRadius by animateDpAsState(if (showCleanTop) 8.dp else 24.dp, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "top dl trailing radius")
                                     val leadingConnected = ButtonGroupDefaults.connectedLeadingButtonShapes()
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1441,7 +1383,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                                 if (working || !showPrimary) Unit
                                                 else if (showSave) saveChanges()
                                                 else if (Job.running) toast("Wait until the download finishes, or tap Stop.")
-                                                else { askReplaceSmart = false; askReplace = true }
+                                                else { askReplaceClean = false; askReplace = true }
                                             },
                                             shapes = ButtonDefaults.shapes(
                                                 shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = topTrailingRadius, bottomEnd = topTrailingRadius),
@@ -1477,22 +1419,22 @@ class LyricsPreviewActivity : ComponentActivity() {
                                             }
                                         }
                                         AnimatedVisibility(
-                                            visible = showSmartTop,
+                                            visible = showCleanTop,
                                             enter = expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
                                             exit = shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
                                         ) {
                                             Row {
                                                 Spacer(Modifier.width(2.dp))
-                                                SmartReplaceButton(
+                                                CleanDownloadButton(
                                                     onClick = {
                                                         if (working || !showPrimary) Unit
                                                         else if (Job.running) toast("Wait until the download finishes, or tap Stop.")
-                                                        else { askReplaceSmart = true; askReplace = true }
+                                                        else { askReplaceClean = true; askReplace = true }
                                                     },
                                                     height = 48.dp,
                                                     width = 48.dp,
                                                     iconSize = 20.dp,
-                                                    contentDescription = "Smart replace lyrics",
+                                                    contentDescription = "Clean download lyrics",
                                                 )
                                             }
                                         }
@@ -1741,7 +1683,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         hasFileNow = info.hasFile
                         hasLyricsNow = info.text != null
                         hasTiming = info.synced && !info.unreadable
-                        smartReplaceEnabled = prefs.getBoolean("smartReplace", false)
+                        cleanDownloadEnabled = prefs.getBoolean("smartReplace", false)
                         voiceEditorOpen = false
                         following = true
                         voiceEdits = emptyMap()
@@ -2333,7 +2275,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val bottomSlot = when {
             dockReport -> BottomSlot.REPORT
             !hasLyricsNow || dockDownloading -> BottomSlot.DOWNLOAD
-            voiceEditorOpen && (hasTiming || shiftName != null) -> BottomSlot.TIMING
+            voiceEditorOpen && hasFileNow && (hasTiming || shiftName != null) -> BottomSlot.TIMING
             else -> BottomSlot.NONE
         }
         var lastSlot by remember { mutableStateOf(BottomSlot.TIMING) }
@@ -2347,7 +2289,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val pillAnim = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
         val showClear = voiceEditorOpen && selectedTargets.isNotEmpty() && !dockReport && !dockDownloading
         val showFollow = hasTiming && !following && !dockReport && !dockDownloading
-        val showEdit = (hasTiming || shiftName != null) && hasLyricsNow && !dockReport && !dockDownloading
+        val showEdit = hasFileNow && (hasTiming || shiftName != null) && hasLyricsNow && !dockReport && !dockDownloading
         val showDiscard = hasPendingEdits && !dockReport && !dockDownloading
         val anyPill = showClear || showFollow || showEdit || showDiscard
 
@@ -2607,14 +2549,14 @@ class LyricsPreviewActivity : ComponentActivity() {
             ) {
                 ProgressPanel(jobState, nf)
             }
-            val showSmartDock = !running && smartReplaceEnabled
-            val dockTrailingRadius by animateDpAsState(if (showSmartDock) 8.dp else 28.dp, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "preview dl trailing radius")
+            val showCleanDock = !running && cleanDownloadEnabled
+            val dockTrailingRadius by animateDpAsState(if (showCleanDock) 8.dp else 28.dp, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), label = "preview dl trailing radius")
             val leadingConnected = ButtonGroupDefaults.connectedLeadingButtonShapes()
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        if (running) Job.stopNow() else downloadFromDock(smart = false)
+                        if (running) Job.stopNow() else downloadFromDock(clean = false)
                     },
                     shapes = ButtonDefaults.shapes(
                         shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp, topEnd = dockTrailingRadius, bottomEnd = dockTrailingRadius),
@@ -2638,18 +2580,18 @@ class LyricsPreviewActivity : ComponentActivity() {
                     }
                 }
                 AnimatedVisibility(
-                    visible = showSmartDock,
+                    visible = showCleanDock,
                     enter = expandHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Start, clip = true) + fadeIn(tween(140)),
                     exit = shrinkHorizontally(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Start, clip = true) + fadeOut(tween(90)),
                 ) {
                     Row {
                         Spacer(Modifier.width(2.dp))
-                        SmartReplaceButton(
-                            onClick = { downloadFromDock(smart = true) },
+                        CleanDownloadButton(
+                            onClick = { downloadFromDock(clean = true) },
                             height = 56.dp,
                             width = 56.dp,
                             iconSize = 22.dp,
-                            contentDescription = "Smart download lyrics",
+                            contentDescription = "Clean download lyrics",
                         )
                     }
                 }

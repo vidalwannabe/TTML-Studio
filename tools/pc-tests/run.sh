@@ -20,7 +20,7 @@ COMPILER=$(find "$C/org.jetbrains.kotlin/kotlin-compiler-embeddable/$K" "$C/org.
 [ -n "$STD" ] && [ -n "$GSON" ] || { echo "Faltam jars no cache do Gradle: compile o app uma vez com ./gradlew assembleDebug"; exit 1; }
 OUT="${TMPDIR:-/tmp}/ttml-pc-tests"; rm -rf "$OUT"; mkdir -p "$OUT"
 # Só os arquivos do app que não usam o Android
-FILES="$APP/util/RegexScan.kt $APP/lyrics/TtmlStandard.kt $APP/lyrics/Sync.kt $APP/lyrics/TtmlInfo.kt $APP/lyrics/LrcInfo.kt $APP/lyrics/Censor.kt $APP/lyrics/LyricsFormat.kt $APP/lyrics/Uncensor.kt $APP/lyrics/WordLrc.kt $APP/scan/Tags.kt $APP/net/Lrclib.kt $APP/net/LrcRedSearch.kt $APP/download/Decision.kt $APP/lyrics/LyricsTimeline.kt $APP/lyrics/LyricsText.kt $APP/lyrics/TtmlPrep.kt $APP/scan/EmbeddedLyrics.kt $APP/lyrics/LyricsShift.kt $APP/lyrics/LyricsVoiceEdit.kt $APP/lyrics/AppMark.kt $APP/lyrics/LyricsConvert.kt $APP/lyrics/LyricsMerge.kt $APP/net/Net.kt"
+FILES="$APP/util/RegexScan.kt $APP/lyrics/TtmlStandard.kt $APP/lyrics/Sync.kt $APP/lyrics/TtmlInfo.kt $APP/lyrics/LrcInfo.kt $APP/lyrics/Censor.kt $APP/lyrics/LyricsFormat.kt $APP/lyrics/Uncensor.kt $APP/lyrics/WordLrc.kt $APP/scan/Tags.kt $APP/net/Lrclib.kt $APP/net/LrcRedSearch.kt $APP/net/ItunesSearch.kt $APP/net/ZarzLyrics.kt $APP/download/Decision.kt $APP/lyrics/LyricsTimeline.kt $APP/lyrics/LyricsText.kt $APP/lyrics/TtmlPrep.kt $APP/scan/EmbeddedLyrics.kt $APP/lyrics/LyricsShift.kt $APP/lyrics/LyricsVoiceEdit.kt $APP/lyrics/AppMark.kt $APP/lyrics/LyricsConvert.kt $APP/lyrics/LyricsMerge.kt $APP/net/Net.kt"
 "$T/jdk/bin/java" -cp "$COMPILER$STD" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -cp "$STD:$GSON" -d "$OUT" \
   $FILES shim/org/json/Json.kt src/*.kt 2>&1 | grep -v '^warning' || true
 "$T/jdk/bin/java" -cp "$OUT:$STD:$GSON" TestsKt "$@"
