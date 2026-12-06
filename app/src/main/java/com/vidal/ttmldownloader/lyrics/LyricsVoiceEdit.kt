@@ -925,18 +925,40 @@ object LyricsVoiceEdit {
             byRaw.getOrPut(e.rawLineIdx) { mutableListOf() } += e
         }
 
-        // Associa cada linha `[bg: ...]` a todas as entradas ativas da linha anterior
+        // Associa cada linha `[bg: ...]` à linha bruta anterior e às entradas ativas dela
         val bgRawToTimeline = HashMap<Int, List<Pair<Int, String?>>>()
+        val parentBgRows = HashMap<Int, MutableList<Int>>()
+        var lastParentRaw = -1
         var lastActive: List<Pair<Int, String?>> = emptyList()
         for ((rawIdx, rawLine) in rawLines.withIndex()) {
             val raw = rawLine.trim().removePrefix("\uFEFF")
             if (LRC_BG.matches(raw)) {
-                if (lastActive.isNotEmpty()) bgRawToTimeline[rawIdx] = lastActive
+                if (lastActive.isNotEmpty() && lastParentRaw >= 0) {
+                    bgRawToTimeline[rawIdx] = lastActive
+                    parentBgRows.getOrPut(lastParentRaw) { mutableListOf() } += rawIdx
+                }
                 continue
             }
             val grp = byRaw[rawIdx]
             val active = grp?.mapNotNull { e -> e.timelineIdx?.let { it to e.stampRaw } } ?: emptyList()
-            if (active.isNotEmpty()) lastActive = active
+            if (active.isNotEmpty()) {
+                lastParentRaw = rawIdx
+                lastActive = active
+            }
+        }
+
+        val partialBgParents = HashSet<Int>()
+        val handledBgRows = HashSet<Int>()
+        for ((parentIdx, bgRows) in parentBgRows) {
+            val anyPartial = bgRows.any { bIdx ->
+                val links = bgRawToTimeline[bIdx].orEmpty()
+                val editedCount = links.count { (tIdx, _) -> val t = bgEdits[tIdx]; t != null && t != VoiceTag.BG }
+                editedCount > 0 && editedCount < links.size
+            }
+            if (anyPartial) {
+                partialBgParents += parentIdx
+                handledBgRows += bgRows
+            }
         }
 
         fun prefixFor(tag: VoiceTag): String = when (tag) {
@@ -951,11 +973,31 @@ object LyricsVoiceEdit {
 
         fun stampMsOf(stamp: String?): Long? = stamp?.let { LRC_STAMP.find(it) }?.let { lrcMs(it) }
 
+        fun emitPromotedBgLine(inner: String, parentStamp: String?, firstParentMs: Long?, bgTag: VoiceTag): String {
+            val shift = if (firstParentMs != null) (stampMsOf(parentStamp) ?: firstParentMs) - firstParentMs else 0L
+            val shiftedInner = if (shift != 0L) LyricsShift.shiftLrc(inner, shift) else inner
+            val fw = LRC_WORD.find(shiftedInner)
+            var stamp = if (fw != null) {
+                "[" + fw.value.drop(1).dropLast(1) + "]"
+            } else if (parentStamp != null) {
+                bumpLrcStamp(parentStamp, 10L)
+            } else {
+                ""
+            }
+            val pMs = stampMsOf(parentStamp)
+            val sMs = stampMsOf(stamp)
+            if (pMs != null && sMs != null && sMs == pMs) {
+                stamp = bumpLrcStamp(stamp, 10L)
+            }
+            return stamp + prefixFor(bgTag) + shiftedInner
+        }
+
         val outLines = ArrayList<String>(rawLines.size + 4)
         // Índice em outLines logo após a última linha principal (antes das eventuais traduções dela)
         var lastMainOutEnd = -1
         var hasWrittenNonBgLine = false
         for ((rawIdx, rawLine) in rawLines.withIndex()) {
+            if (rawIdx in handledBgRows) continue
             val bgLinks = bgRawToTimeline[rawIdx]
             if (bgLinks != null) {
                 val editedLinks = bgLinks.filter { (tIdx, _) ->
@@ -967,7 +1009,6 @@ object LyricsVoiceEdit {
                 } else {
                     val m = LRC_BG.find(rawLine.trim().removePrefix("\uFEFF"))
                     val inner = m?.groupValues?.get(1)?.trim() ?: ""
-                    val firstWord = LRC_WORD.find(inner)
                     val firstParentMs = stampMsOf(bgLinks.first().second)
                     for ((tIdx, parentStamp) in bgLinks) {
                         val bgTag = bgEdits[tIdx]
@@ -975,22 +1016,7 @@ object LyricsVoiceEdit {
                             outLines += rawLine
                             continue
                         }
-                        val shift = if (firstParentMs != null) (stampMsOf(parentStamp) ?: firstParentMs) - firstParentMs else 0L
-                        val shiftedInner = if (shift != 0L) LyricsShift.shiftLrc(inner, shift) else inner
-                        val fw = LRC_WORD.find(shiftedInner)
-                        var stamp = if (fw != null) {
-                            "[" + fw.value.drop(1).dropLast(1) + "]"
-                        } else if (parentStamp != null) {
-                            bumpLrcStamp(parentStamp, 10L)
-                        } else {
-                            ""
-                        }
-                        val pMs = stampMsOf(parentStamp)
-                        val sMs = stampMsOf(stamp)
-                        if (pMs != null && sMs != null && sMs == pMs) {
-                            stamp = bumpLrcStamp(stamp, 10L)
-                        }
-                        outLines += stamp + prefixFor(bgTag) + shiftedInner
+                        outLines += emitPromotedBgLine(inner, parentStamp, firstParentMs, bgTag)
                         hasWrittenNonBgLine = true
                     }
                     lastMainOutEnd = outLines.size
@@ -999,7 +1025,8 @@ object LyricsVoiceEdit {
             }
 
             val group = byRaw[rawIdx]
-            if (group == null || group.none { e -> e.timelineIdx?.let { it in edits } == true }) {
+            val expandPartialBg = rawIdx in partialBgParents
+            if (group == null || (!expandPartialBg && group.none { e -> e.timelineIdx?.let { it in edits } == true })) {
                 outLines += rawLine
                 if (group != null && group.isNotEmpty()) {
                     hasWrittenNonBgLine = true
@@ -1007,7 +1034,9 @@ object LyricsVoiceEdit {
                 }
                 continue
             }
-            // Se a linha tinha múltiplos timestamps e algum foi editado, expande preservando também eventuais timestamps de tradução
+            val attachedBgRows = if (expandPartialBg) parentBgRows[rawIdx].orEmpty() else emptyList()
+            val firstParentMs = if (attachedBgRows.isNotEmpty()) stampMsOf(group.firstOrNull { it.timelineIdx != null }?.stampRaw) else null
+            // Se a linha tinha múltiplos timestamps e algum foi editado (ou [bg:] parcial), expande preservando também eventuais traduções
             for (e in group) {
                 val tag = e.timelineIdx?.let { edits[it] }
                 if (tag == null) {
@@ -1015,38 +1044,56 @@ object LyricsVoiceEdit {
                     outLines += (e.stampRaw ?: "") + prefix + e.body
                     hasWrittenNonBgLine = true
                     if (!e.isTranslation) lastMainOutEnd = outLines.size
-                    continue
-                }
-                val cleanBody = e.body.trimStart()
-                when (tag) {
-                    VoiceTag.V1, VoiceTag.V2, VoiceTag.V3, VoiceTag.V4, VoiceTag.V5, VoiceTag.GP, VoiceTag.NONE -> {
-                        outLines += (e.stampRaw ?: "") + prefixFor(tag) + cleanBody
-                        hasWrittenNonBgLine = true
-                        if (!e.isTranslation) lastMainOutEnd = outLines.size
-                    }
-                    VoiceTag.BG -> {
-                        // Primeira linha do LRC não pode virar [bg: ...] (não há linha anterior para anexar)
-                        if (!hasWrittenNonBgLine) {
-                            val prefix = e.voice?.let { "$it: " } ?: ""
-                            outLines += (e.stampRaw ?: "") + prefix + e.body
+                } else {
+                    val cleanBody = e.body.trimStart()
+                    when (tag) {
+                        VoiceTag.V1, VoiceTag.V2, VoiceTag.V3, VoiceTag.V4, VoiceTag.V5, VoiceTag.GP, VoiceTag.NONE -> {
+                            outLines += (e.stampRaw ?: "") + prefixFor(tag) + cleanBody
                             hasWrittenNonBgLine = true
                             if (!e.isTranslation) lastMainOutEnd = outLines.size
-                        } else {
-                            val bgBody = if (!LRC_WORD.containsMatchIn(cleanBody) && LRC_STAMP.containsMatchIn(cleanBody)) {
-                                LRC_STAMP.replaceEach(cleanBody) { "<" + it.value.drop(1).dropLast(1) + ">" }
+                        }
+                        VoiceTag.BG -> {
+                            // Primeira linha do LRC não pode virar [bg: ...] (não há linha anterior para anexar)
+                            if (!hasWrittenNonBgLine) {
+                                val prefix = e.voice?.let { "$it: " } ?: ""
+                                outLines += (e.stampRaw ?: "") + prefix + e.body
+                                hasWrittenNonBgLine = true
+                                if (!e.isTranslation) lastMainOutEnd = outLines.size
                             } else {
-                                cleanBody
-                            }
-                            val bgLine = "[bg: $bgBody]"
-                            if (lastMainOutEnd in 0 until outLines.size) {
-                                outLines.add(lastMainOutEnd, bgLine)
-                                lastMainOutEnd++
-                            } else {
-                                outLines += bgLine
-                                lastMainOutEnd = outLines.size
+                                val bgBody = if (!LRC_WORD.containsMatchIn(cleanBody) && LRC_STAMP.containsMatchIn(cleanBody)) {
+                                    LRC_STAMP.replaceEach(cleanBody) { "<" + it.value.drop(1).dropLast(1) + ">" }
+                                } else {
+                                    cleanBody
+                                }
+                                val bgLine = "[bg: $bgBody]"
+                                if (lastMainOutEnd in 0 until outLines.size) {
+                                    outLines.add(lastMainOutEnd, bgLine)
+                                    lastMainOutEnd++
+                                } else {
+                                    outLines += bgLine
+                                    lastMainOutEnd = outLines.size
+                                }
                             }
                         }
                     }
+                }
+                val tIdx = e.timelineIdx
+                if (tIdx != null && attachedBgRows.isNotEmpty()) {
+                    val bgTag = bgEdits[tIdx]
+                    val shift = if (firstParentMs != null) (stampMsOf(e.stampRaw) ?: firstParentMs) - firstParentMs else 0L
+                    for (bIdx in attachedBgRows) {
+                        val bRaw = rawLines[bIdx]
+                        val m = LRC_BG.find(bRaw.trim().removePrefix("\uFEFF"))
+                        val inner = m?.groupValues?.get(1)?.trim() ?: ""
+                        if (bgTag != null && bgTag != VoiceTag.BG) {
+                            outLines += emitPromotedBgLine(inner, e.stampRaw, firstParentMs, bgTag)
+                            hasWrittenNonBgLine = true
+                        } else {
+                            val shiftedInner = if (shift != 0L) LyricsShift.shiftLrc(inner, shift) else inner
+                            outLines += if (shift != 0L) "[bg: $shiftedInner]" else bRaw
+                        }
+                    }
+                    lastMainOutEnd = outLines.size
                 }
             }
         }

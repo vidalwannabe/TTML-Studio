@@ -15,6 +15,9 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Carrega as capas dos álbuns para a lista, pequenas e em segundo plano. Usa a imagem da pasta
@@ -46,8 +49,8 @@ class CoverLoader(context: Context, private val sizePx: Int) {
         /** Álbuns sem capa nenhuma (para não tentar de novo a cada rolagem). */
         private val missing = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         private val knownKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-        @Volatile var version: Long = 0L
-            private set
+        private val _version = MutableStateFlow(0L)
+        val version: StateFlow<Long> get() = _version
         private val inFlight = java.util.concurrent.ConcurrentHashMap<String, Any>()
         private fun bgFactory(name: String, priority: Int = android.os.Process.THREAD_PRIORITY_BACKGROUND) = ThreadFactory { r ->
             Thread({ android.os.Process.setThreadPriority(priority); r.run() }, name)
@@ -197,7 +200,7 @@ class CoverLoader(context: Context, private val sizePx: Int) {
                 inFlight.remove(k, lock)
             }
         }
-        version++
+        _version.update { it + 1 }
     }
 
     private fun embedded(tree: Uri, trackId: String): Bitmap? {

@@ -69,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -1494,7 +1495,7 @@ internal fun TrackCover(t: Track, byTags: Boolean, covers: CoverLoader, size: Dp
     val surfaces = LocalAppSurfaces.current
     val key = t.albumKey
     val coverId = t.coverId
-    val coverVersion = CoverLoader.version
+    val coverVersion by CoverLoader.version.collectAsState()
     val shape = remember(corner) { RoundedCornerShape(corner) }
     val cached = remember(key, coverId, coverVersion) { covers.cached(key, coverId) }
     if (cached != null) {

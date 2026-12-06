@@ -1018,8 +1018,10 @@ class LyricsPreviewActivity : ComponentActivity() {
             }
             val nextIntent = if (tr != null && remId.isNotEmpty()) intent(appCtx, tr, follow, remId, remName) else null
             runOnUiThread {
-                deleting = false
-                if (isDestroyed) return@runOnUiThread
+                if (isDestroyed) {
+                    deleting = false
+                    return@runOnUiThread
+                }
                 Toast.makeText(appCtx, "Lyrics deleted", Toast.LENGTH_SHORT).show()
                 voiceEditorOpen = false
                 following = true
@@ -1759,6 +1761,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 listAlpha.animateTo(1f, tween(220))
             } finally {
                 swapping = false
+                deleting = false
                 withContext(NonCancellable) {
                     if (listAlpha.value < 1f) listAlpha.snapTo(1f)
                 }
@@ -2311,9 +2314,13 @@ class LyricsPreviewActivity : ComponentActivity() {
                     if (ei <= si || si >= tlLen) continue
                     val l0 = tl.getLineForOffset(si)
                     val l1 = tl.getLineForOffset(maxOf(si, ei - 1))
+                    val isRtl = tl.getBidiRunDirection(si.coerceIn(0, maxOf(0, tlLen - 1))) ==
+                        androidx.compose.ui.text.style.ResolvedTextDirection.Rtl
                     for (line in l0..l1) {
-                        val a = if (line == l0) xOf(tl, line, s) else tl.getLineLeft(line)
-                        val b = if (line == l1) xOf(tl, line, e) else tl.getLineRight(line)
+                        val lineStartEdge = if (isRtl) tl.getLineRight(line) else tl.getLineLeft(line)
+                        val lineEndEdge = if (isRtl) tl.getLineLeft(line) else tl.getLineRight(line)
+                        val a = if (line == l0) xOf(tl, line, s) else lineStartEdge
+                        val b = if (line == l1) xOf(tl, line, e) else lineEndEdge
                         val left = minOf(a, b)
                         val right = maxOf(a, b)
                         if (right <= left) continue

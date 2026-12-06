@@ -1482,6 +1482,22 @@ private fun testCoronaFixes() {
         val dec = com.vidal.ttmldownloader.scan.Tags.deunsync(raw)
         eq(dec.toList(), listOf(0xFF.toByte(), 0x41, 0xFF.toByte(), 0xFF.toByte()))
     }
+    test("LrcInfo: múltiplos timestamps sem palavra inline não vira Word") {
+        eq(LrcInfo.of("[00:10.00][00:45.00]Chorus line\n").sync, Sync.LINE)
+        eq(LrcInfo.of("[00:10.00][00:45.00][01:20.00]Chorus line\n").sync, Sync.LINE)
+        eq(LrcInfo.of("[00:10.00]Word [00:10.50]two\n").sync, Sync.WORD)
+        eq(LrcInfo.of("[00:10.00][00:45.00]Word [00:10.50]two\n").sync, Sync.WORD)
+    }
+    test("LyricsVoiceEdit: promoção parcial de [bg:] em linha com múltiplos timestamps") {
+        val src = "[00:10.00][00:40.00]Chorus line\n[bg: (echo)]\n"
+        val edited = LyricsVoiceEdit.apply("x.lrc", src, edits = emptyMap(), bgEdits = mapOf(1 to LyricsVoiceEdit.VoiceTag.V2))
+        val lines = LyricsTimeline.parseText("x.lrc", edited)
+        eq(lines.size, 3)
+        eq(lines[0].bgText, "(echo)")
+        eq(lines[1].bgText, "")
+        eq(lines[2].side, LyricsTimeline.Side.RIGHT)
+        eq(lines[2].text, "(echo)")
+    }
 }
 
 fun main(args: Array<String>) {

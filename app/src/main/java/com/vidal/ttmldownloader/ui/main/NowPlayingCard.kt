@@ -51,6 +51,7 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -423,7 +424,7 @@ internal fun CoverAlignedTextLayout(
 private fun NowPlayingCover(np: NowPlayingTrack, track: Track, byTags: Boolean, covers: CoverLoader) {
     val surfaces = LocalAppSurfaces.current
     val colors = MaterialTheme.colorScheme
-    val coverVersion = CoverLoader.version
+    val coverVersion by CoverLoader.version.collectAsState()
     val initial = np.artwork ?: remember(track.albumKey, track.coverId, coverVersion) { covers.cached(track.albumKey, track.coverId) }
     val bitmap by produceState<Bitmap?>(initialValue = initial, np.key, np.artwork != null, track.key, track.albumKey, track.coverId, track.media?.id, byTags, coverVersion) {
         if (np.artwork != null) {

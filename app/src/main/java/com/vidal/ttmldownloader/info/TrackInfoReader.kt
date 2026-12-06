@@ -338,7 +338,6 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
             val tmp = File(file.path + ".part")
             tmp.writeText(o.toString())
             if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
-            Unit
         } catch (e: Throwable) { Log.w(TAG, "can't save the cache", e) }
     }
 }
