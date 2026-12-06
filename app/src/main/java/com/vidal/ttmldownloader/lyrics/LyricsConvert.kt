@@ -21,11 +21,6 @@ object LyricsConvert {
     private val TIME_ATTR = Regex("""\s+(?:begin|end|dur)="[^"]*"""")
     private val TT_OPEN = Regex("""<(?:[\w.-]+:)?tt\b[^>]*>""")
     private val TIMING_ATTR = Regex("""\b(lrc|itunes):timing="[^"]*"""")
-    private val LRC_WORD = Regex("""<\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?>""")
-    private val LRC_STAMP = Regex("""\[\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?\]""")
-    private val HEADER = Regex("""^\[[A-Za-z#][\w#]*:.*\]$""")
-    private val BG_LINE = Regex("""^\[bg:\s*(.*)\]$""", RegexOption.IGNORE_CASE)
-    private val VOICE_PREFIX = Regex("""^\s*(?:v\d+|M|F|D)\s*:\s*""")
     private val SPACES = Regex("""[ \t]{2,}""")
     private val BLANKS = Regex("""\n{3,}""")
 
@@ -96,19 +91,19 @@ object LyricsConvert {
 
     /** LRC por palavra → por linha: só os tempos de cada palavra (<mm:ss.xx>) saem. */
     fun lrcToLine(lrc: String): String = lrc.lines().joinToString("\n") { line ->
-        if (!LRC_WORD.containsMatchIn(line)) line else line.replace(LRC_WORD, "").replace(SPACES, " ").trimEnd()
+        if (!LyricsText.LRC_WORD.containsMatchIn(line)) line else line.replace(LyricsText.LRC_WORD, "").replace(SPACES, " ").trimEnd()
     }
 
     /** LRC → letra sem tempos: tira os tempos e as etiquetas ([ar:], [offset:]…); mantém as estrofes e [bg:]. */
     fun lrcToPlain(lrc: String): String {
         val out = lrc.removePrefix("\uFEFF").lines().mapNotNull { raw ->
             val line = raw.trim()
-            val bg = BG_LINE.find(line)
+            val bg = LyricsText.LRC_BG.find(line)
             if (bg != null) {
-                return@mapNotNull bg.groupValues[1].replace(LRC_STAMP, "").replace(LRC_WORD, "").replace(SPACES, " ").trim()
+                return@mapNotNull bg.groupValues[1].replace(LyricsText.LRC_STAMP, "").replace(LyricsText.LRC_WORD, "").replace(SPACES, " ").trim()
             }
-            if (HEADER.matches(line) && !LRC_STAMP.containsMatchIn(line)) return@mapNotNull null
-            line.replace(LRC_STAMP, "").replace(LRC_WORD, "").replaceFirst(VOICE_PREFIX, "").replace(SPACES, " ").trim()
+            if (LyricsText.LRC_HEADER.matches(line) && !LyricsText.LRC_STAMP.containsMatchIn(line)) return@mapNotNull null
+            line.replace(LyricsText.LRC_STAMP, "").replace(LyricsText.LRC_WORD, "").replaceFirst(LyricsText.LRC_VOICE, "").replace(SPACES, " ").trim()
         }.joinToString("\n")
         return out.replace(BLANKS, "\n\n").trim() + "\n"
     }
@@ -223,12 +218,12 @@ object LyricsConvert {
             }
             if (!timed || l.startMs == null) {
                 ps.append("<p ttm:agent=\"").append(agent).append("\">")
-                if (text.isNotEmpty()) ps.append(esc(text))
+                if (text.isNotEmpty()) ps.append(LyricsText.escapeXml(text))
                 if (bgText.isNotEmpty()) {
                     if (text.isNotEmpty()) ps.append(' ')
-                    ps.append("<span ttm:role=\"x-bg\">").append(esc(bgText)).append("</span>")
+                    ps.append("<span ttm:role=\"x-bg\">").append(LyricsText.escapeXml(bgText)).append("</span>")
                 }
-                if (trans.isNotEmpty()) ps.append("<span ttm:role=\"x-translation\">").append(esc(trans)).append("</span>")
+                if (trans.isNotEmpty()) ps.append("<span ttm:role=\"x-translation\">").append(LyricsText.escapeXml(trans)).append("</span>")
                 ps.append("</p>")
                 continue
             }
@@ -244,17 +239,17 @@ object LyricsConvert {
             val end = maxOf(start + 1, wordsEnd, l.endMs ?: main.lastOrNull()?.endMs ?: nextStart ?: (start + 4000))
             if (first == null || start < first) first = start
             last = maxOf(last ?: end, end)
-            ps.append("<p begin=\"").append(abs(start)).append("\" end=\"").append(abs(end)).append("\" ttm:agent=\"").append(agent).append("\">")
+            ps.append("<p begin=\"").append(LyricsText.formatClockMs(start)).append("\" end=\"").append(LyricsText.formatClockMs(end)).append("\" ttm:agent=\"").append(agent).append("\">")
             if (text.isNotEmpty()) {
                 if (sync == Sync.WORD && main.isNotEmpty()) {
                     for ((k, w) in main.withIndex()) {
                         val ws = w.startMs.coerceIn(start, end)
                         val wEnd = (w.endMs ?: main.getOrNull(k + 1)?.startMs ?: end).coerceIn(ws, end)
-                        ps.append("<span begin=\"").append(abs(ws)).append("\" end=\"").append(abs(wEnd)).append("\">")
-                            .append(esc(w.text)).append("</span>")
+                        ps.append("<span begin=\"").append(LyricsText.formatClockMs(ws)).append("\" end=\"").append(LyricsText.formatClockMs(wEnd)).append("\">")
+                            .append(LyricsText.escapeXml(w.text)).append("</span>")
                         if (w.spaceAfter && k < main.size - 1) ps.append(' ')
                     }
-                } else ps.append(esc(text))
+                } else ps.append(LyricsText.escapeXml(text))
             }
             if (bgText.isNotEmpty()) {
                 if (text.isNotEmpty()) ps.append(' ')
@@ -263,34 +258,26 @@ object LyricsConvert {
                     for ((k, w) in bgWords.withIndex()) {
                         val ws = w.startMs.coerceIn(start, end)
                         val wEnd = (w.endMs ?: bgWords.getOrNull(k + 1)?.startMs ?: end).coerceIn(ws, end)
-                        ps.append("<span begin=\"").append(abs(ws)).append("\" end=\"").append(abs(wEnd)).append("\">")
-                            .append(esc(w.text)).append("</span>")
+                        ps.append("<span begin=\"").append(LyricsText.formatClockMs(ws)).append("\" end=\"").append(LyricsText.formatClockMs(wEnd)).append("\">")
+                            .append(LyricsText.escapeXml(w.text)).append("</span>")
                         if (w.spaceAfter && k < bgWords.size - 1) ps.append(' ')
                     }
                 } else if (sync == Sync.WORD) {
-                    ps.append("<span begin=\"").append(abs(start)).append("\" end=\"").append(abs(end)).append("\">")
-                        .append(esc(bgText)).append("</span>")
+                    ps.append("<span begin=\"").append(LyricsText.formatClockMs(start)).append("\" end=\"").append(LyricsText.formatClockMs(end)).append("\">")
+                        .append(LyricsText.escapeXml(bgText)).append("</span>")
                 } else {
-                    ps.append(esc(bgText))
+                    ps.append(LyricsText.escapeXml(bgText))
                 }
                 ps.append("</span>")
             }
-            if (trans.isNotEmpty()) ps.append("<span ttm:role=\"x-translation\">").append(esc(trans)).append("</span>")
+            if (trans.isNotEmpty()) ps.append("<span ttm:role=\"x-translation\">").append(LyricsText.escapeXml(trans)).append("</span>")
             ps.append("</p>")
         }
         if (timed && first != null && last != null) {
-            sb.append("<body dur=\"").append(abs(last)).append("\"><div begin=\"").append(abs(first)).append("\" end=\"").append(abs(last)).append("\">")
+            sb.append("<body dur=\"").append(LyricsText.formatClockMs(last)).append("\"><div begin=\"").append(LyricsText.formatClockMs(first)).append("\" end=\"").append(LyricsText.formatClockMs(last)).append("\">")
         } else sb.append("<body><div>")
         sb.append(ps).append("</div></body></tt>\n")
         val std = TtmlStandard.standardize(sb.toString().toByteArray(Charsets.UTF_8))
         return String(std.data, Charsets.UTF_8)
     }
-
-    /** hh:mm:ss.fff, contado do início da música. */
-    private fun abs(ms: Long): String {
-        val m = ms.coerceAtLeast(0)
-        return String.format(java.util.Locale.ROOT, "%02d:%02d:%02d.%03d", m / 3_600_000, (m / 60_000) % 60, (m / 1000) % 60, m % 1000)
-    }
-
-    private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }

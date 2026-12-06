@@ -25,7 +25,6 @@ object LyricsMerge {
         val uncensoredPairs: List<Pair<String, String>> = emptyList(),
     )
 
-    private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*"[^"]*")*)\s*(/?)>""")
     private val P = Regex("""(<p\b[^>]*?(?<!/)>)(.*?)(</p>)""", RegexOption.DOT_MATCHES_ALL)
     private val ROLE = Regex("""\bttm:role="([^"]+)"""")
     private val AGENT = Regex("""\bttm:agent="([^"]+)"""")
@@ -40,11 +39,8 @@ object LyricsMerge {
     private val HEAD_EMPTY = Regex("""<head\b[^>]*/>""")
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")
-    private val SPACES = Regex("\\s+")
-    private val LRC_LINE = Regex("""^((?:\[\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?])+)(.*)$""")
-    private val LRC_MARKS = Regex("""<[^>]*>|\[[^\]]*]""")
-    private val LRC_VOICE = Regex("""^\s*(v\d+|M|F|D)\s*:\s*""")
-    private val LRC_BG = Regex("""^\[bg:""", RegexOption.IGNORE_CASE)
+    private val LRC_LINE = Regex("""^((?:\[${LyricsText.LRC_T}\])+)(.*)$""")
+    private val LRC_MARKS = Regex("""<[^>]*>|\[[^\]]*\]""")
     private val NOT_WORD = Regex("[^\\p{L}\\p{N}*]")
 
     /** Linha da letra nova: o texto principal, onde ela está no arquivo e, no LRC, se já tem uma segunda linha no mesmo tempo. */
@@ -116,8 +112,8 @@ object LyricsMerge {
             if (o == null) continue
             var inner = ""
             if (addBg && o.bgText.isNotBlank()) inner += bgSpan(m.groupValues[1], m.groupValues[2], o.bgText, isAbsolute)
-            if (addTrans && !o.translation.isNullOrBlank()) inner += "<span ttm:role=\"x-translation\">${esc(o.translation)}</span>"
-            if (addRoman && !o.roman.isNullOrBlank()) inner += "<span ttm:role=\"x-roman\">${esc(o.roman)}</span>"
+            if (addTrans && !o.translation.isNullOrBlank()) inner += "<span ttm:role=\"x-translation\">${LyricsText.escapeXml(o.translation)}</span>"
+            if (addRoman && !o.roman.isNullOrBlank()) inner += "<span ttm:role=\"x-roman\">${LyricsText.escapeXml(o.roman)}</span>"
             if (inner.isNotEmpty()) edits += IntRange(m.groups[3]!!.range.first, m.groups[3]!!.range.first - 1) to inner
         }
         if (edits.isEmpty()) return ttml
@@ -149,8 +145,8 @@ object LyricsMerge {
             val (bs, es) = times
             val bgBegin = if (isAbsolute) clock(bs) else "00:00:00.000"
             val bgEnd = if (isAbsolute) clock(es) else clock(es - bs)
-            "<span ttm:role=\"x-bg\"><span begin=\"$bgBegin\" end=\"$bgEnd\">${esc(text)}</span></span>"
-        } else "<span ttm:role=\"x-bg\">${esc(text)}</span>"
+            "<span ttm:role=\"x-bg\"><span begin=\"$bgBegin\" end=\"$bgEnd\">${LyricsText.escapeXml(text)}</span></span>"
+        } else "<span ttm:role=\"x-bg\">${LyricsText.escapeXml(text)}</span>"
     }
 
     private fun clock(sec: Double): String {
@@ -163,7 +159,7 @@ object LyricsMerge {
         val sb = StringBuilder()
         var skip = 0 // profundidade dentro de um span que não é o texto principal
         var last = 0
-        for (m in TAG.scan(body)) {
+        for (m in LyricsText.TAG.scan(body)) {
             if (skip == 0) sb.append(body, last, m.range.first)
             last = m.range.last + 1
             val (closing, name, attrs, self) = m.destructured
@@ -175,7 +171,7 @@ object LyricsMerge {
             else if (ROLE.find(attrs)?.groupValues?.get(1) in setOf("x-bg", "x-translation", "x-roman")) skip = 1
         }
         if (skip == 0) sb.append(body, last, body.length)
-        return TtmlInfo.unescape(sb.toString()).replace(SPACES, " ").trim()
+        return TtmlInfo.unescape(sb.toString()).replace(LyricsText.WS, " ").trim()
     }
 
     /** O namespace ttm no <tt>, se a letra não tinha (os atributos inseridos usam o prefixo ttm:). */
@@ -211,22 +207,9 @@ object LyricsMerge {
         return out
     }
 
-    private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
-
     // ---------------------------------------------------------------- LRC
 
-    private val LRC_STAMP = Regex("""\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?\]""")
-
-    private fun lrcFirstMs(times: String): Long? {
-        val m = LRC_STAMP.find(times) ?: return null
-        val (a, b, c, _, frac) = m.destructured
-        val fracMs = { f: String -> if (f.isEmpty()) 0L else f.padEnd(3, '0').take(3).toLong() }
-        return when {
-            c.isNotEmpty() && frac.isNotEmpty() -> (a.toLong() * 3600 + b.toLong() * 60 + c.toLong()) * 1000 + fracMs(frac)
-            c.isNotEmpty() -> (a.toLong() * 60 + b.toLong()) * 1000 + fracMs(c)
-            else -> (a.toLong() * 60 + b.toLong()) * 1000 + fracMs(frac)
-        }
-    }
+    private fun lrcFirstMs(times: String): Long? = LyricsText.LRC_STAMP.find(times)?.let { LyricsText.parseLrcMs(it) }
 
     private fun intoLrc(lrc: String, old: List<LyricsTimeline.Line>, added: MutableCollection<String>): String {
         val crlf = lrc.contains("\r\n")
@@ -237,11 +220,11 @@ object LyricsMerge {
         var transLines = 0; var hasVoices = false; var hasBg = false
         for ((i, row) in rows.withIndex()) {
             val r = row.trim().removePrefix("\uFEFF")
-            if (LRC_BG.containsMatchIn(r)) { hasBg = true; continue }
+            if (LyricsText.LRC_BG.containsMatchIn(r)) { hasBg = true; continue }
             val m = LRC_LINE.find(r) ?: continue
             val body = m.groupValues[2]
-            if (LRC_VOICE.containsMatchIn(body)) hasVoices = true
-            val text = body.replaceFirst(LRC_VOICE, "").replace(LRC_MARKS, " ").replace(SPACES, " ").trim()
+            if (LyricsText.LRC_VOICE.containsMatchIn(body)) hasVoices = true
+            val text = body.replaceFirst(LyricsText.LRC_VOICE, "").replace(LRC_MARKS, " ").replace(LyricsText.WS, " ").trim()
             if (text.isEmpty()) { prevMs = null; continue }
             val curMs = lrcFirstMs(m.groupValues[1])
             if (curMs != null && curMs == prevMs) { transLines++; lines.lastOrNull()?.paired = true; continue }
@@ -275,11 +258,11 @@ object LyricsMerge {
             if (addTrans && !paired && !o.translation.isNullOrBlank()) { after += times + o.translation; insertedTrans = true }
             if (addSides) {
                 val v = when (o.side) { LyricsTimeline.Side.LEFT -> "v1"; LyricsTimeline.Side.RIGHT -> "v2"; LyricsTimeline.Side.CENTER -> "D" }
-                rows[i] = bom + times + v + ": " + m.groupValues[2].replaceFirst(LRC_VOICE, "").trimStart()
+                rows[i] = bom + times + v + ": " + m.groupValues[2].replaceFirst(LyricsText.LRC_VOICE, "").trimStart()
             }
             // Depois do fundo que a linha já tem: a tradução vem depois dele, senão o fundo iria para ela
             var at = i + 1
-            while (at < rows.size && LRC_BG.containsMatchIn(rows[at].trim())) at++
+            while (at < rows.size && LyricsText.LRC_BG.containsMatchIn(rows[at].trim())) at++
             rows.addAll(at, after)
         }
         if (addSides) added += "singers"
@@ -290,7 +273,7 @@ object LyricsMerge {
 
     // ---------------------------------------------------------------- alinhamento
 
-    private fun words(s: String) = s.lowercase().split(SPACES).map { it.replace(NOT_WORD, "") }.filter { it.isNotEmpty() }
+    private fun words(s: String) = s.lowercase().split(LyricsText.WS).map { it.replace(NOT_WORD, "") }.filter { it.isNotEmpty() }
 
     /** Palavras que batem; "f***" (de qualquer lado) bate com uma palavra sem censura que começa com "f". */
     private fun sameWord(a: String, b: String): Boolean {

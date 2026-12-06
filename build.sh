@@ -1,9 +1,9 @@
 #!/bin/bash
 set -e
 cd "$(dirname "$0")"
-T="$(cd ../android-tools && pwd)"
-export JAVA_HOME="$T/jdk" ANDROID_HOME="$T/sdk"
-echo "sdk.dir=$T/sdk" > local.properties
+export JAVA_HOME="${JAVA_HOME:-$HOME/.local/opt/jdk-17}"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+echo "sdk.dir=$ANDROID_HOME" > local.properties
 
 VER=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
 NAME="ttml_studio_${VER}.apk"

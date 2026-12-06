@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.vidal.ttmldownloader.R
 
 /**
- * Botão conectado "Clean download" (ícone sparkles), pensado para ir imediatamente à direita de
+ * Botão conectado "Clean download" (ícone de borracha), pensado para ir imediatamente à direita de
  * qualquer botão Download no padrão M3 Expressive (lado esquerdo reto/6dp, lado direito circular).
  * Usa [MaterialTheme.colorScheme.tertiaryContainer] e deslocamento óptico de -1.5 dp para compensar
  * a assimetria do formato conectado.

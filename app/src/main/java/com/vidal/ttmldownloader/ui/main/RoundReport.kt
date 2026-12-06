@@ -70,6 +70,7 @@ import com.vidal.ttmldownloader.model.Track
 import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
+import com.vidal.ttmldownloader.ui.theme.rememberLastWhile
 import java.text.NumberFormat
 
 /**
@@ -137,7 +138,7 @@ internal fun RoundReportContent(
             }
             add(PillData(c.none, "missing", tones.warningContainer, tones.warning))
             add(PillData(c.instrumental, "instrumental", tones.pinkContainer, tones.pink))
-            add(PillData(c.hasLrc + c.keptLrc, "kept existing", surfaces.inset, colors.onSurfaceVariant))
+            add(PillData(c.kept, "kept existing", surfaces.inset, colors.onSurfaceVariant))
             add(PillData(c.uncensored, "words fixed", tones.successContainer, tones.success))
             add(PillData(Job.skippedHasLyrics, "skipped, had lyrics", surfaces.inset, colors.onSurfaceVariant))
         }
@@ -230,17 +231,14 @@ internal fun RoundReportContent(
             }
         }
 
-        var lastCat by remember { mutableStateOf<String?>(null) }
-        SideEffect {
-            if (reportCat != null) lastCat = reportCat
-        }
         val maxH = (LocalConfiguration.current.screenHeightDp.dp / 2)
+        val cachedCat = rememberLastWhile(reportCat != null, reportCat)
         AnimatedVisibility(
             visible = clickablePills && reportCat != null,
             enter = expandVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), expandFrom = Alignment.Top) + fadeIn(tween(150, delayMillis = 50)),
             exit = shrinkVertically(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
         ) {
-            val activeCat = reportCat ?: lastCat ?: return@AnimatedVisibility
+            val activeCat = cachedCat ?: return@AnimatedVisibility
             AnimatedContent(
                 targetState = activeCat,
                 transitionSpec = {
@@ -435,33 +433,5 @@ private fun categoryTracks(cat: String, combos: List<ReportCombo>): List<Track> 
         "skipped, had lyrics" -> Job.skippedTracks
         "errors" -> round.filter { it.state == State.ERROR }
         else -> combos.firstOrNull { it.key == cat }?.items ?: emptyList()
-    }
-}
-
-@Composable
-internal fun FixCensoredCard(onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val view = LocalView.current
-    Surface(
-        onClick = {
-            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            onClick()
-        },
-        shape = RoundedCornerShape(20.dp),
-        color = colors.primaryContainer,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 6.dp, top = 4.dp, end = 6.dp, bottom = 12.dp)
-            .semantics { contentDescription = "Fix censored words, TTML lyrics only" },
-    ) {
-        Row(Modifier.padding(start = 14.dp, top = 10.dp, end = 12.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.ic_lyrics), contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.size(22.dp))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Fix censored words", style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), color = colors.onPrimaryContainer)
-                Text("TTML lyrics only", style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), color = colors.onPrimaryContainer.copy(alpha = 0.75f))
-            }
-            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = colors.onPrimaryContainer, modifier = Modifier.size(20.dp))
-        }
     }
 }

@@ -3,6 +3,7 @@ package com.vidal.ttmldownloader.util
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
+import com.vidal.ttmldownloader.ui.theme.appVersionName
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -54,8 +55,6 @@ object CrashLog {
         prefs.edit().putLong("lastExit", list.maxOf { it.timestamp }).apply()
     }
 
-    private fun version(ctx: Context) = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Throwable) { "?" }
-
     private fun trace(e: Throwable): String = StringWriter().also { e.printStackTrace(PrintWriter(it)) }.toString()
 
     private fun stamp(ms: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(ms))
@@ -63,6 +62,6 @@ object CrashLog {
     @Synchronized private fun append(ctx: Context, name: String, text: String) {
         val f = File(ctx.filesDir, name)
         val old = if (f.isFile) f.readText().takeLast(48 * 1024) else ""
-        f.writeText(old + "=== " + stamp(System.currentTimeMillis()) + " v" + version(ctx) + "\n" + text + "\n")
+        f.writeText(old + "=== " + stamp(System.currentTimeMillis()) + " v" + ctx.appVersionName().ifEmpty { "?" } + "\n" + text + "\n")
     }
 }

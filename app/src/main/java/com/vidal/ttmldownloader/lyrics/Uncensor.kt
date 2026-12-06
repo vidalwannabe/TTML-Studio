@@ -25,14 +25,12 @@ object Uncensor {
             "\\bcum(?:s|ming|shot)?\\b|\\bjizz(?:ed|ing)?\\b|\\bwank(?:ers?|ing|s)?\\b|" +
             "\\btwat(?:s|ty)?\\b|\\bpricks?\\b",
     )
-    private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(/?)>""")
     private val P = Regex("""(<p\b[^>]*?(?<!/)>)(.*?)(</p>)""", RegexOption.DOT_MATCHES_ALL)
     private val NO_TEXT_ROLE = Regex("""ttm:role=(?:"x-(?:translation|roman)"|'x-(?:translation|roman)')""")
     private val BG_ROLE = Regex("""ttm:role=(?:"x-bg"|'x-bg')""")
     private val NON_WORD_STAR = Regex("[^\\w*']")
     private val NON_WORD = Regex("[^\\w']")
     private val NON_SPACE = Regex("\\S+")
-    private val SPACES = Regex("\\s+")
     private val LETTERS = Regex("[A-Za-z']+")
     private val CENSORED_TOKEN = Regex("""^([^\w*]*)([A-Za-z]*)(\*+)([A-Za-z']*)([^\w*']*)$""")
     private val LRC_MARKS = Regex("""\[[^\]]*]|<[^>]*>""")
@@ -73,7 +71,7 @@ object Uncensor {
                     return
                 }
                 val text = spanGroup.joinToString("") { it.first }
-                val pieces = text.split(SPACES).filter { it.isNotEmpty() }
+                val pieces = text.split(LyricsText.WS).filter { it.isNotEmpty() }
                 val single = spanGroup.size == 1 && pieces.size == 1
                 for (piece in pieces) {
                     words += if (single) Word(piece, base + first.second, base + first.third) else Word(piece, -1, -1)
@@ -89,7 +87,7 @@ object Uncensor {
                 }
             }
 
-            for (m in TAG.scan(body)) {
+            for (m in LyricsText.TAG.scan(body)) {
                 val between = body.substring(last, m.range.first)
                 if (skipDepth == 0) {
                     if (spanDepth > 0) curSpanText.append(between)
@@ -257,7 +255,7 @@ object Uncensor {
         val a = words.map { if (Censor.TOKEN.containsMatchIn(it.tok)) "\u0000" else core(it.tok) }
         val censored = a.count { it == "\u0000" }
         val srcText = source.lines().joinToString(" ") { it.replace(LRC_MARKS, " ") }
-        val src = srcText.split(SPACES).filter { it.isNotEmpty() }
+        val src = srcText.split(LyricsText.WS).filter { it.isNotEmpty() }
         val b = src.map { core(it) }
         if (censored == 0 || src.isEmpty()) return Result(ttml, censored, 0, 0.0, emptyList())
         val ops = opcodes(a, b)

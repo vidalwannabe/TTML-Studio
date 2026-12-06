@@ -1,16 +1,22 @@
 package com.vidal.ttmldownloader.ui.theme
 
 import android.content.Context
+import android.content.res.AssetManager
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ListItemColors
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -19,12 +25,24 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import java.text.NumberFormat
 
 /**
  * Tema das telas em Compose (Material 3 Expressive). Componentes, formas, movimento e tipografia
@@ -172,8 +190,6 @@ data class AppTones(
     val warningContainer: Color,
     val pink: Color,
     val pinkContainer: Color,
-    val violet: Color,
-    val violetContainer: Color,
 )
 
 private val LightTones = AppTones(
@@ -185,8 +201,6 @@ private val LightTones = AppTones(
     warningContainer = Color(0xFFFBEBD3),
     pink = Color(0xFFA3376E),
     pinkContainer = Color(0xFFFFD9E8),
-    violet = Color(0xFF4F378B),
-    violetContainer = Color(0xFFE8DDFF),
 )
 
 private val DarkTones = AppTones(
@@ -198,8 +212,6 @@ private val DarkTones = AppTones(
     warningContainer = Color(0xFF3F2C0C),
     pink = Color(0xFFFFB0D3),
     pinkContainer = Color(0xFF5A1D3D),
-    violet = Color(0xFFD0BCFF),
-    violetContainer = Color(0xFF3E2C6E),
 )
 
 val LocalAppTones = staticCompositionLocalOf { LightTones }
@@ -270,3 +282,76 @@ private val DarkFixed = darkColorScheme(
     error = Color(0xFFFFB4AB),
     errorContainer = Color(0xFF5C1716),
 )
+
+// ---------------------------------------------------------------- grupos segmentados
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun groupItemShapes(index: Int, count: Int, big: Dp = 24.dp, small: Dp = 6.dp): ListItemShapes {
+    val top = if (index == 0) big else small
+    val bottom = if (index == count - 1) big else small
+    val rest = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+    val m3 = ListItemDefaults.segmentedShapes(index, count)
+    return ListItemShapes(
+        shape = rest,
+        selectedShape = rest,
+        pressedShape = m3.pressedShape,
+        focusedShape = m3.focusedShape,
+        hoveredShape = m3.hoveredShape,
+        draggedShape = m3.draggedShape,
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun groupItemColors(container: Color): ListItemColors =
+    ListItemDefaults.segmentedColors(containerColor = container, disabledContainerColor = container, selectedContainerColor = container)
+
+// ---------------------------------------------------------------- fontes (Roboto Flex)
+
+class AppFonts(
+    val display: FontFamily,
+    val displayItalic: FontFamily,
+    val numbers: FontFamily,
+) {
+    companion object {
+        private const val FILE = "fonts/RobotoFlex.ttf"
+        @Volatile private var cached: AppFonts? = null
+
+        @OptIn(ExperimentalTextApi::class)
+        private fun flex(assets: AssetManager, weight: Int, width: Float, slant: Float = 0f): FontFamily {
+            val settings = if (slant != 0f) {
+                FontVariation.Settings(FontVariation.weight(weight), FontVariation.width(width), FontVariation.slant(slant))
+            } else {
+                FontVariation.Settings(FontVariation.weight(weight), FontVariation.width(width))
+            }
+            return FontFamily(Font(FILE, assets, FontWeight(weight), variationSettings = settings))
+        }
+
+        fun load(assets: AssetManager): AppFonts =
+            cached ?: AppFonts(
+                display = flex(assets, 800, 125f),
+                displayItalic = flex(assets, 800, 120f, -10f),
+                numbers = flex(assets, 750, 100f),
+            ).also { cached = it }
+    }
+}
+
+val LocalAppFonts = staticCompositionLocalOf<AppFonts> { error("AppFonts fora do AppTheme") }
+
+// ---------------------------------------------------------------- helpers compartilhados
+
+fun Context.toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
+fun Context.appVersionName(): String =
+    try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (_: Exception) { "" }
+
+fun NumberFormat.plural(n: Int, one: String, many: String): String =
+    format(n) + " " + if (n == 1) one else many
+
+@Composable
+fun <T> rememberLastWhile(visible: Boolean, value: T, clear: Boolean = false): T {
+    var last by remember { mutableStateOf(value) }
+    SideEffect { if (clear) last = value else if (visible && value != null) last = value }
+    return if (visible || clear) value else last
+}

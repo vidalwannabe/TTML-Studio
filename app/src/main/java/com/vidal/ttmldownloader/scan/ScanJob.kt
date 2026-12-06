@@ -88,7 +88,7 @@ object ScanJob {
                     if (running) _state.value = ScanState(running = true, found = found, done = _state.value.done)
                 }
             }
-            val result: Scanner.Result = r ?: Scanner.Result(emptyList(), emptyMap(), 0, 0, listOf("music folders"))
+            val result: Scanner.Result = r ?: Scanner.Result(emptyList(), emptyMap(), listOf("music folders"))
             // Sincronia já guardada: aplicada antes de mostrar, sem abrir arquivos. Vale também no
             // Rescan: cada letra é conferida pela data de modificação, então só as novas ou mudadas
             // ficam para ler (antes, o Rescan jogava o cache fora e as etiquetas voltavam a carregar)

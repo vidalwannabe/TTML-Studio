@@ -17,29 +17,8 @@ object LyricsShift {
 
     // ---------------------------------------------------------------- TTML
 
-    private val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
-    private val CDATA = Regex("""<!\[CDATA\[(.*?)\]\]>""", RegexOption.DOT_MATCHES_ALL)
-    private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(/?)>""")
     private val BEGIN = Regex("""\bbegin=(?:"([^"]+)"|'([^']+)')""")
     private val BEGIN_END = Regex("""\b(begin|end)=(?:"([^"]+)"|'([^']+)')""")
-
-    private fun maskCommentsAndCdata(text: String): String {
-        if (!text.contains("<!--") && !text.contains("<![CDATA[")) return text
-        val chars = text.toCharArray()
-        if (text.contains("<!--")) {
-            for (m in COMMENT.scan(text)) for (k in m.range) chars[k] = ' '
-        }
-        if (text.contains("<![CDATA[")) {
-            for (m in CDATA.scan(text)) {
-                val r = m.range
-                val inner = m.groups[1]!!.range
-                for (k in r.first until inner.first) chars[k] = ' '
-                for (k in inner) if (chars[k] == '<' || chars[k] == '>') chars[k] = ' '
-                for (k in (inner.last + 1)..r.last) chars[k] = ' '
-            }
-        }
-        return String(chars)
-    }
 
     private fun attrVal(m: MatchResult?): String? =
         m?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }?.takeIf { it.isNotEmpty() }
@@ -62,8 +41,8 @@ object LyricsShift {
             TtmlStandard.Layout.UNKNOWN -> error("could not tell how the times are counted")
             else -> {}
         }
-        val scanText = maskCommentsAndCdata(text)
-        val tags = TAG.scan(scanText).toList()
+        val scanText = LyricsText.maskCommentsAndCdata(text)
+        val tags = LyricsText.TAG.scan(scanText).toList()
 
         // Elementos com begin que têm algum descendente com begin (só para a contagem "SAME")
         val container = BooleanArray(tags.size)
@@ -216,47 +195,27 @@ object LyricsShift {
 
     // ---------------------------------------------------------------- LRC
 
-    private val LRC_LINE_STAMP = Regex("""\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?]""")
-    /** Tempos de palavra (<01:23.45> ou <01:02:03.450>), em qualquer lugar da linha. */
-    private val LRC_WORD_STAMP = Regex("""<(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?>""")
-
     /**
      * LRC: desloca os tempos de linha ([01:23.45], inclusive com horas e inline) e de palavra
      * (<01:23.45>). Cabeçalhos como [ar:…], [ti:…] e [offset:…] não mudam, e BOM na linha 1 fica.
      */
     fun shiftLrc(text: String, ms: Long): String {
         if (ms == 0L) return text
-        val lines = LRC_LINE_STAMP.replaceEach(text) { stamp(it, '[', ']', ms) }
-        return LRC_WORD_STAMP.replaceEach(lines) { stamp(it, '<', '>', ms) }
+        val lines = LyricsText.LRC_STAMP.replaceEach(text) { stamp(it, '[', ']', ms) }
+        return LyricsText.LRC_WORD.replaceEach(lines) { stamp(it, '<', '>', ms) }
     }
 
     private fun stamp(m: MatchResult, open: Char, close: Char, shiftMs: Long): String {
-        val a = m.groupValues[1]; val b = m.groupValues[2]; val c = m.groupValues[3]
+        val a = m.groupValues[1]; val c = m.groupValues[3]
         val sep = m.groupValues[4]; val frac = m.groupValues[5]
         val hasHours = c.isNotEmpty() && frac.isNotEmpty()
-        val origSep: String
-        val origFracLen: Int
-        val origMs: Long
-        when {
-            hasHours -> {
-                val fracMs = (frac + "00").take(3).toLong()
-                origMs = (a.toLong() * 3600 + b.toLong() * 60 + c.toLong()) * 1000 + fracMs
-                origSep = sep.ifEmpty { "." }
-                origFracLen = frac.length
-            }
-            c.isNotEmpty() -> {
-                val fracMs = (c + "00").take(3).toLong()
-                origMs = (a.toLong() * 60 + b.toLong()) * 1000 + fracMs
-                origSep = ":"
-                origFracLen = c.length
-            }
-            else -> {
-                val fracMs = if (frac.isEmpty()) 0L else (frac + "00").take(3).toLong()
-                origMs = (a.toLong() * 60 + b.toLong()) * 1000 + fracMs
-                origSep = sep
-                origFracLen = frac.length
-            }
+        val origSep = when {
+            hasHours -> sep.ifEmpty { "." }
+            c.isNotEmpty() -> ":"
+            else -> sep
         }
+        val origFracLen = if (c.isNotEmpty() && frac.isEmpty()) c.length else frac.length
+        val origMs = LyricsText.parseLrcMs(m)
         val total = maxOf(0L, origMs + shiftMs)
         val d = minOf(3, maxOf(origFracLen, needed(shiftMs)))
         val scale = pow10(d)

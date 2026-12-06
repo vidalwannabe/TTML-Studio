@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Na próxima vez, só lê de novo os arquivos cuja data mudou. Arquivos com data desconhecida (0, como
  * uma letra que acabou de ser baixada) não entram no cache.
  *
- * Lê 10 músicas ao mesmo tempo (no celular, mais que isso não lê mais rápido): a maior parte do tempo é a espera para abrir cada arquivo. As músicas
+ * Lê 4 músicas ao mesmo tempo: a maior parte do tempo é a espera para abrir cada arquivo. As músicas
  * ficam numa fila; [prioritize] passa as de um álbum aberto para a frente.
  */
 class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean = false) {
@@ -360,15 +360,15 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         if (fresh.isEmpty() && !complete) return
         try {
             val all = if (complete) fresh else old + fresh
-            val tmp = File(file.path + ".part")
-            JsonWriter(tmp.bufferedWriter(Charsets.UTF_8)).use { w ->
-                w.beginObject()
-                for ((k, v) in all) {
-                    w.name(k).beginArray().value(v.first).value(v.second).endArray()
+            com.vidal.ttmldownloader.util.SafeWrite.writeLocal(file) { tmp ->
+                JsonWriter(tmp.bufferedWriter(Charsets.UTF_8)).use { w ->
+                    w.beginObject()
+                    for ((k, v) in all) {
+                        w.name(k).beginArray().value(v.first).value(v.second).endArray()
+                    }
+                    w.endObject()
                 }
-                w.endObject()
             }
-            if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
         } catch (e: Throwable) { Log.w(TAG, "can't save the cache", e) }
     }
 }

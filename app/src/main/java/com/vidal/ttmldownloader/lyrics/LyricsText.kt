@@ -1,28 +1,141 @@
 package com.vidal.ttmldownloader.lyrics
 
+import com.vidal.ttmldownloader.util.scan
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.util.Locale
+
+/** Como a letra está sincronizada. */
+enum class Sync { WORD, LINE, NONE }
+
+/** Palavras censuradas com asteriscos ("n****", "****", "mother*****"). "M*A*S*H" não conta. */
+object Censor {
+    val TOKEN = Regex("""[A-Za-z']*\*{2,}[A-Za-z']*""")
+    fun count(text: String) = TOKEN.scan(text).count()
+}
+
+/** O que um .lrc tem: sincronia por palavra, por linha ou nenhuma, e as vozes (v1:, v2:…). */
+class LrcInfo(val sync: Sync, val voices: Set<String>, val hasBg: Boolean = false) {
+    val voiceScore get() = voices.size + if (hasBg) 1 else 0
+
+    companion object {
+        private val WORD = Regex("""<${LyricsText.LRC_T}>|^(?:\s*\[${LyricsText.LRC_T}\])+[^\[\r\n]*[^\s\[\r\n][^\r\n]*\[${LyricsText.LRC_T}\]""", RegexOption.MULTILINE)
+        private val LINE = Regex("""^\s*\[${LyricsText.LRC_T}\]""", RegexOption.MULTILINE)
+        private val VOICE = Regex("""^(?:\s*\[[^\]]*\])*\s*(v\d+|M|F|D)\s*:""", RegexOption.MULTILINE)
+        private val BG = Regex("""^\s*\[bg:""", setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE))
+
+        fun of(text: String): LrcInfo {
+            val clean = text.removePrefix("\uFEFF")
+            val sync = when {
+                WORD.containsMatchIn(clean) -> Sync.WORD
+                LINE.containsMatchIn(clean) -> Sync.LINE
+                else -> Sync.NONE
+            }
+            return LrcInfo(sync, VOICE.scan(clean).map { it.groupValues[1] }.toSet(), BG.containsMatchIn(clean))
+        }
+    }
+}
 
 /**
- * Texto de um arquivo de letra em qualquer codificação comum: UTF-8 (com ou sem BOM), UTF-16 (com
- * BOM, ou sem BOM quando metade dos bytes é zero), GBK (letras chinesas) e, se nada disso servir,
- * Windows-1252 (Latin-1). O BOM nunca fica no texto. Não depende do Android.
+ * Letras que o app não consegue ler, para a lista mostrar "Unknown format" em vez de "Plain lyrics"
+ * (que é só para letra realmente sem tempo).
+ */
+object LyricsFormat {
+    /** Algo com cara de tempo ([1:23, (1:23, <1:23 ou {1:23), para achar tempos que o LRC não reconhece. */
+    private val TIME_LIKE = Regex("""[\[(<\{]\s*\d{1,3}:\d{2}""")
+
+    /** Fechamento do elemento raiz (</tt> ou </tt:tt>): sem ele, o arquivo está cortado ou não é TTML. */
+    private val TT_CLOSE = Regex("""</(?:[\w.-]+:)?tt\s*>""")
+
+    fun ttmlUnknown(text: String): Boolean = try {
+        val raw = TtmlPrep.prepare(text)
+        !TT_CLOSE.containsMatchIn(raw) ||
+            !TtmlStandard.allTimesReadable(raw) ||
+            TtmlStandard.layout(raw) == TtmlStandard.Layout.UNKNOWN
+    } catch (_: Exception) { true }
+
+    fun lrcUnknown(text: String): Boolean = LrcInfo.of(text).sync == Sync.NONE && TIME_LIKE.containsMatchIn(text)
+}
+
+/**
+ * Decodificação de texto e utilitários/regexes compartilhados pelos leitores e conversores de letras.
+ * Não depende do Android.
  */
 object LyricsText {
 
+    const val LRC_T = """\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?"""
+
+    val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(/?)>""")
+    val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
+    val CDATA = Regex("""<!\[CDATA\[(.*?)\]\]>""", RegexOption.DOT_MATCHES_ALL)
+    val WS = Regex("""\s+""")
+    val MARKS = Regex("""\p{M}""")
+    val NUM_ENTITY = Regex("""&#(?:x([0-9a-fA-F]+)|(\d+));""")
+
+    val LRC_STAMP = Regex("""\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?\]""")
+    val LRC_WORD = Regex("""<(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?>""")
+    val LRC_HEADER = Regex("""^\[[A-Za-z#][\w#]*:.*\]$""")
+    val LRC_BG = Regex("""^\[bg:\s*(.*)\]$""", RegexOption.IGNORE_CASE)
+    val LRC_OFFSET = Regex("""^\s*\[offset:\s*([+-]?\d+)\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+    val LRC_VOICE = Regex("""^\s*(v\d+|M|F|D)\s*:\s*""")
+
+    /** Mascara comentários e marcadores CDATA preservando exatamente os índices do texto original. */
+    fun maskCommentsAndCdata(text: String): String {
+        if (!text.contains("<!--") && !text.contains("<![CDATA[")) return text
+        val chars = text.toCharArray()
+        if (text.contains("<!--")) {
+            for (m in COMMENT.scan(text)) for (k in m.range) chars[k] = ' '
+        }
+        if (text.contains("<![CDATA[")) {
+            for (m in CDATA.scan(text)) {
+                val r = m.range
+                val inner = m.groups[1]!!.range
+                for (k in r.first until inner.first) chars[k] = ' '
+                for (k in inner) if (chars[k] == '<' || chars[k] == '>') chars[k] = ' '
+                for (k in (inner.last + 1)..r.last) chars[k] = ' '
+            }
+        }
+        return String(chars)
+    }
+
+    /** Milissegundos de um timestamp LRC capturado por [LRC_STAMP] ou [LRC_WORD]. */
+    fun parseLrcMs(m: MatchResult): Long {
+        val (a, b, c, _, frac) = m.destructured
+        val fracMs = { f: String -> if (f.isEmpty()) 0L else f.padEnd(3, '0').take(3).toLong() }
+        return when {
+            c.isNotEmpty() && frac.isNotEmpty() -> (a.toLong() * 3600 + b.toLong() * 60 + c.toLong()) * 1000 + fracMs(frac)
+            c.isNotEmpty() -> (a.toLong() * 60 + b.toLong()) * 1000 + fracMs(c)
+            else -> (a.toLong() * 60 + b.toLong()) * 1000 + fracMs(frac)
+        }
+    }
+
+    /** Milissegundos em `hh:mm:ss.fff` (negativo vira zero). */
+    fun formatClockMs(ms: Long): String {
+        val m = ms.coerceAtLeast(0L)
+        return String.format(Locale.ROOT, "%02d:%02d:%02d.%03d", m / 3_600_000, (m / 60_000) % 60, (m / 1000) % 60, m % 1000)
+    }
+
+    /** Segundos em `hh:mm:ss.fff` (negativo vira zero). */
+    fun formatClockSec(sec: Double): String = formatClockMs(Math.rint(sec * 1000).toLong())
+
+    fun escapeXml(s: String, attr: Boolean = true): String {
+        val base = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        return if (attr) base.replace("\"", "&quot;") else base
+    }
+
     fun decode(b: ByteArray): String {
         if (b.size >= 3 && b[0] == 0xEF.toByte() && b[1] == 0xBB.toByte() && b[2] == 0xBF.toByte()) return String(b, 3, b.size - 3, Charsets.UTF_8)
-        if (b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16LE).removePrefix("﻿")
-        if (b.size >= 2 && b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16BE).removePrefix("﻿")
+        if (b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16LE).removePrefix("\uFEFF")
+        if (b.size >= 2 && b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16BE).removePrefix("\uFEFF")
         utf16WithoutBom(b)?.let { return it }
-        strict(b, Charsets.UTF_8)?.let { return it.removePrefix("﻿") }
+        strict(b, Charsets.UTF_8)?.let { return it.removePrefix("\uFEFF") }
         // Não é UTF-8: GBK quando o resultado tem cara de chinês; senão, Windows-1252
         val gbk = runCatching { Charset.forName("GBK") }.getOrNull()?.let { strict(b, it) }
         if (gbk != null) {
             val nonAscii = gbk.count { it.code > 127 }
-            val cjk = gbk.count { it in '一'..'鿿' || it in '぀'..'ヿ' || it in '　'..'〿' || it in '＀'..'￯' }
+            val cjk = gbk.count { it in '\u4E00'..'\u9FFF' || it in '\u3040'..'\u30FF' || it in '\u3000'..'\u303F' || it in '\uFF00'..'\uFFEF' }
             if (nonAscii > 0 && cjk * 10 >= nonAscii * 8) return gbk
         }
         return String(b, runCatching { Charset.forName("windows-1252") }.getOrDefault(Charsets.ISO_8859_1))

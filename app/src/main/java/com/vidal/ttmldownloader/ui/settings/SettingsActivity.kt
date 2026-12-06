@@ -3,7 +3,6 @@ package com.vidal.ttmldownloader.ui.settings
 import android.content.Intent
 import android.os.Bundle
 import android.view.MotionEvent
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -114,9 +113,12 @@ import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
+import com.vidal.ttmldownloader.ui.theme.appVersionName
 import com.vidal.ttmldownloader.ui.theme.groupItemColors
 import com.vidal.ttmldownloader.ui.theme.groupItemShapes
+import com.vidal.ttmldownloader.ui.theme.plural
 import com.vidal.ttmldownloader.ui.theme.prepareWindow
+import com.vidal.ttmldownloader.ui.theme.toast
 import com.vidal.ttmldownloader.update.Updater
 import java.text.NumberFormat
 import java.util.Locale
@@ -301,10 +303,6 @@ class SettingsActivity : ComponentActivity() {
         Updater.onScreenStop(this)
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
-
-    private fun plural(n: Int, one: String, many: String) = nf.format(n) + " " + if (n == 1) one else many
-
     // ---------------------------------------------------------------- pastas
 
     /** Tira a pasta da lista. Bloqueado durante o download. */
@@ -407,11 +405,11 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun RootPage() {
-        val version = remember { try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (_: Exception) { "" } }
+        val version = remember { appVersionName() }
         val librarySummary = if (folders.isEmpty()) {
             "Music folders, MediaStore"
         } else {
-            "${plural(folders.size, "folder", "folders")}  ·  ${if (byTags) "MediaStore" else "By folders"}"
+            "${nf.plural(folders.size, "folder", "folders")}  ·  ${if (byTags) "MediaStore" else "By folders"}"
         }
         val aboutSummary = if (BuildConfig.UPDATES) "Version $version  ·  Updates" else "Version $version"
         Spacer(Modifier.height(8.dp))
@@ -519,14 +517,27 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun AboutPage() {
-        Spacer(Modifier.height(8.dp))
-        AboutCard()
         if (BuildConfig.UPDATES) {
+            val linkColor = MaterialTheme.colorScheme.primary
+            val releasesLink = remember(linkColor) {
+                buildAnnotatedString {
+                    withLink(
+                        LinkAnnotation.Url(
+                            "https://github.com/vidalwannabe/ttml-downloader/releases",
+                            TextLinkStyles(SpanStyle(color = linkColor, fontWeight = FontWeight.Bold)),
+                        ),
+                    ) { append("GitHub release page") }
+                }
+            }
             Header("Updates")
             Group {
-                item { SwitchRow("Auto update", autoUpdate, it, AnnotatedString("Check for a new version when the app opens.")) { v -> autoUpdate = v; commit() } }
+                item { SwitchRow("Auto update", autoUpdate, it, releasesLink) { v -> autoUpdate = v; commit() } }
             }
+            Header("About")
+        } else {
+            Spacer(Modifier.height(8.dp))
         }
+        AboutCard()
     }
 
     @Composable
@@ -797,7 +808,7 @@ class SettingsActivity : ComponentActivity() {
                                     .semantics { contentDescription = "Music folders, " + if (foldersExpanded) "expanded" else "collapsed" },
                             ) {
                                 Text(
-                                    plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + plural(total, "song", "songs") else "",
+                                    nf.plural(folders.size, "folder", "folders") + if (total > 0) "  ·  " + nf.plural(total, "song", "songs") else "",
                                     style = titleStyle.copy(fontSize = 14.5.sp),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
@@ -854,7 +865,7 @@ class SettingsActivity : ComponentActivity() {
             leadingContent = { Icon(painterResource(R.drawable.ic_folder), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)) },
             supportingContent = {
                 Text(
-                    f.path + if (songs == null) "" else "  ·  " + plural(songs, "song", "songs"),
+                    f.path + if (songs == null) "" else "  ·  " + nf.plural(songs, "song", "songs"),
                     style = subtitleStyle.copy(fontSize = 12.5.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -875,7 +886,7 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun AboutCard() {
-        val version = remember { try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" } }
+        val version = remember { appVersionName() }
         Card(
             shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppSurfaces.current.card),
@@ -892,19 +903,19 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    /** "Lyrics from lrc.red, Apple Music (Zarz) and LRCLIB", "Designed by vidalwannabe" e "Made by Opus 5.5 and Neon 4", com os nomes tocáveis. */
+    /** "Lyrics from lrc.red, zarz and LRCLIB", "Designed by vidalwannabe" e "Made with Opus 5.5 and Neon 4", com os nomes tocáveis. */
     private fun credits(color: Color): AnnotatedString = buildAnnotatedString {
         val style = TextLinkStyles(SpanStyle(color = color, fontWeight = FontWeight.Bold))
         fun link(label: String, url: String) = withLink(LinkAnnotation.Url(url, style)) { append(label) }
         append("Lyrics from ")
         link("lrc.red", "https://lrc.red")
         append(", ")
-        link("Apple Music (Zarz)", "https://api.zarz.moe/apple-music/docs")
+        link("zarz", "https://api.zarz.moe/apple-music/docs")
         append(" and ")
         link("LRCLIB", "https://lrclib.net")
         append("\nDesigned by ")
         link("vidalwannabe", "https://github.com/vidalwannabe")
-        append("\nMade by Opus 5.5 and Neon 4")
+        append("\nMade with Opus 5.5 and Neon 4")
     }
 
     /**

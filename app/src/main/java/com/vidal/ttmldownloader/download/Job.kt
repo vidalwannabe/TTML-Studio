@@ -71,13 +71,17 @@ object Job {
     /** Thread do download (para a pausa acordá-la de uma espera). */
     @Volatile var worker: Thread? = null
 
-    fun pause() {
-        if (!running || paused) return
-        paused = true
+    private fun abortWorker() {
         Net.blocked = true
         Net.abortAll()
         if (!writing) worker?.interrupt()
         notifyProgress()
+    }
+
+    fun pause() {
+        if (!running || paused) return
+        paused = true
+        abortWorker()
     }
 
     fun resume() { paused = false; Net.blocked = false; notifyProgress() }
@@ -90,10 +94,7 @@ object Job {
     fun stopNow() {
         if (!running) return
         stop = true
-        Net.blocked = true
-        Net.abortAll()
-        if (!writing) worker?.interrupt()
-        notifyProgress()
+        abortWorker()
     }
     /** Só estas músicas (chave = pasta mãe + id); null = todas. */
     @Volatile var only: Set<String>? = null

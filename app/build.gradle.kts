@@ -1,6 +1,13 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val keystoreProps = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.isFile) file.inputStream().use(::load)
 }
 
 base {
@@ -14,14 +21,25 @@ android {
     compileSdkMinor = 1
 
     defaultConfig {
-        applicationId = "com.vidal.ttmldownloader"
+        applicationId = "com.vidal.ttmlstudio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 96
-        versionName = "4.224"
+        versionCode = 100
+        versionName = "5.0"
         resValue("string", "app_name", "TTML Studio")
-        // Branch compose: sem Auto update (o release da main instalaria o app antigo). No merge, true
-        buildConfigField("boolean", "UPDATES", "false")
+        buildConfigField("boolean", "UPDATES", "true")
+    }
+
+    signingConfigs {
+        val storePath = keystoreProps.getProperty("storeFile")
+        if (!storePath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(storePath)
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
@@ -29,16 +47,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Branch compose: release de teste com R8, com a chave de debug e o mesmo pacote da build
-            // de debug (instala por cima do TTML Compose, sem tocar no app da main). No merge, tirar
-            signingConfig = signingConfigs.getByName("debug")
-            applicationIdSuffix = ".compose"
-            resValue("string", "app_name", "TTML Studio")
-        }
-        // Branch compose: instala ao lado do app da main, com outro nome. No merge, tirar
-        debug {
-            applicationIdSuffix = ".compose"
-            resValue("string", "app_name", "TTML Studio")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     buildFeatures {

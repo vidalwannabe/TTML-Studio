@@ -77,13 +77,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.JobState
-import com.vidal.ttmldownloader.model.Filter
 import com.vidal.ttmldownloader.model.Track
 import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.CleanDownloadButton
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
+import com.vidal.ttmldownloader.ui.theme.rememberLastWhile
 import java.text.NumberFormat
 import kotlin.math.roundToInt
 
@@ -140,30 +140,13 @@ internal fun DownloadDock(
     val visible = hasFolders && (running || selectedCount > 0 || rawPanelMode != Panel.NONE)
 
     // Congela o conteúdo enquanto o cartão desliza para fora, evitando piscar os botões ao fechar
-    var lastPanelMode by remember { mutableStateOf(rawPanelMode) }
-    var lastSelectedCount by remember { mutableIntStateOf(selectedCount) }
-    var lastSelectedCensoredCount by remember { mutableIntStateOf(selectedCensoredCount) }
-    var lastRunning by remember { mutableStateOf(running) }
-    var lastLyricsPick by remember { mutableStateOf(lyricsPick) }
-    SideEffect {
-        if (visible) {
-            lastPanelMode = rawPanelMode
-            lastSelectedCount = selectedCount
-            lastSelectedCensoredCount = selectedCensoredCount
-            lastRunning = running
-            if (lyricsPick != null) lastLyricsPick = lyricsPick
-        }
-    }
-    val panelMode = if (visible) rawPanelMode else lastPanelMode
-    val shownSelected = if (visible) selectedCount else lastSelectedCount
-    val shownCensored = if (visible) selectedCensoredCount else lastSelectedCensoredCount
-    val effRunning = if (visible) running else lastRunning
-    val shownLyricsPick = if (visible && lyricsPick != null) lyricsPick else lastLyricsPick
+    val panelMode = rememberLastWhile(visible, rawPanelMode)
+    val shownSelected = rememberLastWhile(visible, selectedCount)
+    val shownCensored = rememberLastWhile(visible, selectedCensoredCount)
+    val effRunning = rememberLastWhile(visible, running)
+    val shownLyricsPick = rememberLastWhile(visible && lyricsPick != null, lyricsPick)
 
-    var displaySelected by remember { mutableIntStateOf(shownSelected.coerceAtLeast(1)) }
-    SideEffect {
-        if (shownSelected > 0) displaySelected = shownSelected
-    }
+    val displaySelected = rememberLastWhile(shownSelected > 0, shownSelected.coerceAtLeast(1))
     val labelSelected = if (shownSelected > 0) shownSelected else displaySelected
 
     AnimatedVisibility(
@@ -252,7 +235,6 @@ internal fun DownloadDock(
                                         TopSlot.PROGRESS -> ProgressPanel(jobState, nf)
                                         TopSlot.SELECTION -> SelectionDockRow(
                                             selectedCount = labelSelected,
-                                            onSurface = false,
                                             nf = nf,
                                             onClear = onClearSelection,
                                             onSelectAll = onSelectAll,
@@ -420,17 +402,15 @@ private fun LyricsFilePickerContent(
 @Composable
 private fun SelectionDockRow(
     selectedCount: Int,
-    onSurface: Boolean,
     nf: NumberFormat,
     onClear: () -> Unit,
     onSelectAll: () -> Unit,
     onInvert: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val surfaces = LocalAppSurfaces.current
     val view = LocalView.current
-    val fg = if (onSurface) colors.onSurface else colors.onPrimaryContainer
-    val btnBg = if (onSurface) surfaces.inset else colors.onPrimaryContainer.copy(alpha = 0.12f)
+    val fg = colors.onPrimaryContainer
+    val btnBg = colors.onPrimaryContainer.copy(alpha = 0.12f)
     val iAll = remember { MutableInteractionSource() }
     val iInv = remember { MutableInteractionSource() }
     val lead = ButtonGroupDefaults.connectedLeadingButtonShapes().let { ButtonDefaults.shapes(shape = it.shape, pressedShape = it.pressedShape) }

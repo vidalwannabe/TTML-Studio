@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.vidal.ttmldownloader.BuildConfig
+import com.vidal.ttmldownloader.ui.theme.appVersionName
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -104,8 +105,6 @@ object Updater {
         } finally { con.disconnect() }
     } catch (_: Exception) { failed = true; null }
 
-    private fun versionName(a: Activity) = try { a.packageManager.getPackageInfo(a.packageName, 0).versionName ?: "" } catch (_: Exception) { "" }
-
     /**
      * Procura uma versão nova e, se houver, pergunta se pode baixar e instalar. Usado ao abrir o app
      * ([quiet]: sem versão nova ou sem internet, não avisa nada) e ao ligar "Auto update" em Settings
@@ -114,7 +113,7 @@ object Updater {
     fun checkAndOffer(a: Activity, quiet: Boolean) {
         if (busy) return
         busy = true
-        val current = versionName(a)
+        val current = a.appVersionName()
         Thread {
             val r = check(current)
             val couldNotCheck = failed
@@ -153,7 +152,7 @@ object Updater {
         android.widget.Toast.makeText(a, "Downloading version ${r.version}…", android.widget.Toast.LENGTH_LONG).show()
         val app = a.applicationContext
         Thread {
-            val file = try { download(app, r) { } } catch (_: Exception) { null } finally { downloading.set(false) }
+            val file = try { download(app, r) } catch (_: Exception) { null } finally { downloading.set(false) }
             a.runOnUiThread {
                 if (file == null) { android.widget.Toast.makeText(app, "Couldn't download the update.", android.widget.Toast.LENGTH_LONG).show(); return@runOnUiThread }
                 if (!a.isDestroyed) install(a, file) else pending = file
@@ -161,8 +160,8 @@ object Updater {
         }.start()
     }
 
-    /** Baixa o APK para `cacheDir/updates` (primeiro como .part). [onProgress] recebe 0 a 100. */
-    fun download(ctx: Context, r: Release, onProgress: (Int) -> Unit): File {
+    /** Baixa o APK para `cacheDir/updates` (primeiro como .part). */
+    fun download(ctx: Context, r: Release): File {
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() } // APKs antigos
         val file = File(dir, "ttml_studio_${r.version}.apk")
@@ -194,7 +193,6 @@ object Updater {
                         val n = input.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n); done += n
-                        if (total > 0) onProgress((done * 100 / total).toInt())
                     }
                 }
             }

@@ -6,6 +6,27 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "5.0" to listOf(
+            "App renamed from TTML Downloader to TTML Studio.",
+            "Swipe to dismiss the Now playing card.",
+            "Quick actions on the Now playing card to jump to the artist, album/folder, or open the active music player.",
+            "New Voice editor for TTML and LRC files: assign singers (v1–v5, group, background, or none), select multiple lines (tap, long press, or drag), undo step by step, and discard changes.",
+            "Choose which file to open when a song has multiple lyrics files (TTML, LRC, or embedded).",
+            "Edited badge shown on songs whose voices or timing were edited.",
+            "New Apple Music (zarz) lyrics source.",
+            "New Clean download button to replace lyrics with the raw source file.",
+            "Downloads now follow the current song list sort order.",
+            "Improved LRCLIB and lrc.red matching.",
+            "Download report now lists every fixed censored word and the source used.",
+            "Added fast scrollbar and scroll-to-top button.",
+            "Added \"Embedded\" pill that shows its sync status. This is just for information, TTML Studio won't touch file tags.",
+            "Kinda faster search and app startup on large libraries.",
+            "Improved LRC ↔ TTML conversion.",
+            "Broader support for multi-timestamp LRC, hh:mm:ss:ff timestamps, and TTML namespaces.",
+            "Reads hyphenated ISRCs and unsynchronized ID3v2 tags when matching songs.",
+            "Settings reorganized into categories: Appearance and behavior, Library, Downloads, and About.",
+            "New Auto scroll option to scroll expanded artists or albums to the top of the list.",
+        ),
         // Release com as notas de todas as versões sem release desde a 3.29 (até a 3.124), resumidas
         "4.0" to listOf(
             "New Now playing card (Settings › Tweaks) shows the song playing in other apps, from your library only.",

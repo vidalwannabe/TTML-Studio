@@ -2,12 +2,12 @@ package com.vidal.ttmldownloader.scan
 
 import android.content.Context
 import android.net.Uri
-import android.provider.DocumentsContract
 import android.util.JsonReader
 import android.util.JsonWriter
 import com.vidal.ttmldownloader.download.Downloader
 import com.vidal.ttmldownloader.model.MusicFolder
 import com.vidal.ttmldownloader.model.Track
+import com.vidal.ttmldownloader.util.SafeWrite
 import java.io.File
 
 /**
@@ -29,7 +29,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         val hasSubdirs get() = entries.any { it.isDir && !skipDir(it.name) }
     }
 
-    class Result(val tracks: List<Track>, val counts: Map<String, Int>, val read: Int, val reused: Int, val errors: List<String>)
+    class Result(val tracks: List<Track>, val counts: Map<String, Int>, val errors: List<String>)
 
     private val file = File(ctx.filesDir, "scan_cache.json")
 
@@ -52,8 +52,6 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
     }
     private val old = if (ignoreCache) emptyMap() else load()
     private val fresh: MutableMap<String, Dir> = java.util.concurrent.ConcurrentHashMap()
-    private val read = java.util.concurrent.atomic.AtomicInteger(0)
-    private val reused = java.util.concurrent.atomic.AtomicInteger(0)
     /** Avisado a cada música achada, com o total até agora (para mostrar a contagem subindo). */
     private var onFound: ((Int) -> Unit)? = null
     /**
@@ -86,7 +84,7 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
             counts[f.docId] = tracks.size - before
         }
         if (!useCacheOnly) save()
-        return Result(tracks, counts, read.get(), reused.get(), errors)
+        return Result(tracks, counts, errors)
     }
 
     /** Leituras de pasta ao mesmo tempo. Cada leitura é um pedido ao Android que passa a maior parte do tempo esperando. */
@@ -110,9 +108,9 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
                     val k = key(tree, dirId)
                     val cached = old[k]
                     val dir = if (cached != null && mtime != null && mtime > 0 && cached.mtime == mtime && !cached.hasSubdirs) {
-                        reused.incrementAndGet(); cached
+                        cached
                     } else {
-                        read.incrementAndGet(); list(tree, dirId, mtime ?: 0)
+                        list(tree, dirId, mtime ?: 0)
                     }
                     prefetched[k] = dir
                     val songs = dir.entries.count { !it.isDir && Tags.isAudio(it.name) }
@@ -233,24 +231,8 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         return true
     }
 
-    private fun list(tree: Uri, dirId: String, mtime: Long): Dir {
-        val cols = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-        )
-        val entries = mutableListOf<Entry>()
-        val cursor = ctx.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirId), cols, null, null, null)
-            ?: throw java.io.IOException("can't open folder")
-        cursor.use { c ->
-            while (c.moveToNext()) {
-                val name = c.getString(1) ?: continue
-                entries += Entry(c.getString(0), name, c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR, if (c.isNull(3)) 0 else c.getLong(3))
-            }
-        }
-        return Dir(mtime, entries)
-    }
+    private fun list(tree: Uri, dirId: String, mtime: Long): Dir =
+        Dir(mtime, SafeWrite.listChildren(ctx.contentResolver, tree, dirId).map { Entry(it.id, it.name, it.isDir, it.mtime) })
 
     private fun load(): Map<String, Dir> {
         if (!file.isFile) return emptyMap()
@@ -295,25 +277,25 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
     }
 
     private fun save() {
-        val tmp = File(file.path + ".part")
-        JsonWriter(tmp.bufferedWriter(Charsets.UTF_8)).use { w ->
-            w.beginObject()
-            for ((k, d) in fresh) {
-                w.name(k).beginObject()
-                w.name("m").value(d.mtime)
-                w.name("e").beginArray()
-                for (e in d.entries) {
-                    w.beginArray()
-                        .value(e.id)
-                        .value(e.name)
-                        .value(if (e.isDir) 1 else 0)
-                        .value(e.mtime)
-                        .endArray()
+        SafeWrite.writeLocal(file) { tmp ->
+            JsonWriter(tmp.bufferedWriter(Charsets.UTF_8)).use { w ->
+                w.beginObject()
+                for ((k, d) in fresh) {
+                    w.name(k).beginObject()
+                    w.name("m").value(d.mtime)
+                    w.name("e").beginArray()
+                    for (e in d.entries) {
+                        w.beginArray()
+                            .value(e.id)
+                            .value(e.name)
+                            .value(if (e.isDir) 1 else 0)
+                            .value(e.mtime)
+                            .endArray()
+                    }
+                    w.endArray().endObject()
                 }
-                w.endArray().endObject()
+                w.endObject()
             }
-            w.endObject()
         }
-        if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
     }
 }

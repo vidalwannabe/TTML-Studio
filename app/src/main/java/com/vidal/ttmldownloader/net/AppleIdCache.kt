@@ -34,19 +34,16 @@ class AppleIdCache(ctx: Context) {
     fun flush() {
         if (!dirty) return
         try {
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.bufferedWriter(Charsets.UTF_8).use { w ->
-                for ((k, v) in map) {
-                    if ('\t' in k || '\n' in k) continue
-                    w.write(k)
-                    w.write('\t'.code)
-                    w.write(v.toString())
-                    w.write('\n'.code)
+            com.vidal.ttmldownloader.util.SafeWrite.writeLocal(file) { tmp ->
+                tmp.bufferedWriter(Charsets.UTF_8).use { w ->
+                    for ((k, v) in map) {
+                        if ('\t' in k || '\n' in k) continue
+                        w.write(k)
+                        w.write('\t'.code)
+                        w.write(v.toString())
+                        w.write('\n'.code)
+                    }
                 }
-            }
-            if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
-                tmp.delete()
             }
             dirty = false
         } catch (_: Exception) { }

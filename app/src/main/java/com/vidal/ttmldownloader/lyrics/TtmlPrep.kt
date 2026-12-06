@@ -20,9 +20,6 @@ import com.vidal.ttmldownloader.util.scan
  */
 object TtmlPrep {
 
-    private val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
-    private val CDATA = Regex("""<!\[CDATA\[(.*?)\]\]>""", RegexOption.DOT_MATCHES_ALL)
-    private val NUM_ENTITY = Regex("""&#(?:x([0-9a-fA-F]+)|(\d+));""")
     private val BR = Regex("""<(?:[\w.-]+:)?br\b[^>]*>""")
     private val OPEN_TAG = Regex("""<([A-Za-z_][\w:.-]*)(\s[^<>]*?)?(/?)>""")
     private val SINGLE_ATTR = Regex("""(\s[^\s=<>]+\s*=\s*)'([^']*)'""")
@@ -33,9 +30,9 @@ object TtmlPrep {
 
     fun prepare(input: String, absolutize: Boolean = true): String {
         var t = input.removePrefix("﻿")
-        if (t.contains("<!--")) t = COMMENT.replace(t, "")
-        if (t.contains("<![CDATA[")) t = CDATA.replaceEach(t) { escape(it.groupValues[1]) }
-        if (t.contains("&#")) t = NUM_ENTITY.replaceEach(t) { m ->
+        if (t.contains("<!--")) t = LyricsText.COMMENT.replace(t, "")
+        if (t.contains("<![CDATA[")) t = LyricsText.CDATA.replaceEach(t) { LyricsText.escapeXml(it.groupValues[1], attr = false) }
+        if (t.contains("&#")) t = LyricsText.NUM_ENTITY.replaceEach(t) { m ->
             val code = m.groupValues[1].takeIf { it.isNotEmpty() }?.toIntOrNull(16) ?: m.groupValues[2].toIntOrNull() ?: return@replaceEach m.value
             val xmlValid = code == 0x9 || code == 0xA || code == 0xD ||
                 (code in 0x20..0xD7FF) || (code in 0xE000..0xFFFD) || (code in 0x10000..0x10FFFF)
@@ -60,8 +57,6 @@ object TtmlPrep {
         return t
     }
 
-    private fun escape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
     /** Taxas de quadros e ticks do arquivo (padrões do TTML: 30 quadros, 1 subquadro). */
     class Rates(val frame: Double, val sub: Double, val tick: Double) {
         companion object {
@@ -69,11 +64,10 @@ object TtmlPrep {
             private val FRAME_MULT = Regex("""\bttp:frameRateMultiplier="([^"]*)"""")
             private val SUB_FRAME = Regex("""\bttp:subFrameRate="([^"]*)"""")
             private val TICK_RATE = Regex("""\bttp:tickRate="([^"]*)"""")
-            private val WS = Regex("\\s+")
             private fun attr(tag: String, r: Regex) = r.find(tag)?.groupValues?.get(1)?.trim()
             fun of(tt: String): Rates {
                 val base = attr(tt, FRAME_RATE)?.toDoubleOrNull()?.takeIf { it > 0 } ?: 30.0
-                val mult = attr(tt, FRAME_MULT)?.split(WS)?.mapNotNull { it.toDoubleOrNull() }
+                val mult = attr(tt, FRAME_MULT)?.split(LyricsText.WS)?.mapNotNull { it.toDoubleOrNull() }
                     ?.takeIf { it.size == 2 && it[1] != 0.0 }?.let { it[0] / it[1] } ?: 1.0
                 val frame = base * mult
                 val sub = attr(tt, SUB_FRAME)?.toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0
@@ -127,7 +121,6 @@ object TtmlPrep {
         return out
     }
 
-    private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*"[^"]*")*)\s*(/?)>""")
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")
     private val BEGIN_END = Regex("""\b(begin|end)="([^"]+)"""")
@@ -142,7 +135,7 @@ object TtmlPrep {
         val stack = ArrayDeque<Pair<Double, Double?>>().apply { addLast(0.0 to null) }
         val out = StringBuilder(text.length)
         var last = 0
-        for (m in TAG.scan(text)) {
+        for (m in LyricsText.TAG.scan(text)) {
             out.append(text, last, m.range.first); last = m.range.last + 1
             val (closing, name, attrs, self) = m.destructured
             if (closing.isNotEmpty()) { if (stack.size > 1) stack.removeLast(); out.append(m.value); continue }

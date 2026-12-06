@@ -65,12 +65,6 @@ class LocalPlayback(
     @Volatile private var pendingAt = 0L
     @Volatile private var seekDone = false
     @Volatile private var seekGen = 0L
-    init {
-        mp.setOnSeekCompleteListener {
-            seekDone = true
-            pendingAt = SystemClock.elapsedRealtime()
-        }
-    }
 
     private fun requestFocus(): Boolean {
         val am = audioManager ?: return true

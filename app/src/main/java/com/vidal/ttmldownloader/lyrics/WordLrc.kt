@@ -13,12 +13,8 @@ import kotlin.math.abs
 object WordLrc {
 
     private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]")
-    private const val T = """\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?"""
-    private val LRC_LINE = Regex("""^((?:\[$T\])+)\s*(.*)$""", RegexOption.MULTILINE)
-    private val LRC_TIME = Regex("""\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?\]""")
-    private val OFFSET = Regex("""^\s*\[offset:\s*([+-]?\d+)\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+    private val LRC_LINE = Regex("""^((?:\[${LyricsText.LRC_T}\])+)\s*(.*)$""", RegexOption.MULTILINE)
     private val ANGLE_TAG = Regex("<[^>]*>")
-    private val VOICE_PREFIX = Regex("""^\s*(?:v\d+|M|F|D)\s*:\s*""")
     private val DOUBLE_ESCAPE = Regex("""\\([nrt"\\]|u([0-9a-fA-F]{4}))""")
 
     class Word(val text: String, val startMs: Long)
@@ -154,24 +150,14 @@ object WordLrc {
         return diffs[diffs.size / 2] <= 1.0
     }
 
-    private fun timeSec(m: MatchResult): Double {
-        val (a, b, c, _, frac) = m.destructured
-        val fracSec = if (frac.isEmpty()) 0.0 else frac.padEnd(3, '0').take(3).toDouble() / 1000.0
-        return when {
-            c.isNotEmpty() && frac.isNotEmpty() -> a.toInt() * 3600 + b.toInt() * 60 + c.toInt() + fracSec
-            c.isNotEmpty() -> a.toInt() * 60 + b.toInt() + c.padEnd(3, '0').take(3).toDouble() / 1000.0
-            else -> a.toInt() * 60 + b.toInt() + fracSec
-        }
-    }
-
     /** Linhas de um LRC por linha: (texto, início em segundos), aceitando horas, [offset:] e vários tempos por linha. */
     fun lrcLineStarts(lrc: String): List<Pair<String, Double>> {
-        val offsetSec = -(OFFSET.find(lrc.removePrefix("\uFEFF"))?.groupValues?.get(1)?.toLongOrNull() ?: 0L) / 1000.0
+        val offsetSec = -(LyricsText.LRC_OFFSET.find(lrc.removePrefix("\uFEFF"))?.groupValues?.get(1)?.toLongOrNull() ?: 0L) / 1000.0
         val out = mutableListOf<Pair<String, Double>>()
         for (m in LRC_LINE.scan(lrc.removePrefix("\uFEFF"))) {
-            val text = m.groupValues[2].replaceFirst(VOICE_PREFIX, "").replace(ANGLE_TAG, "").replace(LRC_TIME, "").trim()
+            val text = m.groupValues[2].replaceFirst(LyricsText.LRC_VOICE, "").replace(ANGLE_TAG, "").replace(LyricsText.LRC_STAMP, "").trim()
             if (text.isEmpty()) continue
-            for (t in LRC_TIME.scan(m.groupValues[1])) out += text to (timeSec(t) + offsetSec)
+            for (t in LyricsText.LRC_STAMP.scan(m.groupValues[1])) out += text to (LyricsText.parseLrcMs(t) / 1000.0 + offsetSec)
         }
         return out.sortedBy { it.second }
     }

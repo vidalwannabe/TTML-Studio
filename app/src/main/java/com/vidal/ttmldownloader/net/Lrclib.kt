@@ -1,11 +1,10 @@
 package com.vidal.ttmldownloader.net
 
 import com.vidal.ttmldownloader.lyrics.Censor
-import java.io.IOException
+import com.vidal.ttmldownloader.lyrics.LyricsText
 import java.net.URLEncoder
 import java.text.Normalizer
 import kotlin.math.abs
-import kotlin.random.Random
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -62,7 +61,7 @@ class Lrclib(private val userAgent: String) {
         }
     }
 
-    private var last = 0L
+    private val pace = Net.pacer(600L)
 
     /**
      * Procura a letra. Letras falsas de música instrumental ([placeholder]) são ignoradas durante
@@ -158,30 +157,14 @@ class Lrclib(private val userAgent: String) {
     /** GET no LRCLIB. Devolve o corpo (200), null se não achou (404) ou lança erro. */
     private fun request(path: String, query: List<Pair<String, String>>): String? {
         val qs = query.joinToString("&") { (k, v) -> k + "=" + URLEncoder.encode(v, "UTF-8") }
-        var tries = 0
-        while (true) {
-            val wait = 600 - (System.currentTimeMillis() - last)
-            if (wait > 0) Thread.sleep(wait)
-            last = System.currentTimeMillis()
-            val con = Net.open("https://lrclib.net$path?$qs")
-            con.setRequestProperty("User-Agent", userAgent)
-            con.connectTimeout = 30000; con.readTimeout = 60000
-            try {
-                when (val code = con.responseCode) {
-                    200 -> return con.inputStream.use { String(it.readBytes(), Charsets.UTF_8) }
-                    404 -> return null
-                    429 -> {
-                        if (++tries > 3) throw HttpStatusException(429, "LRCLIB rate limit")
-                        // No máximo 2 minutos (um Retry-After de uma hora deixava o download parado)
-                        val s = (con.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 60L).coerceIn(1L, 120L)
-                        Thread.sleep((s * 1000 * (1 + Random.nextDouble(0.3))).toLong())
-                    }
-                    else -> throw HttpStatusException(code, "LRCLIB returned HTTP $code")
-                }
-            } finally {
-                Net.release(con)
-            }
-        }
+        val bytes = Net.get(
+            url = "https://lrclib.net$path?$qs",
+            userAgent = userAgent,
+            label = "LRCLIB",
+            pace = pace,
+            jitter429 = true,
+        ) ?: return null
+        return String(bytes, Charsets.UTF_8)
     }
 
     companion object {
@@ -191,16 +174,13 @@ class Lrclib(private val userAgent: String) {
         /** Linha só com informação da música ("Artist: ...", "Album: ...", "Title: ..."). */
         private val INFO = Regex("""^(artist|album|title|composer|lyricist|writer|songwriter)s?\s*:.*""", RegexOption.IGNORE_CASE)
         /** Etiquetas de tempo ou de cabeçalho no começo da linha ([00:12.34], [ar:...]). */
-        private val TAGS = Regex("""^(\s*\[[^\]]*])+""")
-        /** Cabeçalho LRC ([ar:...], [ti:...], [bg:...]). */
-        private val LRC_HEADER = Regex("""^\[[A-Za-z#][\w#]*:.*]$""")
+        private val TAGS = Regex("""^(\s*\[[^\]]*\])+""")
         /** Tempo de uma linha LRC, aceitando horas e minutos com até 3 dígitos. */
-        private val SYNC_TIME = Regex("""^\s*\[\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?]""")
+        private val SYNC_TIME = Regex("""^\s*\[${LyricsText.LRC_T}\]""")
         /** Tempo de uma linha LRC para conferir se passa do fim da música. */
         private val TIME = Regex("""^\s*\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?\]""")
         /** Créditos típicos de letras raspadas de serviços chineses (QQ Music/NetEase) no topo. */
         private val SCRAPER_CREDIT = Regex("""(?i)\b(?:lyrics|composed|arranged|written|produced)\s+by\s*[:：]|(?:作词|作曲|编曲)\s*[:：]""")
-        private val MARKS = Regex("\\p{M}")
         private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]")
 
         /**
@@ -214,7 +194,7 @@ class Lrclib(private val userAgent: String) {
                 val line = raw.trim()
                 if (line.isEmpty()) continue
                 if (SYNC_TIME.containsMatchIn(line)) timed++
-                else if (!LRC_HEADER.matches(line)) untimed++
+                else if (!LyricsText.LRC_HEADER.matches(line)) untimed++
             }
             return timed > 0 && timed >= untimed
         }
@@ -224,7 +204,7 @@ class Lrclib(private val userAgent: String) {
             var checked = 0
             for (raw in text.lines()) {
                 val line = raw.trim()
-                if (line.isEmpty() || LRC_HEADER.matches(line)) continue
+                if (line.isEmpty() || LyricsText.LRC_HEADER.matches(line)) continue
                 val body = TAGS.replace(line, "").trim()
                 if (body.isEmpty()) continue
                 if (SCRAPER_CREDIT.containsMatchIn(body)) return true
@@ -234,7 +214,7 @@ class Lrclib(private val userAgent: String) {
         }
 
         private fun normAlbum(s: String) = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
-            .replace(MARKS, "").replace(NON_ALNUM, "")
+            .replace(LyricsText.MARKS, "").replace(NON_ALNUM, "")
 
         /** Extrai [Lyrics] de um JSON do LRCLIB, validando se `syncedLyrics` tem tempos reais. */
         fun lyricsOf(o: JSONObject): Lyrics? {
@@ -360,13 +340,7 @@ class Lrclib(private val userAgent: String) {
             if (bodies.isEmpty()) return false
             if (bodies.all { INFO.matches(it) }) return true
             if (durationSec != null && durationSec > 0) {
-                val times = lines.mapNotNull { l ->
-                    TIME.find(l)?.let { m ->
-                        val (a, b, c, _, frac) = m.destructured
-                        if (c.isNotEmpty() && frac.isNotEmpty()) a.toInt() * 3600 + b.toInt() * 60 + c.toInt()
-                        else a.toInt() * 60 + b.toInt()
-                    }
-                }
+                val times = lines.mapNotNull { l -> TIME.find(l)?.let { (LyricsText.parseLrcMs(it) / 1000L).toInt() } }
                 if (times.isNotEmpty() && times.all { it > durationSec + 5 }) return true
             }
             return false

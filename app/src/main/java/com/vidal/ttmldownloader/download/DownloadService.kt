@@ -187,7 +187,7 @@ class DownloadService : Service() {
     private fun doneNotification(): Notification {
         val c = Job.counts
         val parts = if (Job.fixing) mutableListOf("${nf.format(c.fixed)} fixed").apply { if (c.notFixed > 0) add("${nf.format(c.notFixed)} couldn't fix") }
-            else mutableListOf("${nf.format(c.ttml)} TTML", "${nf.format(c.lrcSynced + c.lrcPlain)} LRC")
+            else mutableListOf("${nf.format(c.ttml)} TTML", "${nf.format(c.lrc)} LRC")
         if (c.none > 0 && !Job.fixing) parts += "${nf.format(c.none)} missing"
         if (c.errors > 0) parts += "${nf.format(c.errors)} errors"
         return Notification.Builder(this, CHANNEL_DONE)

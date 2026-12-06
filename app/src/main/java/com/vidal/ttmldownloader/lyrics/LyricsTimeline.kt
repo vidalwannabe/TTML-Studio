@@ -16,8 +16,6 @@ import com.vidal.ttmldownloader.util.scan
  */
 object LyricsTimeline {
 
-    private val SPACES = Regex("\\s+")
-
     /** Lado da linha na tela: quem canta à esquerda, o segundo cantor à direita, o grupo no meio. */
     enum class Side { LEFT, RIGHT, CENTER }
 
@@ -77,7 +75,6 @@ object LyricsTimeline {
 
     // ---------------------------------------------------------------- TTML
 
-    private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*"[^"]*")*)\s*(/?)>""")
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")
     private val ROLE = Regex("""\bttm:role="([^"]+)"""")
@@ -91,7 +88,7 @@ object LyricsTimeline {
     private val ANY_TAG = Regex("<[^>]+>")
 
     private fun ms(sec: Double) = Math.round(sec * 1000)
-    private fun clean(s: String) = TtmlInfo.unescape(s).replace(SPACES, " ").trim()
+    private fun clean(s: String) = TtmlInfo.unescape(s).replace(LyricsText.WS, " ").trim()
 
     /** Palavra em montagem (o espaço depois dela só se sabe quando aparece o texto seguinte). */
     private class WB(val text: String, val start: Long, val end: Long?, val bg: Boolean, var space: Boolean)
@@ -155,7 +152,7 @@ object LyricsTimeline {
             }
             inWord = false; wordSpanDepth = 0; wordText.setLength(0)
         }
-        for (m in TAG.scan(text)) {
+        for (m in LyricsText.TAG.scan(text)) {
             val between = text.substring(last, m.range.first)
             last = m.range.last + 1
             val top = stack.last()
@@ -225,26 +222,8 @@ object LyricsTimeline {
 
     // ---------------------------------------------------------------- LRC
 
-    private const val T = """\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?"""
-    private val LRC_LINE = Regex("""^((?:\[$T])+)(.*)$""")
-    private val LRC_TIME = Regex("""\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?]""")
-    private val LRC_WORD = Regex("""<(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?>""")
-    private val LRC_ANY = Regex("""^\[$T]""", RegexOption.MULTILINE)
-    private val OFFSET = Regex("""^\s*\[offset:\s*([+-]?\d+)\s*]""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
-    private val HEADER = Regex("""^\[[A-Za-z#][\w#]*:.*]$""")
-    private val BG_LINE = Regex("""^\[bg:\s*(.*)]$""", RegexOption.IGNORE_CASE)
-    private val VOICE = Regex("""^\s*(v\d+|M|F|D)\s*:\s*""")
-
-    /** Milissegundos de um tempo do LRC: mm:ss, mm:ss.xx, mm:ss:xx, hh:mm:ss.xx e hh:mm:ss:xx. */
-    private fun lrcMs(m: MatchResult): Long {
-        val (a, b, c, _, frac) = m.destructured
-        val fracMs = { f: String -> if (f.isEmpty()) 0L else f.padEnd(3, '0').take(3).toLong() }
-        return when {
-            c.isNotEmpty() && frac.isNotEmpty() -> (a.toLong() * 3600 + b.toLong() * 60 + c.toLong()) * 1000 + fracMs(frac)
-            c.isNotEmpty() -> (a.toLong() * 60 + b.toLong()) * 1000 + fracMs(c)
-            else -> (a.toLong() * 60 + b.toLong()) * 1000 + fracMs(frac)
-        }
-    }
+    private val LRC_LINE = Regex("""^((?:\[${LyricsText.LRC_T}\])+)(.*)$""")
+    private val LRC_ANY = Regex("""^\[${LyricsText.LRC_T}\]""", RegexOption.MULTILINE)
 
     private fun sideOfVoice(v: String?): Side = when {
         v == null -> Side.LEFT
@@ -256,16 +235,16 @@ object LyricsTimeline {
 
     /** Palavras de um trecho com marcas de tempo (`<mm:ss.xx>`), a [shift] ms do tempo escrito. */
     private fun lrcWords(body: String, shift: Long, bg: Boolean): List<Word> {
-        val marks = LRC_WORD.scan(body).toList()
+        val marks = LyricsText.LRC_WORD.scan(body).toList()
         val out = mutableListOf<Word>()
         for ((i, w) in marks.withIndex()) {
             val textEnd = if (i + 1 < marks.size) marks[i + 1].range.first else body.length
             val raw = body.substring(w.range.last + 1, textEnd)
-            val next = if (i + 1 < marks.size) (lrcMs(marks[i + 1]) + shift).coerceAtLeast(0L) else null
+            val next = if (i + 1 < marks.size) (LyricsText.parseLrcMs(marks[i + 1]) + shift).coerceAtLeast(0L) else null
             // Espaço antes de uma palavra (ou um trecho só de espaço) conta como espaço depois da anterior
             if (raw.isNotEmpty() && raw.first().isWhitespace() && out.isNotEmpty()) out[out.size - 1] = out.last().withSpace()
             if (raw.isBlank()) continue
-            out += Word(raw.trim(), (lrcMs(w) + shift).coerceAtLeast(0L), next, bg, raw.last().isWhitespace())
+            out += Word(raw.trim(), (LyricsText.parseLrcMs(w) + shift).coerceAtLeast(0L), next, bg, raw.last().isWhitespace())
         }
         return out
     }
@@ -279,16 +258,16 @@ object LyricsTimeline {
     fun fromLrc(input: String): List<Line> {
         val text = input.removePrefix("﻿")
         // [offset:+500]: a letra aparece 500 ms antes (o padrão do LRC)
-        val offset = -(OFFSET.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0L)
+        val offset = -(LyricsText.LRC_OFFSET.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0L)
         val out = mutableListOf<LB>()
         var previous: List<LB> = emptyList()
         for (rawLine in text.lines()) {
             val raw = rawLine.trim().removePrefix("﻿")
-            val bgLine = BG_LINE.find(raw)
+            val bgLine = LyricsText.LRC_BG.find(raw)
             if (bgLine != null) {
                 // Vocal de fundo da linha de cima
                 val body = bgLine.groupValues[1]
-                val bgText = body.replace(LRC_WORD, "").replace(SPACES, " ").trim()
+                val bgText = body.replace(LyricsText.LRC_WORD, "").replace(LyricsText.WS, " ").trim()
                 for (lb in previous) {
                     val shift = (lb.start ?: 0L) - (previous.first().start ?: 0L)
                     lb.words += lrcWords(body, offset + shift, true)
@@ -299,24 +278,24 @@ object LyricsTimeline {
             val m = LRC_LINE.find(raw)
             if (m == null) {
                 // Linha sem tempo (letra só texto). Cabeçalhos como [ar:…] ficam de fora; [Chorus] fica
-                if (raw.isNotEmpty() && !HEADER.matches(raw)) { out += LB(raw, null, mutableListOf(), Side.LEFT); previous = listOf(out.last()) }
+                if (raw.isNotEmpty() && !LyricsText.LRC_HEADER.matches(raw)) { out += LB(raw, null, mutableListOf(), Side.LEFT); previous = listOf(out.last()) }
                 continue
             }
             var body = m.groupValues[2]
-            val voice = VOICE.find(body)?.groupValues?.get(1)
-            if (voice != null) body = body.replaceFirst(VOICE, "")
+            val voice = LyricsText.LRC_VOICE.find(body)?.groupValues?.get(1)
+            if (voice != null) body = body.replaceFirst(LyricsText.LRC_VOICE, "")
             // Tempos de palavra entre colchetes no meio da linha: como os <mm:ss.xx>
-            if (!LRC_WORD.containsMatchIn(body) && LRC_TIME.containsMatchIn(body)) body = LRC_TIME.replaceEach(body) { "<" + it.value.drop(1).dropLast(1) + ">" }
-            val rawTimes = LRC_TIME.scan(m.groupValues[1]).map { lrcMs(it) }.toList()
+            if (!LyricsText.LRC_WORD.containsMatchIn(body) && LyricsText.LRC_STAMP.containsMatchIn(body)) body = LyricsText.LRC_STAMP.replaceEach(body) { "<" + it.value.drop(1).dropLast(1) + ">" }
+            val rawTimes = LyricsText.LRC_STAMP.scan(m.groupValues[1]).map { LyricsText.parseLrcMs(it) }.toList()
             val times = rawTimes.map { (it + offset).coerceAtLeast(0L) }
             // Texto antes da primeira marca de palavra: a primeira palavra, no tempo da linha
-            LRC_WORD.find(body)?.let { first ->
+            LyricsText.LRC_WORD.find(body)?.let { first ->
                 if (first.range.first > 0 && body.substring(0, first.range.first).isNotBlank()) {
                     val w = rawTimes.first()
                     body = String.format(java.util.Locale.ROOT, "<%02d:%02d.%03d>", w / 60000, (w / 1000) % 60, w % 1000) + body
                 }
             }
-            val clean = body.replace(LRC_WORD, "").replace(SPACES, " ").trim()
+            val clean = body.replace(LyricsText.LRC_WORD, "").replace(LyricsText.WS, " ").trim()
             val group = mutableListOf<LB>()
             for ((idx, t) in times.withIndex()) {
                 // Linha só com o tempo: fim da linha de antes (trecho sem letra)
@@ -378,7 +357,7 @@ object LyricsTimeline {
 
     fun fromSrt(text: String): List<Line> = cues(text, SRT_TIME).mapNotNull { (m, _, body) ->
         val g = m.groupValues
-        val t = body.joinToString(" ").replace(SUB_TAGS, "").replace(SPACES, " ").trim()
+        val t = body.joinToString(" ").replace(SUB_TAGS, "").replace(LyricsText.WS, " ").trim()
         if (t.isEmpty()) null else Line(t, hmsMs(g[1], g[2], g[3], g[4]), hmsMs(g[5], g[6], g[7], g[8]), emptyList())
     }.sortedBy { it.startMs }
 
@@ -401,7 +380,7 @@ object LyricsTimeline {
                 if (raw.isNotBlank()) words += Word(raw.trim(), s, e, false, raw.last().isWhitespace())
             }
         }
-        val t = joined.replace(VTT_WORD, "").replace(SUB_TAGS, "").replace(SPACES, " ").trim()
+        val t = joined.replace(VTT_WORD, "").replace(SUB_TAGS, "").replace(LyricsText.WS, " ").trim()
         if (t.isEmpty()) null else Line(t, start, end, words)
     }.sortedBy { it.startMs }
 
@@ -419,7 +398,7 @@ object LyricsTimeline {
                 if (t.isNotBlank()) words += Word(t.trim(), w.groupValues[1].toLong(), w.groupValues[1].toLong() + w.groupValues[2].toLong(), false, t.last().isWhitespace())
             }
             val line = if (words.isNotEmpty()) words.joinToString("") { it.text + if (it.spaceAfter) " " else "" }.trim()
-                else body.replace(YRC_WORD, "$3").replace(SPACES, " ").trim()
+                else body.replace(YRC_WORD, "$3").replace(LyricsText.WS, " ").trim()
             if (line.isNotEmpty()) out += Line(line, start, start + dur, words)
         }
         return out.sortedBy { it.startMs }

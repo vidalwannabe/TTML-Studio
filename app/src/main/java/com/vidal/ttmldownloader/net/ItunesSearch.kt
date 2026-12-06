@@ -1,7 +1,6 @@
 package com.vidal.ttmldownloader.net
 
 import java.net.URLEncoder
-import java.text.Normalizer
 import kotlin.math.abs
 import org.json.JSONObject
 
@@ -66,46 +65,26 @@ class ItunesSearch(
         return parseTracks(body)
     }
 
-    private fun request(url: String): String? {
-        pace()
-        val con = Net.open(url)
-        con.setRequestProperty("User-Agent", userAgent)
-        con.connectTimeout = 20000
-        con.readTimeout = 30000
-        try {
-            return when (val code = con.responseCode) {
-                200 -> con.inputStream.use { String(it.readBytes(), Charsets.UTF_8) }
-                404 -> null
-                429, 403 -> throw HttpStatusException(code, "iTunes rate limit (HTTP $code)")
-                else -> throw HttpStatusException(code, "iTunes returned HTTP $code")
-            }
-        } finally {
-            Net.release(con)
-        }
-    }
+    private fun request(url: String): String? = Net.get(
+        url = url,
+        userAgent = userAgent,
+        label = "iTunes",
+        pace = pace,
+        connectTimeoutMs = 20_000,
+        readTimeoutMs = 30_000,
+        max429Retries = 0,
+        forbiddenIsRateLimit = true,
+    )?.let { String(it, Charsets.UTF_8) }
 
     companion object {
         const val MAX_DIFF = 2.0
-        private val MARKS = Regex("\\p{M}")
-        private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]")
-        private val ARTIST_TOKENS = Regex("""\s*(?:,|;|&|\bfeat\.?|\bft\.?|\bwith\b)\s*""", RegexOption.IGNORE_CASE)
         private val ALBUM_EDITION = Regex(
             """\s*[\(\[]\s*(?:deluxe|expanded|explicit|clean|remaster(?:ed)?|special|bonus|anniversary|edition|version)[^\)\]]*[\)\]]\s*$|\s*-\s*(?:ep|single|deluxe|remaster(?:ed)?).*$""",
             RegexOption.IGNORE_CASE,
         )
 
         /** Espaça pedidos públicos ao iTunes (~1 a cada 3,1 s) para ficar dentro de ~20 req/min. */
-        fun defaultPacer(): () -> Unit {
-            var last = 0L
-            return {
-                val wait = 3100L - (System.currentTimeMillis() - last)
-                if (wait > 0L) Thread.sleep(wait)
-                last = System.currentTimeMillis()
-            }
-        }
-
-        private fun JSONObject.optStr(k: String): String? =
-            if (isNull(k)) null else optString(k).takeIf { it.isNotBlank() }
+        fun defaultPacer(): () -> Unit = Net.pacer(3100L)
 
         fun parseTracks(body: String): List<ItunesTrack> {
             val o = JSONObject(body)
@@ -113,17 +92,17 @@ class ItunesSearch(
             val out = ArrayList<ItunesTrack>(arr.length())
             for (i in 0 until arr.length()) {
                 val h = arr.optJSONObject(i) ?: continue
-                val wrapper = h.optStr("wrapperType")
+                val wrapper = h.optNonBlank("wrapperType")
                 if (wrapper != null && wrapper != "track") continue
                 val trackId = h.optLong("trackId")
                 if (trackId <= 0L) continue
                 val collectionId = h.optLong("collectionId").takeIf { it > 0L }
-                val title = h.optStr("trackName") ?: continue
-                val artist = h.optStr("artistName") ?: continue
-                val album = h.optStr("collectionName")
+                val title = h.optNonBlank("trackName") ?: continue
+                val artist = h.optNonBlank("artistName") ?: continue
+                val album = h.optNonBlank("collectionName")
                 val ms = h.optLong("trackTimeMillis")
                 val durationSec = if (ms > 0L) ms / 1000.0 else null
-                val explicitness = h.optStr("trackExplicitness")
+                val explicitness = h.optNonBlank("trackExplicitness")
                 out += ItunesTrack(trackId, collectionId, title, artist, album, durationSec, explicitness)
             }
             return out
@@ -135,52 +114,20 @@ class ItunesSearch(
             val out = ArrayList<ItunesAlbum>(arr.length())
             for (i in 0 until arr.length()) {
                 val h = arr.optJSONObject(i) ?: continue
-                val wrapper = h.optStr("wrapperType")
+                val wrapper = h.optNonBlank("wrapperType")
                 if (wrapper != null && wrapper != "collection") continue
                 val collectionId = h.optLong("collectionId")
                 if (collectionId <= 0L) continue
-                val name = h.optStr("collectionName") ?: continue
-                val artist = h.optStr("artistName") ?: continue
+                val name = h.optNonBlank("collectionName") ?: continue
+                val artist = h.optNonBlank("artistName") ?: continue
                 val trackCount = h.optLong("trackCount").toInt()
-                val explicitness = h.optStr("collectionExplicitness")
+                val explicitness = h.optNonBlank("collectionExplicitness")
                 out += ItunesAlbum(collectionId, name, artist, trackCount, explicitness)
             }
             return out
         }
 
-        private fun norm(s: String) = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
-            .replace(MARKS, "").replace("&", "and").replace(NON_ALNUM, "")
-
         private fun cleanAlbum(s: String) = ALBUM_EDITION.replace(s, "").trim().ifEmpty { s.trim() }
-
-        private fun artistParts(s: String): Set<String> {
-            val out = mutableSetOf<String>()
-            val full = norm(s)
-            if (full.isNotEmpty()) out += full
-            for (raw in ARTIST_TOKENS.split(s)) {
-                val n = norm(raw)
-                if (n.isNotEmpty()) out += n
-                if ('/' in raw) {
-                    val slashParts = raw.split('/').map { it.trim() }
-                    if (slashParts.size >= 2 && slashParts.all { norm(it).length >= 3 }) {
-                        slashParts.map { norm(it) }.filter { it.isNotEmpty() }.forEach { out += it }
-                    }
-                }
-            }
-            return out
-        }
-
-        private fun sameArtist(hitArtist: String, wantArtist: String): Boolean {
-            val hitFull = norm(hitArtist)
-            val wantFull = norm(wantArtist)
-            val wantMain = norm(Lrclib.mainArtist(wantArtist))
-            if (hitFull.isEmpty() || wantMain.isEmpty()) return false
-            if (hitFull == wantFull || hitFull == wantMain) return true
-            val hitParts = artistParts(hitArtist)
-            if (wantMain in hitParts || wantFull in hitParts) return true
-            val wantParts = artistParts(wantArtist)
-            return hitParts.any { it in wantParts }
-        }
 
         /**
          * Escolhe a melhor faixa entre os resultados: mesmo título limpo, mesmo artista e duração
@@ -194,17 +141,17 @@ class ItunesSearch(
             durationSec: Double?,
         ): ItunesTrack? {
             if (durationSec == null) return null
-            val wantTitle = norm(Lrclib.cleanTitle(title))
-            if (wantTitle.isEmpty() || norm(Lrclib.mainArtist(artist)).isEmpty()) return null
-            val wantAlbum = album?.trim()?.takeIf { it.isNotEmpty() }?.let { norm(cleanAlbum(it)) }
+            val wantTitle = LrcRedSearch.norm(Lrclib.cleanTitle(title))
+            if (wantTitle.isEmpty() || LrcRedSearch.norm(Lrclib.mainArtist(artist)).isEmpty()) return null
+            val wantAlbum = album?.trim()?.takeIf { it.isNotEmpty() }?.let { LrcRedSearch.norm(cleanAlbum(it)) }
             class Ranked(val track: ItunesTrack, val notCleaned: Int, val albumMatch: Int, val diffBucket: Int, val explicit: Int, val diff: Double)
             return tracks.mapNotNull { tr ->
                 val d = tr.durationSec ?: return@mapNotNull null
                 val diff = abs(d - durationSec)
                 if (diff > MAX_DIFF) return@mapNotNull null
-                if (norm(Lrclib.cleanTitle(tr.title)) != wantTitle) return@mapNotNull null
-                if (!sameArtist(tr.artist, artist)) return@mapNotNull null
-                val candAlb = tr.album?.let { norm(cleanAlbum(it)) }
+                if (LrcRedSearch.norm(Lrclib.cleanTitle(tr.title)) != wantTitle) return@mapNotNull null
+                if (!LrcRedSearch.sameArtist(tr.artist, artist)) return@mapNotNull null
+                val candAlb = tr.album?.let { LrcRedSearch.norm(cleanAlbum(it)) }
                 val albMatch = if (wantAlbum != null && candAlb != null && candAlb == wantAlbum) 1 else 0
                 Ranked(
                     track = tr,
@@ -230,14 +177,14 @@ class ItunesSearch(
             album: String,
             expectedTrackCount: Int? = null,
         ): List<ItunesAlbum> {
-            val wantExact = norm(album)
-            val wantClean = norm(cleanAlbum(album))
-            if (wantExact.isEmpty() || norm(Lrclib.mainArtist(artist)).isEmpty()) return emptyList()
+            val wantExact = LrcRedSearch.norm(album)
+            val wantClean = LrcRedSearch.norm(cleanAlbum(album))
+            if (wantExact.isEmpty() || LrcRedSearch.norm(Lrclib.mainArtist(artist)).isEmpty()) return emptyList()
             class Ranked(val album: ItunesAlbum, val exactName: Int, val notCleaned: Int, val enoughTracks: Int, val explicit: Int, val countDiff: Int)
             return albums.mapNotNull { alb ->
-                if (!sameArtist(alb.artist, artist)) return@mapNotNull null
-                val candExact = norm(alb.name)
-                val candClean = norm(cleanAlbum(alb.name))
+                if (!LrcRedSearch.sameArtist(alb.artist, artist)) return@mapNotNull null
+                val candExact = LrcRedSearch.norm(alb.name)
+                val candClean = LrcRedSearch.norm(cleanAlbum(alb.name))
                 val exactMatch = candExact == wantExact
                 if (!exactMatch && candClean != wantClean) return@mapNotNull null
                 val enough = if (expectedTrackCount != null && alb.trackCount >= expectedTrackCount) 1 else 0

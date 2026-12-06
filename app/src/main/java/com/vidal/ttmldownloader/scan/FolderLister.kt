@@ -2,7 +2,7 @@ package com.vidal.ttmldownloader.scan
 
 import android.content.ContentResolver
 import android.net.Uri
-import android.provider.DocumentsContract
+import com.vidal.ttmldownloader.util.SafeWrite
 import java.io.File
 
 /**
@@ -15,8 +15,6 @@ class FolderLister(private val resolver: ContentResolver, cacheFile: File) {
 
     /** Uma subpasta: id, nome, data de modificação e o que há dentro dela. */
     data class Sub(val docId: String, val name: String, val mtime: Long, val folders: Int, val songs: Int, val files: Int)
-
-    private class Child(val id: String, val name: String, val isDir: Boolean, val mtime: Long)
 
     private val disk = DiskCache(cacheFile)
 
@@ -54,25 +52,9 @@ class FolderLister(private val resolver: ContentResolver, cacheFile: File) {
     }
 
     /** Filhos de uma pasta: id, nome, se é pasta e data de modificação. */
-    private fun children(t: Uri, id: String): List<Child> {
-        val out = mutableListOf<Child>()
-        val cols = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-        )
-        try {
-            resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(t, id), cols, null, null, null)?.use { c ->
-                while (c.moveToNext()) {
-                    val name = c.getString(1) ?: continue
-                    if (Scanner.skipDir(name)) continue
-                    out.add(Child(c.getString(0), name, c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR, if (c.isNull(3)) 0 else c.getLong(3)))
-                }
-            }
-        } catch (_: Exception) { }
-        return out
-    }
+    private fun children(t: Uri, id: String): List<SafeWrite.DocChild> = try {
+        SafeWrite.listChildren(resolver, t, id).filter { !Scanner.skipDir(it.name) }
+    } catch (_: Exception) { emptyList() }
 
     /**
      * O cache em disco: um objeto JSON com uma lista por pasta ("árvore|pasta"), cada subpasta como
@@ -117,9 +99,7 @@ class FolderLister(private val resolver: ContentResolver, cacheFile: File) {
                     for (s in subs) arr.put(org.json.JSONArray().put(s.docId).put(s.name).put(s.mtime).put(s.folders).put(s.songs).put(s.files))
                     o.put(k, arr)
                 }
-                val tmp = File(file.path + ".part")
-                tmp.writeText(o.toString())
-                if (!tmp.renameTo(file)) tmp.delete()
+                SafeWrite.writeLocal(file) { tmp -> tmp.writeText(o.toString()) }
             } catch (_: Exception) { }
         }
     }

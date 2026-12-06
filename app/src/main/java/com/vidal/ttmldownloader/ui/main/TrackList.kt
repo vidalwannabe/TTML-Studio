@@ -25,7 +25,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.Interaction
@@ -111,7 +110,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
-import com.vidal.ttmldownloader.lyrics.Sync
 import com.vidal.ttmldownloader.model.Library
 import com.vidal.ttmldownloader.model.Sort
 import com.vidal.ttmldownloader.model.State
@@ -1097,22 +1095,22 @@ private fun GroupRow(
     val (working, errors) = remember(row.key, renderTick) {
         row.tracks.any { it.state == State.WORKING } to row.tracks.count { it.state == State.ERROR }
     }
-    val pillNow = when {
-        allSel -> "all"
-        selCount > 0 -> "sel$selCount"
-        working -> "dl"
-        errors > 0 -> "err$errors"
-        else -> ""
+    val pillNow: GroupPill = when {
+        allSel -> GroupPill.All
+        selCount > 0 -> GroupPill.Selected(selCount)
+        working -> GroupPill.Downloading
+        errors > 0 -> GroupPill.Errors(errors)
+        else -> GroupPill.None
     }
     // Entre uma música e a próxima do mesmo grupo, nenhuma fica "baixando" por um instante: a pill
     // "Downloading" espera um pouco antes de sair, para não piscar a cada troca de música
     var pillState by remember { mutableStateOf(pillNow) }
     LaunchedEffect(pillNow) {
-        if (pillState == "dl" && pillNow == "") delay(600L)
+        if (pillState == GroupPill.Downloading && pillNow == GroupPill.None) delay(600L)
         pillState = pillNow
     }
-    var hadPill by remember { mutableStateOf(pillNow.isNotEmpty()) }
-    if (pillNow.isNotEmpty()) hadPill = true
+    var hadPill by remember { mutableStateOf(pillNow != GroupPill.None) }
+    if (pillNow != GroupPill.None) hadPill = true
 
     val angle by animateFloatAsState(
         targetValue = if (row.open) 90f else 0f,
@@ -1125,14 +1123,12 @@ private fun GroupRow(
     val selFg = remember(surfaces.selection, surfaces.onSelection) { contrastOn(surfaces.selection, surfaces.onSelection) }
     val baseBg = if (row.depth > 0) surfaces.cardChild else surfaces.card
     val selT by animateFloatAsState(if (allSel) 1f else 0f, motion.fastEffectsSpec(), label = "group sel")
-    val cardBg = if (selT == 0f) baseBg else if (selT == 1f) surfaces.selection else lerp(baseBg, surfaces.selection, selT)
-    val titleColor = if (selT == 0f) colors.onSurface else if (selT == 1f) selFg else lerp(colors.onSurface, selFg, selT)
-    val subTarget = selFg.copy(alpha = 0.78f)
-    val subColor = if (selT == 0f) colors.onSurfaceVariant else if (selT == 1f) subTarget else lerp(colors.onSurfaceVariant, subTarget, selT)
-    val matchColor = if (selT == 0f) colors.primary else if (selT == 1f) selFg else lerp(colors.primary, selFg, selT)
-    val chevronBgTarget = selFg.copy(alpha = 0.14f)
-    val chevronBg = if (selT == 0f) surfaces.screen else if (selT == 1f) chevronBgTarget else lerp(surfaces.screen, chevronBgTarget, selT)
-    val chevronFg = if (selT == 0f) colors.onSurfaceVariant else if (selT == 1f) selFg else lerp(colors.onSurfaceVariant, selFg, selT)
+    val cardBg = lerp(baseBg, surfaces.selection, selT)
+    val titleColor = lerp(colors.onSurface, selFg, selT)
+    val subColor = lerp(colors.onSurfaceVariant, selFg.copy(alpha = 0.78f), selT)
+    val matchColor = lerp(colors.primary, selFg, selT)
+    val chevronBg = lerp(surfaces.screen, selFg.copy(alpha = 0.14f), selT)
+    val chevronFg = lerp(colors.onSurfaceVariant, selFg, selT)
 
     val minHeight = if (row.artist) 72.dp else 64.dp
     val coverSize = when {
@@ -1199,24 +1195,18 @@ private fun GroupRow(
                                 (fadeIn(tween(90)) togetherWith fadeOut(tween(70))).using(null)
                             },
                             contentAlignment = Alignment.CenterEnd,
-                            contentKey = {
-                                when {
-                                    it.startsWith("sel") -> "sel"
-                                    it.startsWith("err") -> "err"
-                                    else -> it
-                                }
-                            },
+                            contentKey = { it.kindKey },
                             label = "group pill",
-                        ) { sig ->
-                            when {
-                                sig == "all" -> {
+                        ) { pill ->
+                            when (pill) {
+                                GroupPill.None -> Unit
+                                GroupPill.All -> {
                                     Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = selFg, modifier = Modifier.size(22.dp))
                                 }
-                                sig.startsWith("sel") -> StatusPill("${sig.removePrefix("sel")} selected", surfaces.selection, selFg)
-                                sig == "dl" -> StatusPill("Downloading", colors.primaryContainer, contrastOn(colors.primaryContainer, colors.onPrimaryContainer))
-                                sig.startsWith("err") -> {
-                                    val errN = sig.removePrefix("err").toIntOrNull()
-                                    StatusPill(if (errN == 1) "1 error" else "${sig.removePrefix("err")} errors", colors.errorContainer, colors.error)
+                                is GroupPill.Selected -> StatusPill("${pill.count} selected", surfaces.selection, selFg)
+                                GroupPill.Downloading -> StatusPill("Downloading", colors.primaryContainer, contrastOn(colors.primaryContainer, colors.onPrimaryContainer))
+                                is GroupPill.Errors -> {
+                                    StatusPill(if (pill.count == 1) "1 error" else "${pill.count} errors", colors.errorContainer, colors.error)
                                 }
                             }
                         }
@@ -1285,11 +1275,11 @@ private fun SongRow(
     val selFg = remember(surfaces.selection, surfaces.onSelection) { contrastOn(surfaces.selection, surfaces.onSelection) }
     val baseBg = if (depth > 0) surfaces.cardChild else surfaces.card
     val selT by animateFloatAsState(if (isSelected) 1f else 0f, motion.fastEffectsSpec(), label = "song sel")
-    val cardBg = if (selT == 0f) baseBg else if (selT == 1f) surfaces.selection else lerp(baseBg, surfaces.selection, selT)
-    val titleColor = if (selT == 0f) colors.onSurface else if (selT == 1f) selFg else lerp(colors.onSurface, selFg, selT)
+    val cardBg = lerp(baseBg, surfaces.selection, selT)
+    val titleColor = lerp(colors.onSurface, selFg, selT)
     val unSelStatusFg = if (t.state == State.PENDING) colors.onSurfaceVariant else badgeFg
     val selStatusFg = if (t.state == State.PENDING) selFg.copy(alpha = 0.8f) else contrastOn(surfaces.selection, badgeFg)
-    val statusColor = if (selT == 0f) unSelStatusFg else if (selT == 1f) selStatusFg else lerp(unSelStatusFg, selStatusFg, selT)
+    val statusColor = lerp(unSelStatusFg, selStatusFg, selT)
     val formattedTitle = remember(t.key, t.shownTitle, t.media?.number) { songTitle(t) }
 
     Box(modifier.fillMaxWidth().padding(start = (10 * depth).dp, top = topGap.coerceAtLeast(0.dp))) {
@@ -1306,8 +1296,8 @@ private fun SongRow(
             contentPadding = PaddingValues(start = 10.dp, top = 6.dp, end = 10.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             leadingContent = {
-                val bg = if (selT == 0f) badgeBg else if (selT == 1f) colors.primary else lerp(badgeBg, colors.primary, selT)
-                val fg = if (selT == 0f) badgeFg else if (selT == 1f) colors.onPrimary else lerp(badgeFg, colors.onPrimary, selT)
+                val bg = lerp(badgeBg, colors.primary, selT)
+                val fg = lerp(badgeFg, colors.onPrimary, selT)
                 val badgeState = if (isSelected) "sel" else t.state.name
                 Box(
                     Modifier
@@ -1370,21 +1360,22 @@ private fun SongRow(
                             SongLyricPill(formatLabel(t.lrcName, "LRC"), "LRC", t.lrcFacts)
                         }
                         if (instrumental) {
-                            SongMiniPill("Instrumental", tones.pinkContainer, tones.pink)
+                            StatusPill("Instrumental", tones.pinkContainer, tones.pink, compact = true)
                         }
                         if (t.byApp || t.voicesEdited) {
                             val markBg = colors.primary.copy(alpha = 0.12f)
                             val markFg = contrastOn(cardBg, colors.primary)
                             if (t.byApp) {
-                                SongMiniPill(
+                                StatusPill(
                                     "by app",
                                     markBg,
                                     markFg,
                                     modifier = Modifier.semantics { contentDescription = "Downloaded by TTML Studio" },
+                                    compact = true,
                                 )
                             }
                             if (t.voicesEdited) {
-                                SongEditPill(markBg, markFg)
+                                EditedPill(markBg, markFg, compact = true)
                             }
                         }
                     }
@@ -1451,34 +1442,19 @@ private fun songGroupShapes(segIdx: Int, segCount: Int, big: Dp, small: Dp): Lis
     }
 }
 
-@Composable
-private fun songPillHeight(): Dp = with(LocalDensity.current) { 16.sp.toDp() } + 4.dp
-
-@Composable
-private fun SongMiniPill(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
-    Surface(shape = CircleShape, color = container, modifier = modifier.height(songPillHeight())) {
-        Box(Modifier.padding(horizontal = 7.dp), contentAlignment = Alignment.Center) {
-            Text(
-                text,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                color = content,
-                maxLines = 1,
-            )
-        }
+private sealed interface GroupPill {
+    val kindKey: String get() = when (this) {
+        None -> ""
+        All -> "all"
+        is Selected -> "sel"
+        Downloading -> "dl"
+        is Errors -> "err"
     }
-}
-
-@Composable
-private fun SongEditPill(container: Color, content: Color, modifier: Modifier = Modifier) {
-    Surface(
-        shape = CircleShape,
-        color = container,
-        modifier = modifier.size(songPillHeight()).semantics { contentDescription = "Lyrics edited" },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = content, modifier = Modifier.size(12.dp))
-        }
-    }
+    data object None : GroupPill
+    data object All : GroupPill
+    data class Selected(val count: Int) : GroupPill
+    data object Downloading : GroupPill
+    data class Errors(val count: Int) : GroupPill
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -1493,23 +1469,14 @@ private fun SongLyricPill(format: String, kind: String, facts: Track.Facts?) {
     val initiallyLoaded = remember { facts != null }
 
     if (initiallyLoaded && sync != null) {
-        Surface(shape = CircleShape, color = targetBg, modifier = Modifier.height(songPillHeight())) {
-            Row(
-                Modifier.padding(horizontal = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = targetFg)
-                Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = targetFg.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 3.dp))
-                Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = targetFg.copy(alpha = 0.88f))
-            }
-        }
+        LyricPillBadge(format, sync, targetBg, targetFg, compact = true)
         return
     }
 
     val bg by animateColorAsState(targetBg, motion.fastEffectsSpec(), label = "lyric pill bg")
     val fg by animateColorAsState(targetFg, motion.fastEffectsSpec(), label = "lyric pill fg")
 
-    Surface(shape = CircleShape, color = bg, modifier = Modifier.height(songPillHeight())) {
+    Surface(shape = CircleShape, color = bg, modifier = Modifier.height(pillHeight(compact = true))) {
         Row(
             Modifier
                 .animateContentSize(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium))

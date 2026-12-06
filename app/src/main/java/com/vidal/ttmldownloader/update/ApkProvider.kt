@@ -2,7 +2,6 @@ package com.vidal.ttmldownloader.update
 
 import android.content.ContentProvider
 import android.content.ContentValues
-import android.content.Intent
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri

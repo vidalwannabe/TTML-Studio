@@ -12,7 +12,6 @@ import android.provider.DocumentsContract
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -20,12 +19,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -53,11 +51,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -74,6 +74,7 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -83,6 +84,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -113,7 +115,10 @@ import com.vidal.ttmldownloader.ui.settings.SettingsActivity
 import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
+import com.vidal.ttmldownloader.ui.theme.appVersionName
+import com.vidal.ttmldownloader.ui.theme.plural
 import com.vidal.ttmldownloader.ui.theme.prepareWindow
+import com.vidal.ttmldownloader.ui.theme.toast
 import com.vidal.ttmldownloader.update.ReleaseNotes
 import com.vidal.ttmldownloader.update.Updater
 import com.vidal.ttmldownloader.util.CrashLog
@@ -759,7 +764,7 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 deleting = false
                 if (isDestroyed) return@runOnUiThread
-                toast("Deleted ${plural(deleted, "lyrics file", "lyrics files")}" + if (failed > 0) ", $failed failed." else ".")
+                toast("Deleted ${nf.plural(deleted, "lyrics file", "lyrics files")}" + if (failed > 0) ", $failed failed." else ".")
                 rescan()
             }
         }.start()
@@ -801,12 +806,6 @@ class MainActivity : ComponentActivity() {
         query = target
     }
 
-    private fun versionName() = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: ""
-    } catch (_: Exception) {
-        ""
-    }
-
     @Suppress("DEPRECATION")
     private fun versionCode(): Long = try {
         val info = packageManager.getPackageInfo(packageName, 0)
@@ -823,7 +822,7 @@ class MainActivity : ComponentActivity() {
             prefs.edit().putLong("lastVersion", code).apply()
             return
         }
-        val version = versionName()
+        val version = appVersionName()
         val notes = ReleaseNotes.of(version)
         if (notes == null) {
             prefs.edit().putLong("lastVersion", code).apply()
@@ -831,10 +830,6 @@ class MainActivity : ComponentActivity() {
         }
         releaseNotesDialog = version to notes
     }
-
-    private fun plural(n: Int, one: String, many: String) = nf.format(n) + " " + if (n == 1) one else many
-
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     // ---------------------------------------------------------------- tela Compose
 
@@ -1030,28 +1025,45 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            AnimatedVisibility(
-                visible = showScrollToTop && !reportOpen && folders.isNotEmpty() && reportCat == null && lyricsPickTarget == null,
-                enter = fadeIn(tween(150)) + scaleIn(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), initialScale = 0.8f),
-                exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.8f),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = scrollTopBottom)
-                    .zIndex(2.5f),
-            ) {
-                Surface(
-                    onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        scrollUpRef?.invoke()
-                    },
-                    shape = CircleShape,
-                    color = colors.secondaryContainer,
-                    contentColor = colors.onSecondaryContainer,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.size(44.dp).semantics { contentDescription = "Scroll to top" },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(painterResource(R.drawable.ic_arrow_up), contentDescription = null, modifier = Modifier.size(22.dp))
+            val showTopBtn = showScrollToTop && !reportOpen && folders.isNotEmpty() && reportCat == null && lyricsPickTarget == null
+            val topBtnT by animateFloatAsState(
+                targetValue = if (showTopBtn) 1f else 0f,
+                animationSpec = if (showTopBtn) spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) else tween(120),
+                label = "scroll top visibility",
+            )
+            if (topBtnT > 0.002f || showTopBtn) {
+                val t = topBtnT.coerceIn(0f, 1f)
+                val s = 0.8f + 0.2f * t
+                val shadowT = ((t - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                    Surface(
+                        onClick = {
+                            if (!showTopBtn) return@Surface
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            scrollUpRef?.invoke()
+                        },
+                        shape = CircleShape,
+                        color = colors.secondaryContainer,
+                        contentColor = colors.onSecondaryContainer,
+                        shadowElevation = 0.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .zIndex(2.5f)
+                            .padding(bottom = scrollTopBottom)
+                            .size(44.dp)
+                            .graphicsLayer {
+                                scaleX = s
+                                scaleY = s
+                                alpha = t
+                                shadowElevation = (6.dp * shadowT).toPx()
+                                shape = CircleShape
+                                clip = false
+                            }
+                            .semantics { contentDescription = "Scroll to top" },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(painterResource(R.drawable.ic_arrow_up), contentDescription = null, modifier = Modifier.size(22.dp))
+                        }
                     }
                 }
             }
@@ -1207,15 +1219,15 @@ class MainActivity : ComponentActivity() {
                 onDismissRequest = { deleteDialog = null },
                 title = {
                     Text(
-                        if (d.selecting) "Delete ${plural(d.ttmlCount + d.lrcCount, "lyric", "lyrics")}?"
+                        if (d.selecting) "Delete ${nf.plural(d.ttmlCount + d.lrcCount, "lyric", "lyrics")}?"
                         else if (d.shownOnly) "Delete the lyrics shown?"
                         else "Delete all lyrics?",
                     )
                 },
                 text = {
                     Text(
-                        "This deletes ${plural(d.ttmlCount, "TTML file", "TTML files")} and ${plural(d.lrcCount, "LRC file", "LRC files")} " +
-                            (if (d.selecting) "of the selected lyrics. " else if (d.shownOnly) "of the ${plural(d.targets.size, "song", "songs")} shown. " else "from your music folders. ") +
+                        "This deletes ${nf.plural(d.ttmlCount, "TTML file", "TTML files")} and ${nf.plural(d.lrcCount, "LRC file", "LRC files")} " +
+                            (if (d.selecting) "of the selected lyrics. " else if (d.shownOnly) "of the ${nf.plural(d.targets.size, "song", "songs")} shown. " else "from your music folders. ") +
                             "Your music files stay. This can't be undone.",
                     )
                 },

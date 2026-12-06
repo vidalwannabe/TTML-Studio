@@ -25,47 +25,25 @@ class ZarzLyrics(
     fun fetch(trackId: Long, syllableOnly: Boolean = false): Result? {
         val variant = if (syllableOnly) "syllable" else "auto"
         val url = "https://api.zarz.moe/apple-music/lyrics?id=$trackId&v=2&variant=$variant"
-        var tries = 0
-        while (true) {
-            pace()
-            val con = Net.open(url)
-            con.setRequestProperty("User-Agent", userAgent)
-            con.connectTimeout = 20000
-            con.readTimeout = 30000
-            try {
-                when (val code = con.responseCode) {
-                    200 -> {
-                        val body = con.inputStream.use { String(it.readBytes(), Charsets.UTF_8) }
-                        return parseJson(body)
-                    }
-                    400, 404 -> return null
-                    429 -> {
-                        val errBody = runCatching { con.errorStream?.use { String(it.readBytes(), Charsets.UTF_8) } }.getOrNull()
-                        val retrySec = parseRetryAfterSec(con.getHeaderField("Retry-After"), errBody)
-                        if (tries == 0 && retrySec != null && retrySec in 1L..15L) {
-                            tries++
-                            Thread.sleep(retrySec * 1000L)
-                            continue
-                        }
-                        throw HttpStatusException(429, "Apple Music (Zarz) rate limit")
-                    }
-                    else -> throw HttpStatusException(code, "Apple Music (Zarz) returned HTTP $code")
-                }
-            } finally {
-                Net.release(con)
-            }
-        }
+        val bytes = Net.get(
+            url = url,
+            userAgent = userAgent,
+            label = "Apple Music (Zarz)",
+            pace = pace,
+            connectTimeoutMs = 20_000,
+            readTimeoutMs = 30_000,
+            max429Retries = 1,
+            extraNullCodes = setOf(400),
+            retryAfter = { con ->
+                val errBody = runCatching { con.errorStream?.use { String(it.readBytes(), Charsets.UTF_8) } }.getOrNull()
+                parseRetryAfterSec(con.getHeaderField("Retry-After"), errBody)?.takeIf { it in 1L..15L }
+            },
+        ) ?: return null
+        return parseJson(String(bytes, Charsets.UTF_8))
     }
 
     companion object {
-        fun defaultPacer(): () -> Unit {
-            var last = 0L
-            return {
-                val wait = 1050L - (System.currentTimeMillis() - last)
-                if (wait > 0L) Thread.sleep(wait)
-                last = System.currentTimeMillis()
-            }
-        }
+        fun defaultPacer(): () -> Unit = Net.pacer(1050L)
 
         private fun parseRetryAfterSec(header: String?, errBody: String?): Long? {
             header?.trim()?.toLongOrNull()?.let { return it }
@@ -77,16 +55,13 @@ class ZarzLyrics(
             }.getOrNull()
         }
 
-        private fun JSONObject.optStr(k: String): String? =
-            if (isNull(k)) null else optString(k).takeIf { it.isNotBlank() }
-
         fun parseJson(body: String): Result? {
             val o = JSONObject(body)
-            val ttml = o.optStr("ttmlContent") ?: return null
+            val ttml = o.optNonBlank("ttmlContent") ?: return null
             if (!ttml.contains("<tt")) return null
-            val syncType = o.optStr("syncType")
+            val syncType = o.optNonBlank("syncType")
             val ti = o.optJSONObject("trackInfo")
-            val isrc = ti?.optStr("isrc")
+            val isrc = ti?.optNonBlank("isrc")
             val ms = ti?.optLong("durationInMillis") ?: 0L
             val durationSec = if (ms > 0L) ms / 1000.0 else null
             return Result(ttml.toByteArray(Charsets.UTF_8), syncType, isrc, durationSec)

@@ -8,6 +8,11 @@ app/build/
 # Caminho do Android SDK nesta máquina
 local.properties
 
+# Assinatura de release
+keystore.properties
+*.jks
+*.keystore
+
 # IDEs
 .idea/
 *.iml

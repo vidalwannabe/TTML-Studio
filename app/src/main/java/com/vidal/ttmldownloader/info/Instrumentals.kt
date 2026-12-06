@@ -33,10 +33,7 @@ object Instrumentals {
         val changed = if (on) set.add(key(t)) else set.remove(key(t))
         if (!changed) return
         try {
-            val f = file(ctx)
-            val tmp = File(f.path + ".part")
-            tmp.writeText(set.joinToString("\n"))
-            tmp.renameTo(f)
+            com.vidal.ttmldownloader.util.SafeWrite.writeLocal(file(ctx)) { it.writeText(set.joinToString("\n")) }
         } catch (_: Exception) { }
     }
 }

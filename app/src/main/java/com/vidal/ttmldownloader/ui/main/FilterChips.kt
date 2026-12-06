@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
@@ -47,16 +46,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.model.Filter
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
+import com.vidal.ttmldownloader.ui.theme.rememberLastWhile
 import java.text.NumberFormat
 
 /**
@@ -93,11 +91,7 @@ internal fun FilterChipRows(
 
     val indexByKey = remember(filters) { filters.withIndex().associate { it.value.key to it.index } }
     val bottom = multi
-    var lastBottom by remember { mutableStateOf<List<Filter>>(emptyList()) }
-    SideEffect {
-        if (bottom.isNotEmpty()) lastBottom = bottom
-    }
-    val shownBottom = if (bottom.isNotEmpty()) bottom else lastBottom
+    val shownBottom = rememberLastWhile(bottom.isNotEmpty(), bottom)
 
     // Molas firmes sem passagem de alvo para respostas rápidas ao toque.
     // Row com horizontalScroll (sem reciclagem de LazyRow) evita glitches de animateContentSize/placement no fling rápido.
@@ -209,7 +203,6 @@ private fun ChipItem(
             iconColor = fg,
             selectedContainerColor = bg,
             selectedLabelColor = fg,
-            selectedLeadingIconColor = fg,
             selectedTrailingIconColor = fg,
         ),
         border = FilterChipDefaults.filterChipBorder(
@@ -220,9 +213,6 @@ private fun ChipItem(
             borderWidth = 1.dp,
             selectedBorderWidth = 1.dp,
         ),
-        leadingIcon = if (selected) {
-            { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(16.dp)) }
-        } else null,
         trailingIcon = if (loading) {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -180,15 +180,6 @@ class CoverLoader(context: Context, private val sizePx: Int) {
         } catch (_: Exception) { null }
     }
 
-    /**
-     * Esquece a capa de [key] (na memória e no disco), para ser lida de novo na próxima vez (o
-     * Android releu a música e a capa embutida pode ter mudado).
-     */
-    fun forget(key: String, coverId: String?) {
-        forgetLocked(key, coverId)
-        _version.update { it + 1 }
-    }
-
     /** Esquece várias capas de uma vez e emite apenas uma notificação para a interface. */
     fun forgetAll(items: Iterable<Pair<String, String?>>) {
         var any = false

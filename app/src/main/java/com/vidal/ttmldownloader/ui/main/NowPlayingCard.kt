@@ -2,7 +2,6 @@ package com.vidal.ttmldownloader.ui.main
 
 import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
-import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Spring
@@ -26,7 +25,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,7 +48,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +85,8 @@ import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.LocalAppTones
+import com.vidal.ttmldownloader.ui.theme.rememberLastWhile
+import com.vidal.ttmldownloader.ui.theme.toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -127,20 +126,15 @@ internal fun rememberNowPlayingCardState(
     LaunchedEffect(nowPlaying?.key) {
         if (nowPlaying != null && nowPlaying.key != dismissedKey) dismissedKey = null
     }
-    val wantShow = nowPlaying != null && nowPlaying.key != dismissedKey && matched != null
-    var lastNp by remember { mutableStateOf<NowPlayingTrack?>(null) }
-    var lastMatch by remember { mutableStateOf<Track?>(null) }
-    SideEffect {
-        if (wantShow) {
-            lastNp = nowPlaying
-            lastMatch = matched
-        } else if (nowPlaying != null && matched == null) {
-            lastNp = null
-            lastMatch = null
-        }
-    }
-    val activeNp = if (wantShow) nowPlaying else lastNp
-    val activeMatch = if (wantShow) matched else lastMatch
+    val m = matched
+    val wantShow = nowPlaying != null && nowPlaying.key != dismissedKey && m != null
+    val activePair = rememberLastWhile(
+        visible = wantShow,
+        value = if (wantShow) nowPlaying to m else null,
+        clear = nowPlaying != null && m == null,
+    )
+    val activeNp = activePair?.first
+    val activeMatch = activePair?.second
     var nullExpired by remember(nowPlaying?.key) { mutableStateOf(false) }
     // Espera 1,5 s antes de esconder quando o player passa um instante sem faixa
     LaunchedEffect(nowPlaying == null) {
@@ -360,7 +354,7 @@ private fun NowPlayingActions(
             onClick = {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 if (!NowPlaying.openPlayer(context, np)) {
-                    Toast.makeText(context, "Couldn't open player.", Toast.LENGTH_SHORT).show()
+                    context.toast("Couldn't open player.")
                 }
             },
             shapes = IconButtonDefaults.shapes(
@@ -585,9 +579,9 @@ internal fun syncLabel(facts: Track.Facts?, kind: String): String? = when {
 }
 
 @Composable
-private fun pillHeight(): Dp = with(LocalDensity.current) {
-    MaterialTheme.typography.labelMedium.lineHeight.toDp()
-} + 8.dp
+internal fun pillHeight(compact: Boolean = false): Dp = with(LocalDensity.current) {
+    (if (compact) 16.sp else MaterialTheme.typography.labelMedium.lineHeight).toDp()
+} + if (compact) 4.dp else 8.dp
 
 @Composable
 private fun PlayerIconPill(icon: Bitmap, contentDescription: String?, size: Dp) {
@@ -602,12 +596,12 @@ private fun PlayerIconPill(icon: Bitmap, contentDescription: String?, size: Dp) 
 }
 
 @Composable
-internal fun StatusPill(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
-    Surface(shape = CircleShape, color = container, modifier = modifier.height(pillHeight())) {
-        Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+internal fun StatusPill(text: String, container: Color, content: Color, modifier: Modifier = Modifier, compact: Boolean = false) {
+    Surface(shape = CircleShape, color = container, modifier = modifier.height(pillHeight(compact))) {
+        Box(Modifier.padding(horizontal = if (compact) 7.dp else 8.dp), contentAlignment = Alignment.Center) {
             Text(
                 text,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = if (compact) 11.5.sp else 12.5.sp, fontWeight = FontWeight.Medium),
                 color = content,
                 maxLines = 1,
             )
@@ -616,23 +610,23 @@ internal fun StatusPill(text: String, container: Color, content: Color, modifier
 }
 
 @Composable
-internal fun EditedPill(container: Color, content: Color, modifier: Modifier = Modifier) {
+internal fun EditedPill(container: Color, content: Color, modifier: Modifier = Modifier, compact: Boolean = false) {
     Surface(
         shape = CircleShape,
         color = container,
-        modifier = modifier.size(pillHeight()).semantics { contentDescription = "Lyrics edited" },
+        modifier = modifier.size(pillHeight(compact)).semantics { contentDescription = "Lyrics edited" },
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = content, modifier = Modifier.size(13.dp))
+            Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = content, modifier = Modifier.size(if (compact) 12.dp else 13.dp))
         }
     }
 }
 
 @Composable
-internal fun LyricPillBadge(format: String, sync: String?, container: Color, content: Color) {
-    val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
-    Surface(shape = CircleShape, color = container, modifier = Modifier.height(pillHeight())) {
-        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+internal fun LyricPillBadge(format: String, sync: String?, container: Color, content: Color, compact: Boolean = false) {
+    val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = if (compact) 11.5.sp else 12.5.sp)
+    Surface(shape = CircleShape, color = container, modifier = Modifier.height(pillHeight(compact))) {
+        Row(Modifier.padding(horizontal = if (compact) 7.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content, maxLines = 1)
             if (sync != null) {
                 Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 3.dp))

@@ -1,6 +1,6 @@
 package com.vidal.ttmldownloader.net
 
-import java.io.IOException
+import com.vidal.ttmldownloader.lyrics.LyricsText
 import java.net.URLEncoder
 import kotlin.math.abs
 import org.json.JSONObject
@@ -31,32 +31,17 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
     }
 
     private fun request(q: String): List<Hit> {
-        var tries = 0
-        while (true) {
-            pace()
-            val con = Net.open("https://lrc.red/search.json?q=" + URLEncoder.encode(q, "UTF-8"))
-            con.setRequestProperty("User-Agent", userAgent)
-            con.connectTimeout = 30000; con.readTimeout = 60000
-            try {
-                when (val code = con.responseCode) {
-                    200 -> return parse(con.inputStream.use { String(it.readBytes(), Charsets.UTF_8) })
-                    404 -> return emptyList()
-                    429 -> {
-                        if (++tries > 3) throw HttpStatusException(429, "lrc.red search rate limit")
-                        val s = (con.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 60L).coerceIn(1L, 120L)
-                        Thread.sleep(s * 1000L)
-                    }
-                    else -> throw HttpStatusException(code, "lrc.red search returned HTTP $code")
-                }
-            } finally {
-                Net.release(con)
-            }
-        }
+        val bytes = Net.get(
+            url = "https://lrc.red/search.json?q=" + URLEncoder.encode(q, "UTF-8"),
+            userAgent = userAgent,
+            label = "lrc.red search",
+            pace = pace,
+        ) ?: return emptyList()
+        return parse(String(bytes, Charsets.UTF_8))
     }
 
     companion object {
         const val MAX_DIFF = 2.0
-        private val MARKS = Regex("\\p{M}")
         private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]")
         private val ARTIST_TOKENS = Regex("""\s*(?:,|;|&|\bfeat\.?|\bft\.?|\bwith\b)\s*""", RegexOption.IGNORE_CASE)
 
@@ -71,7 +56,7 @@ class LrcRedSearch(private val userAgent: String, private val pace: () -> Unit =
         }
 
         internal fun norm(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
-            .replace(MARKS, "").replace("&", "and").replace(NON_ALNUM, "")
+            .replace(LyricsText.MARKS, "").replace("&", "and").replace(NON_ALNUM, "")
 
         private fun artistParts(s: String): Set<String> {
             val out = mutableSetOf<String>()

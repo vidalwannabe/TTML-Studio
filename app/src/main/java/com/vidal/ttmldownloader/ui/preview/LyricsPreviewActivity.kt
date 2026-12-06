@@ -12,7 +12,6 @@ import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -47,7 +46,6 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -92,12 +90,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -130,6 +125,9 @@ import com.vidal.ttmldownloader.ui.UpdateDialog
 import com.vidal.ttmldownloader.ui.main.CoverAlignedTextLayout
 import com.vidal.ttmldownloader.ui.main.ProgressPanel
 import com.vidal.ttmldownloader.ui.main.RoundReportContent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.AppTheme
 import com.vidal.ttmldownloader.ui.theme.Appearance
@@ -138,6 +136,8 @@ import com.vidal.ttmldownloader.ui.theme.LocalAppTones
 import com.vidal.ttmldownloader.ui.theme.CleanDownloadButton
 import com.vidal.ttmldownloader.ui.theme.groupItemShapes
 import com.vidal.ttmldownloader.ui.theme.prepareWindow
+import com.vidal.ttmldownloader.ui.theme.rememberLastWhile
+import com.vidal.ttmldownloader.ui.theme.toast
 import com.vidal.ttmldownloader.update.Updater
 import com.vidal.ttmldownloader.util.SafeWrite
 import java.text.NumberFormat
@@ -201,7 +201,6 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var followed by mutableStateOf<NowPlayingTrack?>(null)
     private var npStarted = false
     private var toggleGraceUntil = 0L
-    private val npListener: (NowPlayingTrack?) -> Unit = { onPlayerChanged(it) }
 
     /** Linhas da letra e cada uma já separada em partes (vocal principal, de fundo, extras). */
     private var lines by mutableStateOf<List<LyricsTimeline.Line>>(emptyList())
@@ -223,9 +222,6 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var current by mutableIntStateOf(-2)
     /** Todas as linhas ativas no instante atual (inclui sobrepostas de duetos, grupos e backing vocals). */
     private var activeLines by mutableStateOf<Set<Int>>(emptySet())
-    /** Palavras já cantadas por linha (sem a animação); [wordPositions] guarda a posição de cada linha. */
-    private val sungCounts = HashMap<Int, Int>()
-    private var wordPositions by mutableStateOf<Map<Int, Long>>(emptyMap())
     /** Com a animação: quanto de cada palavra de cada linha ativa já foi cantado (0 a 1). Lido só no desenho. */
     private var fills by mutableStateOf<Map<Int, FloatArray>>(emptyMap())
     private var playing by mutableStateOf(false)
@@ -345,8 +341,6 @@ class LyricsPreviewActivity : ComponentActivity() {
         val initLyricsId = lyricsId
         val initLyricsName = lyricsName
         val initDirId = dirId
-        val startAt = intent.getLongExtra("startAt", -1L)
-        val autoPlay = intent.getBooleanExtra("autoPlay", false)
         cleanDownloadEnabled = prefs.getBoolean("smartReplace", false)
         // Título do nome do arquivo até a tag chegar ([loadTagTitle])
         title = intent.getStringExtra("title") ?: ""
@@ -360,6 +354,11 @@ class LyricsPreviewActivity : ComponentActivity() {
             val rp = RemotePlayback(followed!!.controller!!)
             playback = rp
             duration = rp.duration()
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    NowPlaying.state.collect { onPlayerChanged(it) }
+                }
+            }
         }
 
         // Lê a letra e prepara o MediaPlayer em segundo plano para nunca travar a thread principal
@@ -410,9 +409,6 @@ class LyricsPreviewActivity : ComponentActivity() {
                 if (!follow) {
                     playback = localPb
                     duration = localPb?.duration() ?: 0L
-                    // Reaberta com a letra nova: a música continua do mesmo ponto
-                    if (startAt > 0) localPb?.seekTo(startAt)
-                    if (autoPlay && resumedNow && localPb?.isPlaying() == false) togglePlay(haptic = false)
                     if (localPb == null) timeText = "Can't play this file"
                 }
                 update()
@@ -471,7 +467,6 @@ class LyricsPreviewActivity : ComponentActivity() {
             }
             return
         }
-        NowPlaying.removeListener(npListener)
         if (t != null) {
             startActivity(intent(this, t, follow = true).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
         }
@@ -508,7 +503,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     // ---------------------------------------------------------------- letra
 
     /** O que a tela precisa saber da letra aberta ([readLyrics]). */
-    private class Loaded(
+    private data class Loaded(
         val hasFile: Boolean, val text: String?, val isTtml: Boolean, val synced: Boolean,
         val words: Boolean, val unreadable: Boolean, val kind: String, val format: String,
         val lines: List<LyricsTimeline.Line>,
@@ -585,8 +580,6 @@ class LyricsPreviewActivity : ComponentActivity() {
         current = -2
         scrollLine = -2
         activeLines = emptySet()
-        sungCounts.clear()
-        wordPositions = emptyMap()
         fills = emptyMap()
     }
 
@@ -683,7 +676,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             }
         }
         if (blockedFirstLrcBg) {
-            Toast.makeText(this, "The first line of an LRC can't be a background vocal", Toast.LENGTH_SHORT).show()
+            toast("The first line of an LRC can't be a background vocal")
         }
         if (nextMain == voiceEdits && nextBg == bgVoiceEdits) return
         pushUndoSnapshot()
@@ -790,10 +783,6 @@ class LyricsPreviewActivity : ComponentActivity() {
         if (nextActive != activeLines) activeLines = nextActive
         if (nextActive.isEmpty()) {
             if (fills.isNotEmpty()) fills = emptyMap()
-            if (wordPositions.isNotEmpty()) {
-                sungCounts.clear()
-                wordPositions = emptyMap()
-            }
             return
         }
         if (animate) {
@@ -803,23 +792,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     if (line.words.isNotEmpty()) put(k, fillsOf(line, pos))
                 }
             }
-            return
         }
-        val nextPositions = HashMap<Int, Long>(nextActive.size)
-        for (k in wordPositions.keys) if (k in nextActive) nextPositions[k] = wordPositions[k]!!
-        var changed = nextPositions.size != wordPositions.size
-        sungCounts.keys.retainAll(nextActive)
-        for (k in nextActive) {
-            val line = lines.getOrNull(k) ?: continue
-            if (line.words.isEmpty()) continue
-            val s = line.words.count { it.startMs <= pos }
-            if (sungCounts[k] != s || k !in nextPositions) {
-                sungCounts[k] = s
-                nextPositions[k] = pos
-                changed = true
-            }
-        }
-        if (changed) wordPositions = nextPositions
     }
 
     /**
@@ -929,12 +902,12 @@ class LyricsPreviewActivity : ComponentActivity() {
                 if (out == null || id == null) {
                     saving = false
                     saveWaving = false
-                    Toast.makeText(appCtx, "Not saved: $error", Toast.LENGTH_LONG).show()
+                    appCtx.toast("Not saved: $error")
                     return@post
                 }
                 // Atualiza a lista mesmo se o usuário já tiver voltado para a home
                 updateTrackId(id, out)
-                Toast.makeText(appCtx, if (edits.isNotEmpty() || bgEdits.isNotEmpty()) "Lyrics saved" else "Timing saved", Toast.LENGTH_SHORT).show()
+                appCtx.toast(if (edits.isNotEmpty() || bgEdits.isNotEmpty()) "Lyrics saved" else "Timing saved")
                 if (isDestroyed) {
                     saving = false
                     saveWaving = false
@@ -946,7 +919,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 rawText = out
                 val newLines = try { LyricsTimeline.parseText(fileName, out) } catch (_: Exception) { lines }
                 loaded?.let { cur ->
-                    loaded = Loaded(cur.hasFile, out, cur.isTtml, cur.synced, cur.words, cur.unreadable, cur.kind, cur.format, newLines, out, cur.shiftName, cur.animate)
+                    loaded = cur.copy(text = out, lines = newLines, rawText = out)
                 }
                 showLines(newLines)
                 // Atualiza destaque imediatamente no mesmo frame para evitar flick (linhas piscando cinza)
@@ -981,7 +954,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         deleting = true
         val appCtx = applicationContext
         val deletedId = lyricsId
-        val key = (intent.getStringExtra("tree") ?: "") + "|" + audioId
+        val key = "$tree|$audioId"
         val curAudioName = audioName
         val audioUri = DocumentsContract.buildDocumentUriUsingTree(tree, audioId)
         val uri = DocumentsContract.buildDocumentUriUsingTree(tree, deletedId)
@@ -1021,7 +994,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     deleting = false
                     return@runOnUiThread
                 }
-                Toast.makeText(appCtx, "Lyrics deleted", Toast.LENGTH_SHORT).show()
+                appCtx.toast("Lyrics deleted")
                 voiceEditorOpen = false
                 following = true
                 voiceEdits = emptyMap()
@@ -1054,7 +1027,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         if (!prefs.getBoolean("lrcred", true) && !prefs.getBoolean("zarz", true) && !prefs.getBoolean("lrclib", true)) {
             toast("All lyrics sources are off. Turn on at least one of them in Settings."); return null
         }
-        val key = (intent.getStringExtra("tree") ?: "") + "|" + audioId
+        val key = "$tree|$audioId"
         return Job.tracksSnapshot().firstOrNull { it.key == key } ?: run {
             toast("Couldn't find this song. Go back, tap Rescan and try again.")
             null
@@ -1141,12 +1114,11 @@ class LyricsPreviewActivity : ComponentActivity() {
      * fechar a Activity nem apagar a letra atual se a releitura falhar.
      */
     private fun applyNew(t: Track) {
-        val next = intent(this, t, follow)
-        val newLyricsId = next.getStringExtra("lyrics") ?: ""
+        val newLyricsId = t.ttmlId ?: t.lrcId ?: ""
         if (newLyricsId.isEmpty()) return
-        val newLyricsName = next.getStringExtra("lyricsName") ?: ""
-        val newDirId = next.getStringExtra("dir")
-        val audioName = next.getStringExtra("audioName") ?: ""
+        val newLyricsName = if (newLyricsId == t.ttmlId) t.ttmlFile else t.lrcFile
+        val newDirId = t.dirId
+        val audioName = t.name
         val audio = DocumentsContract.buildDocumentUriUsingTree(tree, audioId)
         Thread {
             var info = readLyrics(audio, newLyricsId, newLyricsName, newDirId, audioName)
@@ -1164,13 +1136,11 @@ class LyricsPreviewActivity : ComponentActivity() {
                     return@post
                 }
                 swapping = true
-                pendingSwap = PendingSwap(next, newLyricsId, newLyricsName, newDirId, finalInfo, finalInfo.lines)
+                pendingSwap = PendingSwap(intent(this@LyricsPreviewActivity, t, follow), newLyricsId, newLyricsName, newDirId, finalInfo, finalInfo.lines)
                 swapRequest++
             }
         }.start()
     }
-
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     // ---------------------------------------------------------------- ciclo de vida
 
@@ -1197,7 +1167,6 @@ class LyricsPreviewActivity : ComponentActivity() {
         super.onStart()
         Updater.onScreenStart(this)
         if (follow) {
-            NowPlaying.addListener(npListener)
             npStarted = NowPlaying.start(this)
         }
     }
@@ -1205,12 +1174,9 @@ class LyricsPreviewActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         Updater.onScreenStop(this)
-        if (follow) {
-            NowPlaying.removeListener(npListener)
-            if (npStarted) {
-                npStarted = false
-                NowPlaying.stop()
-            }
+        if (follow && npStarted) {
+            npStarted = false
+            NowPlaying.stop()
         }
     }
 
@@ -1229,12 +1195,9 @@ class LyricsPreviewActivity : ComponentActivity() {
         val pb = playback
         playback = null
         if (pb != null) Thread { try { pb.release() } catch (_: Exception) { } }.start()
-        if (follow) {
-            NowPlaying.removeListener(npListener)
-            if (npStarted) {
-                npStarted = false
-                NowPlaying.stop()
-            }
+        if (follow && npStarted) {
+            npStarted = false
+            NowPlaying.stop()
         }
     }
 
@@ -1996,8 +1959,6 @@ class LyricsPreviewActivity : ComponentActivity() {
         LyricsVoiceEdit.VoiceTag.NONE -> "—"
     }
 
-    private fun voiceBarLabel(tag: LyricsVoiceEdit.VoiceTag): String = voiceTagLabel(tag)
-
     @Composable
     private fun VoiceTagCircle(tag: LyricsVoiceEdit.VoiceTag, onClick: () -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) {
         val (bg, fg) = voiceTagColors(tag)
@@ -2078,11 +2039,6 @@ class LyricsPreviewActivity : ComponentActivity() {
             !prevFillNow && fillNow -> upcoming
             else -> baseAnim.value
         }
-        // Por palavra, sem a animação: só lê wordPositions quando esta linha está ativa (evita recompor todas as linhas)
-        val lineWordPos = if (isNow && !animate && l.words.isNotEmpty()) wordPositions[i] else null
-        val wordColor: ((Int) -> Color)? = if (isNow && !animate && l.words.isNotEmpty() && lineWordPos != null) {
-            { k -> if (l.words[k].startMs <= lineWordPos) colors.primary else upcoming }
-        } else null
         if (l.isGap) {
             Text(" ", style = TextStyle(fontSize = 4.sp), modifier = Modifier.fillMaxWidth())
             return
@@ -2095,7 +2051,6 @@ class LyricsPreviewActivity : ComponentActivity() {
         // Tamanho fixo de texto: a redução no editor usa escala na GPU sem refazer quebras de linha (zero flick)
         val baseSp = 22f
         val style = MaterialTheme.typography.headlineSmall.copy(fontSize = baseSp.sp, fontWeight = FontWeight.Bold, lineHeight = 1.3.em)
-        val wordKey = if (wordColor != null) lineWordPos else null
         val tagWidth = 26.dp * editProgress
         val tagGap = 8.dp * editProgress
         val showTag = editProgress > 0f
@@ -2200,12 +2155,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         if (showTag) Spacer(Modifier.width(tagGap))
                         TagSlot()
                     }
-                    LyricsTimeline.Side.CENTER -> {
-                        TagSlot()
-                        if (showTag) Spacer(Modifier.width(tagGap))
-                        body(scaledMod, fillWidth)
-                    }
-                    LyricsTimeline.Side.LEFT -> {
+                    LyricsTimeline.Side.CENTER, LyricsTimeline.Side.LEFT -> {
                         TagSlot()
                         if (showTag) Spacer(Modifier.width(tagGap))
                         body(scaledMod, fillWidth)
@@ -2231,7 +2181,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     vPad = 8.dp,
                 ) { mod, fillW ->
                     Column(mod) {
-                        KaraokeText(i, mainPart, mainStyle, base, wordColor, wordKey, if (fillNow) colors.primary else null, dim = m.mainIsBg, fillWidth = fillW)
+                        KaraokeText(i, mainPart, mainStyle, base, if (fillNow) colors.primary else null, dim = m.mainIsBg, fillWidth = fillW)
                         for (extra in m.extras) {
                             Text(
                                 extra.text, style = style.copy(fontSize = (baseSp * 0.7f).sp), color = colors.onSurfaceVariant.copy(alpha = 0.85f),
@@ -2260,7 +2210,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     vPad = lerp(6.dp, 8.dp, editProgress),
                 ) { mod, fillW ->
                     Column(mod) {
-                        KaraokeText(i, bgPart, bgStyle, base, wordColor, wordKey, if (fillNow) colors.primary else null, dim = !bgIsPromoted, fillWidth = fillW)
+                        KaraokeText(i, bgPart, bgStyle, base, if (fillNow) colors.primary else null, dim = !bgIsPromoted, fillWidth = fillW)
                         if (standaloneBg) {
                             for (extra in m.extras) {
                                 Text(
@@ -2282,17 +2232,11 @@ class LyricsPreviewActivity : ComponentActivity() {
      * vocal de fundo ([dim]) fica mais fraco nas duas camadas.
      */
     @Composable
-    private fun KaraokeText(lineIndex: Int, part: Part, style: TextStyle, base: Color, wordColor: ((Int) -> Color)?, wordKey: Long?, fill: Color?, dim: Boolean, fillWidth: Boolean = true) {
+    private fun KaraokeText(lineIndex: Int, part: Part, style: TextStyle, base: Color, fill: Color?, dim: Boolean, fillWidth: Boolean = true) {
         val fade = if (dim) 0.6f else 1f
-        val text = remember(part, base, wordKey, dim) {
-            buildAnnotatedString {
-                append(part.text)
-                if (wordColor != null) for ((k, r) in part.ranges) addStyle(SpanStyle(color = wordColor(k).let { it.copy(alpha = it.alpha * fade) }), r[0], r[1])
-            }
-        }
         var layout by remember(part.text) { mutableStateOf<TextLayoutResult?>(null) }
         Text(
-            text,
+            part.text,
             style = style,
             color = base.copy(alpha = base.alpha * fade),
             textAlign = part.side.align(),
@@ -2301,7 +2245,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 drawContent()
                 val tl = layout ?: return@drawWithContent
                 val tlLen = tl.layoutInput.text.length
-                if (tlLen == 0 || tl.layoutInput.text.text != text.text) return@drawWithContent
+                if (tlLen == 0 || tl.layoutInput.text.text != part.text) return@drawWithContent
                 val f = fills[lineIndex] ?: return@drawWithContent
                 val n = minOf(part.text.length, tlLen)
                 for ((k, r) in part.ranges) {
@@ -2366,12 +2310,8 @@ class LyricsPreviewActivity : ComponentActivity() {
             voiceEditorOpen && hasFileNow && shiftName != null -> BottomSlot.TIMING
             else -> BottomSlot.NONE
         }
-        var lastSlot by remember { mutableStateOf(BottomSlot.TIMING) }
-        SideEffect {
-            if (bottomSlot != BottomSlot.NONE) lastSlot = bottomSlot
-        }
-        val shownSlot = if (bottomSlot != BottomSlot.NONE) bottomSlot else lastSlot
         val showTopCard = bottomSlot != BottomSlot.NONE
+        val shownSlot = rememberLastWhile(showTopCard, if (showTopCard) bottomSlot else BottomSlot.TIMING)
 
         val view = LocalView.current
         val editLocked = saving || deleting
@@ -2885,7 +2825,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
-                                    voiceBarLabel(tag),
+                                    voiceTagLabel(tag),
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                                     color = fg,
                                     maxLines = 1,

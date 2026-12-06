@@ -3,22 +3,58 @@ package com.vidal.ttmldownloader.util
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
+import java.io.File
 import java.io.OutputStream
 
 /** Gravação segura de arquivos numa pasta (usada pelo download e pelo ajuste de tempo da prévia). */
 object SafeWrite {
 
+    data class DocChild(val id: String, val name: String, val isDir: Boolean, val mtime: Long)
+
     private fun doc(tree: Uri, id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
 
-    /** Nomes e ids dos arquivos da pasta. */
-    private fun children(resolver: ContentResolver, tree: Uri, dirId: String): Map<String, String> {
-        val out = mutableMapOf<String, String>()
-        val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-        resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirId), cols, null, null, null)?.use { c ->
-            while (c.moveToNext()) out[c.getString(1) ?: continue] = c.getString(0)
+    fun listChildren(resolver: ContentResolver, tree: Uri, dirId: String): List<DocChild> {
+        val cols = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+        val cursor = resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirId), cols, null, null, null)
+            ?: throw java.io.IOException("can't open folder")
+        val out = mutableListOf<DocChild>()
+        cursor.use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(1) ?: continue
+                out += DocChild(
+                    c.getString(0),
+                    name,
+                    c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
+                    if (c.isNull(3)) 0L else c.getLong(3),
+                )
+            }
         }
         return out
     }
+
+    /** Grava um arquivo local via `<caminho>.part` e troca atomicamente ao concluir. */
+    fun writeLocal(file: File, write: (File) -> Unit) {
+        val tmp = File(file.path + ".part")
+        try {
+            write(tmp)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    /** Nomes e ids dos arquivos da pasta. */
+    private fun children(resolver: ContentResolver, tree: Uri, dirId: String): Map<String, String> =
+        runCatching { listChildren(resolver, tree, dirId).associate { it.name to it.id } }.getOrDefault(emptyMap())
 
     /** Apaga da pasta os arquivos com estes nomes, se existirem (temporários de uma gravação interrompida). */
     fun cleanup(resolver: ContentResolver, tree: Uri, dirId: String, names: List<String>) {

@@ -19,14 +19,11 @@ class TtmlInfo(
     val voiceScore get() = voices.size + if (hasBg) 1 else 0
 
     companion object {
-        private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*"[^"]*")*)\s*(/?)>""")
         private val BEGIN = Regex("""\bbegin="([^"]+)"""")
         private val AGENT = Regex("""\bttm:agent="([^"]+)"""")
         private val ROLE = Regex("""\bttm:role="([^"]+)"""")
         private val TIMING = Regex("""\b(?:lrc|itunes):timing="(\w+)"""")
-        private val SPACES = Regex("\\s+")
         private val P_BLOCK = Regex("""<p\b[^>]*?(?<!/)>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
-        private val NUM_ENTITY = Regex("""&#(?:x([0-9a-fA-F]+)|(\d+));""")
 
         fun of(text: String): TtmlInfo {
             val isAbsolute = TtmlStandard.layout(text) == TtmlStandard.Layout.ABSOLUTE
@@ -43,7 +40,7 @@ class TtmlInfo(
             var pFirstWord: Double? = null
             val pText = StringBuilder()
             var last = 0
-            for (m in TAG.scan(text)) {
+            for (m in LyricsText.TAG.scan(text)) {
                 val top = stack.last()
                 if (inP && !top.extra && !top.bg) pText.append(text, last, m.range.first)
                 last = m.range.last + 1
@@ -52,7 +49,7 @@ class TtmlInfo(
                 if (closing.isNotEmpty()) {
                     if (local == "p" && inP) {
                         inP = false
-                        val line = unescape(pText.toString()).replace(SPACES, " ").trim()
+                        val line = unescape(pText.toString()).replace(LyricsText.WS, " ").trim()
                         val effectiveStart = if (pHasTime) pStart else pFirstWord
                         if (effectiveStart != null && line.isNotEmpty()) starts += line to effectiveStart
                     }
@@ -100,7 +97,7 @@ class TtmlInfo(
             val sb = StringBuilder(xml.length)
             var extraDepth = 0
             var last = 0
-            for (m in TAG.scan(xml)) {
+            for (m in LyricsText.TAG.scan(xml)) {
                 if (extraDepth == 0) sb.append(xml, last, m.range.first)
                 last = m.range.last + 1
                 val (closing, name, attrs, self) = m.destructured
@@ -123,7 +120,7 @@ class TtmlInfo(
 
         fun unescape(s: String): String {
             var out = s
-            if ("&#" in out) out = NUM_ENTITY.replaceEach(out) { m ->
+            if ("&#" in out) out = LyricsText.NUM_ENTITY.replaceEach(out) { m ->
                 val code = m.groupValues[1].takeIf { it.isNotEmpty() }?.toIntOrNull(16) ?: m.groupValues[2].toIntOrNull() ?: return@replaceEach m.value
                 if (Character.isValidCodePoint(code)) String(Character.toChars(code)) else m.value
             }

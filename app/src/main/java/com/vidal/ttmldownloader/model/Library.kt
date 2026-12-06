@@ -1,5 +1,7 @@
 package com.vidal.ttmldownloader.model
 
+import com.vidal.ttmldownloader.lyrics.Sync
+
 /**
  * Filtro, ordenação, agrupamento (por pastas ou pelas tags de artista/álbum), busca com ranking,
  * seleção e contagens dos chips da biblioteca, sem dependência de interface.
@@ -194,7 +196,6 @@ class Library {
         refreshSnapLocked()
     }
 
-    fun keyOf(t: Track) = t.key
     fun selectedTracks(all: List<Track>) = orderedTracks(all).filter { it.key in selected }
     fun visibleTracks(all: List<Track>) = orderedTracks(all).filter { matches(it) }
 
@@ -222,11 +223,6 @@ class Library {
         return true
     }
 
-    fun selectSingle(t: Track) {
-        selected.clear()
-        selected += t.key
-    }
-
     fun selectAllVisible(all: List<Track>) {
         all.filter { matches(it) }.forEach { selected += it.key }
     }
@@ -249,7 +245,6 @@ class Library {
         else shown.forEach { selected += it.key }
     }
 
-    fun matchesQuery(t: Track): Boolean = synchronized(lock) { matchesQueryLocked(t) }
     fun matches(t: Track): Boolean = synchronized(lock) { matchesLocked(t) }
 
     private fun matchesQueryLocked(t: Track) = normQuery.isEmpty() || t.searchText.contains(normQuery)
@@ -420,50 +415,52 @@ class Library {
     /** Álbuns de um artista na pesquisa: os que têm o termo no nome primeiro. */
     private fun albumRanked(albums: List<Map.Entry<String, List<Track>>>) =
         if (normQuery.isEmpty()) albums else albums.sortedBy { if (it.value.first().albumSort.contains(normQuery)) 0 else 1 }
+}
 
-    fun buildRows(all: List<Track>): List<Row> = synchronized(lock) {
-        regroup(all)
-        val out = mutableListOf<Row>()
-        fun albums(groups: List<Map.Entry<String, List<Track>>>, depth: Int, parent: String?) {
-            for ((key, group) in groups) {
-                val shown = group.filter { matchesLocked(it) }
-                if (shown.isEmpty()) continue
-                val open = isOpen(key)
-                out += Row.Group(key, group, depth, false, parent, shown, open)
-                if (open) shown.forEach { out += Row.Song(it, depth + 1, key, parent) }
-            }
-        }
-        if (byTags) {
-            for ((artist, albumsInside) in searchRanked()) {
-                val (key, group) = artist
-                val shown = group.filter { matchesLocked(it) }
-                if (shown.isEmpty()) continue
-                val open = isOpen(key)
-                out += Row.Group(key, group, 0, true, null, shown, open)
-                if (open) albums(albumRanked(albumsInside), 1, key)
-            }
-        } else albums(albumGroups, 0, null)
-        out
+/**
+ * Filtro da lista. All, With lyrics, Missing e Instrumental valem um por vez ([exclusive]); os
+ * outros podem ser escolhidos juntos: os do mesmo [group] somam (TTML ou LRC) e grupos diferentes
+ * se cruzam (TTML e Word = os TTML com tempo por palavra).
+ * [slow]: depende de abrir as letras ([TrackInfoReader]); até a leitura terminar, o chip mostra um
+ * indicador de carregamento. [hideEmpty]: o chip some quando não há nenhuma música.
+ */
+class Filter(val key: String, val label: String, val slow: Boolean = false, val hideEmpty: Boolean = false, val group: String = key, val test: (Track) -> Boolean) {
+    /** All, With lyrics, Missing e Instrumental: um por vez, sem combinar com os outros. */
+    val exclusive get() = key == "all" || key == "with" || key == "missing" || key == "instrumental"
+
+    companion object {
+        val ALL = Filter("all", "All") { true }
+        val WITH = Filter("with", "With lyrics", hideEmpty = true) { it.hasLyrics }
+        val WITHOUT = Filter("missing", "Missing", hideEmpty = true) { !it.hasLyrics }
+        val ERRORS = Filter("errors", "Errors", hideEmpty = true) { it.state == State.ERROR }
+        /** Sem letra e instrumental no LRCLIB (a mesma regra da pill rosa da lista). */
+        val INSTRUMENTAL = Filter("instrumental", "Instrumental", hideEmpty = true) { !it.hasLyrics && (it.instrumental || it.state == State.INSTRUMENTAL) }
+        val TTML = Filter("ttml", "TTML", hideEmpty = true, group = "format") { it.ttmlId != null }
+        val LRC = Filter("lrc", "LRC", hideEmpty = true, group = "format") { it.lrcId != null }
+        val EMBEDDED = Filter("embedded", "Embedded", slow = true, hideEmpty = true, group = "format") { it.embeddedChecked && it.hasEmbedded }
+        val WORD = Filter("word", "Word", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.WORD }
+        val LINE = Filter("line", "Line", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.LINE }
+        val PLAIN = Filter("plain", "Plain", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && !it.unknownFormat && it.lyricSync == Sync.NONE }
+        val UNKNOWN = Filter("unknown", "Unknown format", slow = true, hideEmpty = true, group = "sync") { it.lyricsRead && it.unknownFormat }
+        val CENSORED = Filter("censored", "Censored", slow = true, hideEmpty = true) { it.lyricsRead && it.censored }
+
+        /** Filtros fixos, na ordem dos chips. Os filtros por pasta vêm depois ([folder]). */
+        val FIXED = listOf(ALL, WITH, WITHOUT, ERRORS, TTML, LRC, EMBEDDED, WORD, LINE, PLAIN, INSTRUMENTAL, UNKNOWN, CENSORED)
+
+        /** Só as músicas de uma das pastas escolhidas. */
+        fun folder(f: MusicFolder) = Filter("folder:" + f.docId, f.name, hideEmpty = true, group = "folder") { it.root == f.docId }
     }
+}
 
-    /**
-     * Posição da linha no seu grupo para os cantos do M3 Expressive: (index, count), onde
-     * sozinha = (0, 1), primeira = (0, 3), meio = (1, 3), última = (2, 3).
-     */
-    fun segmentOf(rows: List<Row>, position: Int): Pair<Int, Int> {
-        val r = rows[position]
-        fun same(o: Row?) = when {
-            o is Row.Song && r is Row.Song -> o.parent == r.parent
-            o is Row.Group && r is Row.Group -> o.depth == r.depth && o.parent == r.parent
-            else -> false
-        }
-        val prev = same(rows.getOrNull(position - 1))
-        val next = same(rows.getOrNull(position + 1))
-        return when {
-            !prev && !next -> 0 to 1
-            !prev -> 0 to 3
-            next -> 1 to 3
-            else -> 2 to 3
-        }
+/** Ordem dos álbuns. [natural]: direção usada ao escolher a opção (true = crescente). */
+enum class Sort(val key: String, val label: String, val natural: Boolean) {
+    ALBUM("album", "Name", true),
+    ARTIST("artist", "Artist", true),
+    MODIFIED("modified", "Date modified", false),
+    MISSING("missing", "Most missing lyrics", false),
+    SONGS("songs", "Most songs", false);
+
+    companion object {
+        fun of(key: String?) = values().firstOrNull { it.key == key } ?: ALBUM
     }
 }

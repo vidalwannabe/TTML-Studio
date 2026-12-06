@@ -3,7 +3,6 @@ package com.vidal.ttmldownloader.lyrics
 import com.vidal.ttmldownloader.util.replaceEach
 import com.vidal.ttmldownloader.util.scan
 import java.io.ByteArrayInputStream
-import java.util.Locale
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
@@ -20,7 +19,6 @@ import javax.xml.parsers.DocumentBuilderFactory
  */
 object TtmlStandard {
 
-    private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*"[^"]*")*)\s*(/?)>""")
     private val ITUNES_KEY = Regex("""\bitunes:(key=")""")
     private val APPLE = Regex("""\s+xmlns(?::itunes)?="http://music\.apple\.com/lyric-ttml-internal"|\s+itunes:[A-Za-z_][\w.-]*="[^"]*"""")
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
@@ -84,14 +82,7 @@ object TtmlStandard {
     }
 
     /** Segundos em hh:mm:ss.fff. Tempo negativo vira zero. */
-    fun fmt(x: Double): String {
-        // Math.rint arredonda o meio para o par, como o round() do Python.
-        var ms = maxOf(0L, Math.rint(x * 1000).toLong())
-        val h = ms / 3600000; ms %= 3600000
-        val m = ms / 60000; ms %= 60000
-        val s = ms / 1000; ms %= 1000
-        return String.format(Locale.ROOT, "%02d:%02d:%02d.%03d", h, m, s, ms)
-    }
+    fun fmt(x: Double): String = LyricsText.formatClockSec(x)
 
     /**
      * Descobre como os tempos estão contados, comparando cada elemento com o elemento de cima.
@@ -106,7 +97,7 @@ object TtmlStandard {
         // Para cada elemento aberto: begin e end (como estão escritos) do elemento de cima com tempo.
         val stack = ArrayDeque<Pair<Double, Double?>?>().apply { addLast(null) }
         var timed = 0; var absOnly = 0; var relOnly = 0; var both = 0; var neither = 0
-        for (m in TAG.scan(text)) {
+        for (m in LyricsText.TAG.scan(text)) {
             val (closing, _, attrs, selfClose) = m.destructured
             if (closing.isNotEmpty()) {
                 if (stack.size > 1) stack.removeLast()
@@ -175,7 +166,7 @@ object TtmlStandard {
         val stack = ArrayDeque<Double>().apply { addLast(0.0) } // início absoluto do elemento de cima com tempo
         val out = StringBuilder(text.length + text.length / 8)
         var last = 0
-        for (m in TAG.scan(text)) {
+        for (m in LyricsText.TAG.scan(text)) {
             out.append(text, last, m.range.first)
             last = m.range.last + 1
             val (closing, name, attrs, selfClose) = m.destructured
@@ -203,7 +194,7 @@ object TtmlStandard {
     private fun formatTimesOnly(input: String): String {
         val out = StringBuilder(input.length + input.length / 8)
         var last = 0
-        for (m in TAG.scan(input)) {
+        for (m in LyricsText.TAG.scan(input)) {
             out.append(input, last, m.range.first)
             last = m.range.last + 1
             val (closing, name, attrs, selfClose) = m.destructured
@@ -231,7 +222,7 @@ object TtmlStandard {
         val stack = ArrayDeque<Double>().apply { addLast(0.0) } // início absoluto do elemento de cima
         val out = StringBuilder(standard.length + 128)
         var last = 0
-        for (m in TAG.scan(standard)) {
+        for (m in LyricsText.TAG.scan(standard)) {
             out.append(standard, last, m.range.first)
             last = m.range.last + 1
             val (closing, name, attrs, selfClose) = m.destructured

@@ -92,15 +92,6 @@ object NowPlaying {
         startFirst(ctx, intents)
     }
 
-    /**
-     * Informações do app: num APK instalado fora da Play Store, o Android 13+ bloqueia o acesso
-     * ("configuração restrita") até liberar em ⋮ › "Permitir configurações restritas".
-     */
-    fun openAppInfo(ctx: Context) = startFirst(ctx, listOf(
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)),
-        Intent(Settings.ACTION_SETTINGS),
-    ))
-
     private fun startFirst(ctx: Context, intents: List<Intent>) {
         for (i in intents) try { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return } catch (_: ActivityNotFoundException) { } catch (_: SecurityException) { }
     }
@@ -141,7 +132,6 @@ object NowPlaying {
     private val _state = MutableStateFlow<NowPlayingTrack?>(null)
     val state: StateFlow<NowPlayingTrack?> = _state.asStateFlow()
 
-    private val listeners = mutableListOf<(NowPlayingTrack?) -> Unit>()
     private var users = 0
     private var manager: MediaSessionManager? = null
     private var appCtx: Context? = null
@@ -154,9 +144,6 @@ object NowPlaying {
     private val bg = Executors.newSingleThreadExecutor { Thread(it, "now-playing-meta").apply { isDaemon = true } }
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { if (manager != null) watch(it.orEmpty()) }
-
-    fun addListener(l: (NowPlayingTrack?) -> Unit) { listeners += l }
-    fun removeListener(l: (NowPlayingTrack?) -> Unit) { listeners -= l }
 
     /** Começa a acompanhar (uma tela a mais usando). Devolve false sem o acesso ou com a opção desligada. */
     fun start(ctx: Context): Boolean {
@@ -448,7 +435,6 @@ object NowPlaying {
         lastKey = key
         current = t
         _state.value = t
-        for (l in listeners.toList()) l(t)
     }
 
     // ---------------------------------------------------------------- posição e biblioteca

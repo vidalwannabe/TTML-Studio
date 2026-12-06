@@ -95,6 +95,7 @@ import com.vidal.ttmldownloader.ui.theme.Appearance
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import com.vidal.ttmldownloader.ui.theme.groupItemColors
 import com.vidal.ttmldownloader.ui.theme.groupItemShapes
+import com.vidal.ttmldownloader.ui.theme.plural
 import com.vidal.ttmldownloader.ui.theme.prepareWindow
 import com.vidal.ttmldownloader.update.Updater
 import java.io.File
@@ -327,15 +328,12 @@ class FolderPickerActivity : ComponentActivity() {
         finish()
     }
 
-    private fun info(folders: Int, songs: Int, files: Int): String {
-        fun pl(n: Int, one: String, many: String) = nf.format(n) + " " + if (n == 1) one else many
-        return when {
-            folders > 0 && songs > 0 -> pl(folders, "folder", "folders") + " · " + pl(songs, "song", "songs")
-            folders > 0 -> pl(folders, "folder", "folders") + " inside"
-            songs > 0 -> pl(songs, "song", "songs")
-            files > 0 -> pl(files, "file", "files")
-            else -> "Empty"
-        }
+    private fun info(folders: Int, songs: Int, files: Int): String = when {
+        folders > 0 && songs > 0 -> nf.plural(folders, "folder", "folders") + " · " + nf.plural(songs, "song", "songs")
+        folders > 0 -> nf.plural(folders, "folder", "folders") + " inside"
+        songs > 0 -> nf.plural(songs, "song", "songs")
+        files > 0 -> nf.plural(files, "file", "files")
+        else -> "Empty"
     }
 
     // ---------------------------------------------------------------- tela

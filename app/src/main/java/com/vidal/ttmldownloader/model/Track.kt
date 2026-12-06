@@ -89,7 +89,7 @@ class Track(
     /** Alguma das letras foi gravada por este app. */
     val byApp get() = ttmlFacts?.byApp == true || lrcFacts?.byApp == true
     /** Alguma das letras foi editada pelo usuário (vozes ou tempo). */
-    val voicesEdited get() = ttmlFacts?.voicesEdited == true || lrcFacts?.voicesEdited == true || embeddedFacts?.voicesEdited == true
+    val voicesEdited get() = ttmlFacts?.voicesEdited == true || lrcFacts?.voicesEdited == true
 
     val base get() = name.substringBeforeLast('.')
 
@@ -121,10 +121,6 @@ class Track(
         media = m; group = null; mediaSearchText = null
     }
 
-    /** Artista (do álbum; sem ele, o da faixa) e álbum das tags. */
-    val tagArtist get() = media?.let { it.albumArtist ?: it.artist }
-    val tagAlbum get() = media?.album
-
     /**
      * Nome mostrado na lista: com "Group using tags", o número da faixa e o título da tag
      * ("1 • Título"); sem a opção, ou sem número ou título na tag, o nome cru do arquivo (sem a
@@ -135,9 +131,6 @@ class Track(
         val n = m?.number
         return if (useTags && m?.title != null && n != null) "$n • ${m.title}" else base
     }
-
-    /** A música é agrupada pelas tags agora ("Group using tags" ligado e tags lidas). */
-    private val tagged get() = useTags && (tagArtist != null || tagAlbum != null)
 
     /** Nomes e chaves do grupo, calculados uma vez para cada modo (pasta ou tags). */
     private class Group(val tagged: Boolean, val mediaRef: Media?, val albumName: String, val artistName: String, val albumKey: String, val albumSort: String, val artistSort: String)
@@ -212,3 +205,18 @@ class Track(
 }
 
 enum class State { PENDING, WORKING, TTML, LRC, HAS_LRC, NONE, NOT_FIXED, INSTRUMENTAL, ERROR }
+
+/** Contagem do que aconteceu na rodada, para o resumo no fim. */
+data class Counts(
+    var ttml: Int = 0,
+    var lrc: Int = 0,
+    var none: Int = 0,
+    var kept: Int = 0,
+    var errors: Int = 0,
+    var uncensored: Int = 0,
+    /** Instrumentais no LRCLIB (inclusive as que só tinham uma letra falsa). */
+    var instrumental: Int = 0,
+    /** Fix censored words: letras corrigidas e as que ficaram como estavam ("couldn't fix"). */
+    var fixed: Int = 0,
+    var notFixed: Int = 0,
+)

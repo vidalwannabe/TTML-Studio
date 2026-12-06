@@ -53,9 +53,6 @@ object LyricsVoiceEdit {
 
     // ---------------------------------------------------------------- TTML
 
-    private val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
-    private val CDATA = Regex("""<!\[CDATA\[(.*?)\]\]>""", RegexOption.DOT_MATCHES_ALL)
-    private val TAG = Regex("""<(/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(/?)>""")
     private val BEGIN = Regex("""\bbegin=(?:"([^"]+)"|'([^']+)')""")
     private val END = Regex("""\bend=(?:"([^"]+)"|'([^']+)')""")
     private val ROLE = Regex("""\bttm:role=(?:"([^"]+)"|'([^']+)')""")
@@ -64,7 +61,6 @@ object LyricsVoiceEdit {
     private val XML_ID = Regex("""\bxml:id=(?:"([^"]+)"|'([^']+)')""")
     private val TYPE = Regex("""\btype=(?:"([^"]+)"|'([^']+)')""")
     private val ANY_TAG = Regex("""<[^>]+>""")
-    private val SPACES = Regex("""\s+""")
     private val TT_OPEN = Regex("""<tt\b[^>]*>""")
     private val META_CLOSE = Regex("""</metadata\s*>""")
     private val HEAD_CLOSE = Regex("""</head\s*>""")
@@ -91,27 +87,6 @@ object LyricsVoiceEdit {
         val hasBg: Boolean,
     )
 
-    /** Mascara comentários e marcadores CDATA preservando exatamente os índices do texto original. */
-    private fun maskCommentsAndCdata(text: String): String {
-        if (!text.contains("<!--") && !text.contains("<![CDATA[")) return text
-        val chars = text.toCharArray()
-        if (text.contains("<!--")) {
-            for (m in COMMENT.scan(text)) {
-                for (k in m.range) chars[k] = ' '
-            }
-        }
-        if (text.contains("<![CDATA[")) {
-            for (m in CDATA.scan(text)) {
-                val r = m.range
-                val inner = m.groups[1]!!.range
-                for (k in r.first until inner.first) chars[k] = ' '
-                for (k in inner) if (chars[k] == '<' || chars[k] == '>') chars[k] = ' '
-                for (k in (inner.last + 1)..r.last) chars[k] = ' '
-            }
-        }
-        return String(chars)
-    }
-
     /**
      * Localiza todos os `<p ...>...</p>` com conteúdo visível no TTML original e calcula o
      * `startMs` de cada um (respeitando layout absoluto, relativo ou misto e unidades do [TtmlPrep]),
@@ -126,7 +101,7 @@ object LyricsVoiceEdit {
         }
         val relative = layout == TtmlStandard.Layout.RELATIVE
         val mixed = layout == TtmlStandard.Layout.UNKNOWN
-        val scanText = maskCommentsAndCdata(text)
+        val scanText = LyricsText.maskCommentsAndCdata(text)
 
         data class Frame(val abs: Double, val end: Double?, val bg: Boolean, val skip: Boolean)
         val stack = ArrayDeque<Frame>().apply { addLast(Frame(0.0, null, false, false)) }
@@ -138,7 +113,7 @@ object LyricsVoiceEdit {
         val mainBuf = StringBuilder(); val bgBuf = StringBuilder()
         var last = 0
 
-        for (m in TAG.scan(scanText)) {
+        for (m in LyricsText.TAG.scan(scanText)) {
             val between = scanText.substring(last, m.range.first)
             last = m.range.last + 1
             val top = stack.last()
@@ -150,8 +125,8 @@ object LyricsVoiceEdit {
             if (closing.isNotEmpty()) {
                 if (local == "p" && inP) {
                     inP = false
-                    val main = TtmlInfo.unescape(mainBuf.toString()).replace(SPACES, " ").trim()
-                    val bg = TtmlInfo.unescape(bgBuf.toString()).replace(SPACES, " ").trim()
+                    val main = TtmlInfo.unescape(mainBuf.toString()).replace(LyricsText.WS, " ").trim()
+                    val bg = TtmlInfo.unescape(bgBuf.toString()).replace(LyricsText.WS, " ").trim()
                     if (main.isNotEmpty() || bg.isNotEmpty()) {
                         val s = (pStart ?: pFirstWord)?.let { Math.round(it * 1000) }
                         out += PBlock(
@@ -462,12 +437,12 @@ object LyricsVoiceEdit {
 
     /** Remove `<span ttm:role="x-bg">` num `<p>` só-bg transferindo/somando eventual `begin`/`end` dele. */
     private fun unwrapBgStandalone(openTag: String, inner: String, relative: Boolean): Pair<String, String> {
-        val scan = maskCommentsAndCdata(inner)
+        val scan = LyricsText.maskCommentsAndCdata(inner)
         var bgAttrs: String? = null
         var bgContentStart = -1
         var bgContentEnd = -1
         var depth = 0
-        for (m in TAG.scan(scan)) {
+        for (m in LyricsText.TAG.scan(scan)) {
             val (closing, name, attrs, self) = m.destructured
             val local = name.substringAfter(':')
             if (closing.isNotEmpty()) {
@@ -532,12 +507,12 @@ object LyricsVoiceEdit {
     }
 
     private fun shiftTopChildSpans(bgInner: String, offsetSec: Double): String? {
-        val scan = maskCommentsAndCdata(bgInner)
+        val scan = LyricsText.maskCommentsAndCdata(bgInner)
         var anyShifted = false
         var depth = 0
         val out = StringBuilder(bgInner.length + 16)
         var last = 0
-        for (m in TAG.scan(scan)) {
+        for (m in LyricsText.TAG.scan(scan)) {
             out.append(bgInner, last, m.range.first)
             last = m.range.last + 1
             val origTag = bgInner.substring(m.range.first, m.range.last + 1)
@@ -575,11 +550,11 @@ object LyricsVoiceEdit {
 
     /** Remove o invólucro `<span ttm:role="x-bg">...</span>`, preservando os `<span>` internos. */
     private fun unwrapBg(inner: String): String {
-        val scan = maskCommentsAndCdata(inner)
+        val scan = LyricsText.maskCommentsAndCdata(inner)
         val sb = StringBuilder(inner.length)
         var last = 0
         val stack = ArrayDeque<Boolean>() // true = este <span> é um x-bg que deve ser removido
-        for (m in TAG.scan(scan)) {
+        for (m in LyricsText.TAG.scan(scan)) {
             sb.append(inner, last, m.range.first)
             last = m.range.last + 1
             val orig = inner.substring(m.range.first, m.range.last + 1)
@@ -602,13 +577,13 @@ object LyricsVoiceEdit {
 
     /** Verifica se todo o conteúdo vocal de [inner] já está dentro de `ttm:role="x-bg"`. */
     private fun isWholeBg(inner: String): Boolean {
-        val scan = maskCommentsAndCdata(inner)
+        val scan = LyricsText.maskCommentsAndCdata(inner)
         var sawBg = false
         var sawMain = false
         val stack = ArrayDeque<Pair<Boolean, Boolean>>() // (bg, extra)
         stack.addLast(false to false)
         var last = 0
-        for (m in TAG.scan(scan)) {
+        for (m in LyricsText.TAG.scan(scan)) {
             val between = scan.substring(last, m.range.first)
             last = m.range.last + 1
             val (bg, extra) = stack.last()
@@ -629,12 +604,12 @@ object LyricsVoiceEdit {
 
     /** Separa conteúdo vocal de eventuais `<span ttm:role="x-translation|x-roman">...</span>`. */
     private fun splitExtras(inner: String): Pair<String, String> {
-        val scan = maskCommentsAndCdata(inner)
+        val scan = LyricsText.maskCommentsAndCdata(inner)
         val vocal = StringBuilder()
         val extras = StringBuilder()
         var extraDepth = 0
         var last = 0
-        for (m in TAG.scan(scan)) {
+        for (m in LyricsText.TAG.scan(scan)) {
             val between = inner.substring(last, m.range.first)
             last = m.range.last + 1
             val orig = inner.substring(m.range.first, m.range.last + 1)
@@ -672,14 +647,14 @@ object LyricsVoiceEdit {
      * eles e os trechos extraídos (com os atributos do próprio `x-bg` e os `<span>` internos).
      */
     private fun extractBgSpans(inner: String): Pair<String, List<BgChunk>> {
-        val scan = maskCommentsAndCdata(inner)
+        val scan = LyricsText.maskCommentsAndCdata(inner)
         val rest = StringBuilder(inner.length)
         val extracted = mutableListOf<BgChunk>()
         var currentBg: StringBuilder? = null
         var currentBgAttrs = ""
         var bgDepth = 0
         var last = 0
-        for (m in TAG.scan(scan)) {
+        for (m in LyricsText.TAG.scan(scan)) {
             val between = inner.substring(last, m.range.first)
             last = m.range.last + 1
             val orig = inner.substring(m.range.first, m.range.last + 1)
@@ -768,24 +743,8 @@ object LyricsVoiceEdit {
 
     // ---------------------------------------------------------------- LRC
 
-    private const val T = """\d{1,3}:\d{2}(?::\d{2})?(?:[.:]\d{1,3})?"""
-    private val LRC_LINE = Regex("""^([ \t]*)((?:\[$T\])+)(.*)$""")
-    private val LRC_STAMP = Regex("""\[(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?\]""")
-    private val LRC_WORD = Regex("""<(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?>""")
-    private val LRC_OFFSET = Regex("""^\s*\[offset:\s*([+-]?\d+)\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
-    private val LRC_HEADER = Regex("""^\[[A-Za-z#][\w#]*:.*\]$""")
-    private val LRC_BG = Regex("""^\[bg:\s*(.*)\]$""", RegexOption.IGNORE_CASE)
+    private val LRC_LINE = Regex("""^([ \t]*)((?:\[${LyricsText.LRC_T}\])+)(.*)$""")
     private val LRC_VOICE = Regex("""^([ \t]*)(v\d+|M|F|D)\s*:\s*""")
-
-    private fun lrcMs(m: MatchResult): Long {
-        val (a, b, c, _, frac) = m.destructured
-        val fracMs = { f: String -> if (f.isEmpty()) 0L else f.padEnd(3, '0').take(3).toLong() }
-        return when {
-            c.isNotEmpty() && frac.isNotEmpty() -> (a.toLong() * 3600 + b.toLong() * 60 + c.toLong()) * 1000 + fracMs(frac)
-            c.isNotEmpty() -> (a.toLong() * 60 + b.toLong()) * 1000 + fracMs(c)
-            else -> (a.toLong() * 60 + b.toLong()) * 1000 + fracMs(frac)
-        }
-    }
 
     private data class LrcEntry(
         val startMs: Long?,
@@ -809,34 +768,34 @@ object LyricsVoiceEdit {
     /** Expande linhas LRC com múltiplos timestamps (`[00:10.00][00:40.00]texto`) alinhado com [LyricsTimeline.fromLrc]. */
     private fun parseLrcEntries(text: String): LrcParsed {
         val clean = text.removePrefix("\uFEFF")
-        val offset = -(LRC_OFFSET.find(clean)?.groupValues?.get(1)?.toLongOrNull() ?: 0L)
+        val offset = -(LyricsText.LRC_OFFSET.find(clean)?.groupValues?.get(1)?.toLongOrNull() ?: 0L)
         val rawLines = clean.lines()
         val all = mutableListOf<LrcEntry>()
         var prevEntries: List<LrcEntry> = emptyList()
         for ((idx, rawLine) in rawLines.withIndex()) {
             val raw = rawLine.trim().removePrefix("\uFEFF")
-            if (LRC_BG.matches(raw)) {
+            if (LyricsText.LRC_BG.matches(raw)) {
                 for (e in prevEntries) e.hasBg = true
                 continue
             }
             val m = LRC_LINE.find(raw)
             if (m == null) {
-                if (raw.isNotEmpty() && !LRC_HEADER.matches(raw)) {
-                    val e = LrcEntry(null, null, null, raw, raw.replace(SPACES, " ").trim(), idx, isGap = false)
+                if (raw.isNotEmpty() && !LyricsText.LRC_HEADER.matches(raw)) {
+                    val e = LrcEntry(null, null, null, raw, raw.replace(LyricsText.WS, " ").trim(), idx, isGap = false)
                     all += e
                     prevEntries = listOf(e)
                 }
                 continue
             }
-            val stamps = LRC_STAMP.scan(m.groupValues[2]).toList()
+            val stamps = LyricsText.LRC_STAMP.scan(m.groupValues[2]).toList()
             val bodyWithVoice = m.groupValues[3]
             val vm = LRC_VOICE.find(bodyWithVoice)
             val voice = vm?.groupValues?.get(2)
             val body = if (vm != null) bodyWithVoice.substring(vm.range.last + 1) else bodyWithVoice
-            val textOnly = body.replace(LRC_WORD, "").replace(LRC_STAMP, "").replace(SPACES, " ").trim()
+            val textOnly = body.replace(LyricsText.LRC_WORD, "").replace(LyricsText.LRC_STAMP, "").replace(LyricsText.WS, " ").trim()
             val group = mutableListOf<LrcEntry>()
             for (s in stamps) {
-                group += LrcEntry(lrcMs(s) + offset, s.value, voice, body, textOnly, idx, isGap = textOnly.isEmpty())
+                group += LrcEntry(LyricsText.parseLrcMs(s) + offset, s.value, voice, body, textOnly, idx, isGap = textOnly.isEmpty())
             }
             all += group
             prevEntries = group
@@ -852,7 +811,7 @@ object LyricsVoiceEdit {
             val c = timed.getOrNull(i + 2)
             if (prevStart != a.startMs && b != null && b.startMs == a.startMs && c?.startMs != a.startMs &&
                 a.cleanText.isNotEmpty() && b.cleanText.isNotEmpty() && a.cleanText != b.cleanText && !b.hasBg &&
-                b.voice == null && !LRC_WORD.containsMatchIn(b.body) && !LRC_STAMP.containsMatchIn(b.body)
+                b.voice == null && !LyricsText.LRC_WORD.containsMatchIn(b.body) && !LyricsText.LRC_STAMP.containsMatchIn(b.body)
             ) {
                 a.timelineIdx = timeline.size
                 b.isTranslation = true
@@ -891,8 +850,8 @@ object LyricsVoiceEdit {
 
     /** Soma [deltaMs] a um timestamp LRC `[mm:ss.xx]` / `[hh:mm:ss.xxx]` preservando o formato. */
     private fun bumpLrcStamp(stamp: String, deltaMs: Long): String {
-        val m = LRC_STAMP.find(stamp) ?: return stamp
-        val total = maxOf(0L, lrcMs(m) + deltaMs)
+        val m = LyricsText.LRC_STAMP.find(stamp) ?: return stamp
+        val total = maxOf(0L, LyricsText.parseLrcMs(m) + deltaMs)
         val hasHours = m.groupValues[3].isNotEmpty() && m.groupValues[5].isNotEmpty()
         val fracLen = if (hasHours) m.groupValues[5].length else m.groupValues[3].ifEmpty { m.groupValues[5] }.length
         val h = total / 3600000
@@ -932,7 +891,7 @@ object LyricsVoiceEdit {
         var lastActive: List<Pair<Int, String?>> = emptyList()
         for ((rawIdx, rawLine) in rawLines.withIndex()) {
             val raw = rawLine.trim().removePrefix("\uFEFF")
-            if (LRC_BG.matches(raw)) {
+            if (LyricsText.LRC_BG.matches(raw)) {
                 if (lastActive.isNotEmpty() && lastParentRaw >= 0) {
                     bgRawToTimeline[rawIdx] = lastActive
                     parentBgRows.getOrPut(lastParentRaw) { mutableListOf() } += rawIdx
@@ -971,12 +930,12 @@ object LyricsVoiceEdit {
             VoiceTag.NONE, VoiceTag.BG -> ""
         }
 
-        fun stampMsOf(stamp: String?): Long? = stamp?.let { LRC_STAMP.find(it) }?.let { lrcMs(it) }
+        fun stampMsOf(stamp: String?): Long? = stamp?.let { LyricsText.LRC_STAMP.find(it) }?.let { LyricsText.parseLrcMs(it) }
 
         fun emitPromotedBgLine(inner: String, parentStamp: String?, firstParentMs: Long?, bgTag: VoiceTag): String {
             val shift = if (firstParentMs != null) (stampMsOf(parentStamp) ?: firstParentMs) - firstParentMs else 0L
             val shiftedInner = if (shift != 0L) LyricsShift.shiftLrc(inner, shift) else inner
-            val fw = LRC_WORD.find(shiftedInner)
+            val fw = LyricsText.LRC_WORD.find(shiftedInner)
             var stamp = if (fw != null) {
                 "[" + fw.value.drop(1).dropLast(1) + "]"
             } else if (parentStamp != null) {
@@ -1007,7 +966,7 @@ object LyricsVoiceEdit {
                 if (editedLinks.isEmpty()) {
                     outLines += rawLine
                 } else {
-                    val m = LRC_BG.find(rawLine.trim().removePrefix("\uFEFF"))
+                    val m = LyricsText.LRC_BG.find(rawLine.trim().removePrefix("\uFEFF"))
                     val inner = m?.groupValues?.get(1)?.trim() ?: ""
                     val firstParentMs = stampMsOf(bgLinks.first().second)
                     for ((tIdx, parentStamp) in bgLinks) {
@@ -1060,8 +1019,8 @@ object LyricsVoiceEdit {
                                 hasWrittenNonBgLine = true
                                 if (!e.isTranslation) lastMainOutEnd = outLines.size
                             } else {
-                                val bgBody = if (!LRC_WORD.containsMatchIn(cleanBody) && LRC_STAMP.containsMatchIn(cleanBody)) {
-                                    LRC_STAMP.replaceEach(cleanBody) { "<" + it.value.drop(1).dropLast(1) + ">" }
+                                val bgBody = if (!LyricsText.LRC_WORD.containsMatchIn(cleanBody) && LyricsText.LRC_STAMP.containsMatchIn(cleanBody)) {
+                                    LyricsText.LRC_STAMP.replaceEach(cleanBody) { "<" + it.value.drop(1).dropLast(1) + ">" }
                                 } else {
                                     cleanBody
                                 }
@@ -1083,7 +1042,7 @@ object LyricsVoiceEdit {
                     val shift = if (firstParentMs != null) (stampMsOf(e.stampRaw) ?: firstParentMs) - firstParentMs else 0L
                     for (bIdx in attachedBgRows) {
                         val bRaw = rawLines[bIdx]
-                        val m = LRC_BG.find(bRaw.trim().removePrefix("\uFEFF"))
+                        val m = LyricsText.LRC_BG.find(bRaw.trim().removePrefix("\uFEFF"))
                         val inner = m?.groupValues?.get(1)?.trim() ?: ""
                         if (bgTag != null && bgTag != VoiceTag.BG) {
                             outLines += emitPromotedBgLine(inner, e.stampRaw, firstParentMs, bgTag)
