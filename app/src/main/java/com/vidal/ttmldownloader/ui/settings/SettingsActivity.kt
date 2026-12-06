@@ -5,8 +5,10 @@ import android.os.Bundle
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -17,7 +19,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -163,10 +169,12 @@ class SettingsActivity : ComponentActivity() {
     private var dynamic by mutableStateOf(false)
     /** Agrupar por tags (artista e álbum do MediaStore) em vez das pastas. */
     private var byTags by mutableStateOf(false)
+    private enum class SettingsPage { ROOT, APPEARANCE, LIBRARY, DOWNLOADS, ABOUT }
+
+    /** Página atual dentro de Settings (raiz ou uma das sub-telas). */
+    private var page by mutableStateOf(SettingsPage.ROOT)
     /** Rolar automaticamente o grupo expandido até o topo da lista. */
     private var autoScroll by mutableStateOf(true)
-    /** Animação das letras sincronizadas na tela de letra. */
-    private var animateLyrics by mutableStateOf(false)
     private var nowPlaying by mutableStateOf(false)
     /** Aviso do acesso a notificações na tela. */
     private var askingNotificationAccess by mutableStateOf(false)
@@ -192,6 +200,9 @@ class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         npPending = savedInstanceState?.getBoolean("npPending", false) == true
+        page = savedInstanceState?.getString("settingsPage")
+            ?.let { name -> SettingsPage.entries.firstOrNull { it.name == name } }
+            ?: SettingsPage.ROOT
         lrcred = prefs.getBoolean("lrcred", true)
         zarz = prefs.getBoolean("zarz", true)
         lrclib = prefs.getBoolean("lrclib", true)
@@ -211,7 +222,6 @@ class SettingsActivity : ComponentActivity() {
         dynamic = look.dynamic
         byTags = prefs.getBoolean("byTags", false)
         autoScroll = prefs.getBoolean("autoScroll", true)
-        animateLyrics = prefs.getBoolean("animateLyrics", false)
         nowPlaying = prefs.getBoolean(NowPlaying.PREF, false) && NowPlaying.isGranted(this)
         setContent {
             AppTheme(Appearance(theme, dynamic, black)) { Screen(); UpdateDialog() }
@@ -259,7 +269,6 @@ class SettingsActivity : ComponentActivity() {
             .putBoolean("byTags", byTags)
             .also { e -> if (byTags) e.putBoolean("groupAsked", true).remove("pendingGrouping") }
             .putBoolean("autoScroll", autoScroll)
-            .putBoolean("animateLyrics", animateLyrics)
             .putBoolean(NowPlaying.PREF, nowPlaying)
             .apply()
         if (updateTurnedOn) Updater.checkAndOffer(this, quiet = false)
@@ -268,6 +277,7 @@ class SettingsActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean("npPending", npPending)
+        outState.putString("settingsPage", page.name)
     }
 
     private fun switchNowPlaying(on: Boolean) { nowPlaying = on; commit() }
@@ -330,17 +340,30 @@ class SettingsActivity : ComponentActivity() {
     @Composable
     private fun Screen() {
         val surfaces = LocalAppSurfaces.current
+        BackHandler(enabled = page != SettingsPage.ROOT) { page = SettingsPage.ROOT }
+        val pageTitle = when (page) {
+            SettingsPage.ROOT -> "Settings"
+            SettingsPage.APPEARANCE -> "Appearance and behavior"
+            SettingsPage.LIBRARY -> "Library"
+            SettingsPage.DOWNLOADS -> "Downloads"
+            SettingsPage.ABOUT -> "About"
+        }
         Scaffold(
             containerColor = surfaces.screen,
             topBar = {
                 // Voltar num círculo tonal e o título grande na tipografia "emphasized"; a barra não encolhe
                 TopAppBar(
                     title = {
-                        Text("Settings", style = MaterialTheme.typography.headlineLargeEmphasized.copy(fontFamily = LocalAppFonts.current.display, fontSize = 30.sp, letterSpacing = (-0.01).em))
+                        Text(
+                            pageTitle,
+                            style = MaterialTheme.typography.headlineLargeEmphasized.copy(fontFamily = LocalAppFonts.current.display, fontSize = 30.sp, letterSpacing = (-0.01).em),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     },
                     navigationIcon = {
                         FilledTonalIconButton(
-                            onClick = { finish() },
+                            onClick = { if (page == SettingsPage.ROOT) finish() else page = SettingsPage.ROOT },
                             shapes = IconButtonDefaults.shapes(shape = CircleShape),
                             modifier = Modifier.padding(start = 8.dp, end = 4.dp).size(48.dp),
                         ) {
@@ -351,123 +374,183 @@ class SettingsActivity : ComponentActivity() {
                 )
             },
         ) { bars ->
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(top = bars.calculateTopPadding())
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, bottom = bars.calculateBottomPadding() + 24.dp),
-            ) {
-                Header("Music folders")
-                FoldersCard()
-
-                // Fontes das letras: lrc.red, Apple Music (Zarz) e LRCLIB (Decision.kt)
-                Header("Sources")
-                Group {
-                    item { SwitchRow("lrc.red", lrcred, it) { v -> lrcred = v; commit() } }
-                    item { SwitchRow("Apple Music (Zarz)", zarz, it) { v -> zarz = v; commit() } }
-                    item { SwitchRow("LRCLIB", lrclib, it) { v -> lrclib = v; commit() } }
-                }
-
-                Header("Format")
-                Group {
-                    item {
-                        SwitchRow(
-                            "TTML lyrics in Apple Music format",
-                            apple,
-                            it,
-                            // "Symfonium" em negrito
-                            buildAnnotatedString {
-                                append("Some music players don't support standard TTML, like ")
-                                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Symfonium") }
-                                append(". Turn this on if your synced lyrics show up at the wrong time.")
-                            },
-                        ) { v -> apple = v; commit() }
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = {
+                    val back = targetState == SettingsPage.ROOT
+                    val slideSpec = spring<androidx.compose.ui.unit.IntOffset>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
+                    val enter = slideInHorizontally(slideSpec) { w -> if (back) -w / 4 else w / 3 } + fadeIn(tween(180))
+                    val exit = slideOutHorizontally(slideSpec) { w -> if (back) w / 3 else -w / 4 } + fadeOut(tween(130))
+                    enter togetherWith exit
+                },
+                label = "settings page",
+                modifier = Modifier.fillMaxSize().padding(top = bars.calculateTopPadding()),
+            ) { current ->
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, bottom = bars.calculateBottomPadding() + 24.dp),
+                ) {
+                    when (current) {
+                        SettingsPage.ROOT -> RootPage()
+                        SettingsPage.APPEARANCE -> AppearancePage()
+                        SettingsPage.LIBRARY -> LibraryPage()
+                        SettingsPage.DOWNLOADS -> DownloadsPage()
+                        SettingsPage.ABOUT -> AboutPage()
                     }
                 }
-
-                // O que fazer com as letras que já existem, e a sincronia e o formato das baixadas
-                Header("Downloads")
-                Group {
-                    val syncValues = listOf("word", "line", "plain")
-                    item {
-                        ChoiceRow("Sync preference", null, listOf("Word sync", "Line sync", "Plain lyrics"), syncValues.indexOf(syncPref).coerceAtLeast(0), it) { i ->
-                            syncPref = syncValues[i]; commit()
-                        }
-                    }
-                    val typeValues = listOf("both", "ttml", "lrc")
-                    item {
-                        ChoiceRow("Lyrics type", "In both, TTML is preferred.", listOf("Both", "TTML", "LRC"), typeValues.indexOf(lyricsType).coerceAtLeast(0), it) { i ->
-                            lyricsType = typeValues[i]; commit()
-                        }
-                    }
-                    item { SwitchRow("Download and replace", force, it, AnnotatedString("Replaces existing lyrics instead of skipping them. Fills in missing details (voices, uncensored words) and converts them according to the format setting.")) { v -> force = v; commit() } }
-                    item {
-                        SwitchRow(
-                            "Clean download", cleanDownload, it,
-                            AnnotatedString("Adds a button next to Download. Downloads fresh lyrics straight from the source, only converting them according to the format setting."),
-                        ) { v -> cleanDownload = v; commit() }
-                    }
-                    // Backup vale quando "Download and replace" ou "Clean download" está ligado
-                    item {
-                        SwitchRow(
-                            "Backup instead of replacing", backup, it,
-                            AnnotatedString("Move the lyrics being replaced to an old_lyrics folder instead of deleting them."),
-                        ) { v -> backup = v; commit() }
-                    }
-                }
-
-                // Aparência: tema (claro, escuro ou o do sistema), Dynamic colors e Pure black
-                Header("Appearance")
-                Group {
-                    val themeValues = listOf("system", "light", "dark")
-                    item {
-                        ChoiceRow("Theme", null, listOf("Follow system", "Light", "Dark"), themeValues.indexOf(theme).coerceAtLeast(0), it) { i ->
-                            theme = themeValues[i]; commit()
-                        }
-                    }
-                    // Cores do papel de parede (Android 12+) ou as do ícone do app
-                    if (android.os.Build.VERSION.SDK_INT >= 31) {
-                        item { SwitchRow("Dynamic colors", dynamic, it, AnnotatedString("Use colors from your wallpaper.")) { v -> dynamic = v; commit() } }
-                    }
-                    item { SwitchRow("Pure black", black, it, AnnotatedString("Black background in dark mode, for AMOLED screens.")) { v -> black = v; commit() } }
-                }
-
-                Header("Tweaks")
-                Group {
-                    item { TimingRangeRow(it) }
-                    // Now playing: o que outro app está tocando, no topo da lista e na tela de letra (pede o acesso a notificações)
-                    item {
-                        SwitchRow("Now playing", nowPlaying, it, AnnotatedString("Show the song playing in other apps at the top of the list. Needs notification access.")) { on ->
-                            if (on && !NowPlaying.isGranted(this@SettingsActivity)) askingNotificationAccess = true
-                            else switchNowPlaying(on)
-                        }
-                    }
-                    item {
-                        SwitchRow("Auto scroll", autoScroll, it, AnnotatedString("Scroll the expanded artist or album to the top of the list.")) { v ->
-                            autoScroll = v; commit()
-                        }
-                    }
-                    item {
-                        SwitchRow("Animate lyrics", animateLyrics, it, AnnotatedString("On the lyrics screen, zoom into the line being sung and fill word synced lyrics.")) { v ->
-                            animateLyrics = v; commit()
-                        }
-                    }
-                }
-
-                // Atualização automática pelos releases do GitHub (fora da build da branch compose)
-                if (BuildConfig.UPDATES) {
-                    Header("Updates")
-                    Group {
-                        item { SwitchRow("Auto update", autoUpdate, it, AnnotatedString("Check for a new version when the app opens.")) { v -> autoUpdate = v; commit() } }
-                    }
-                }
-
-                Header("About")
-                AboutCard()
             }
         }
         if (askingNotificationAccess) NotificationAccessDialog()
+    }
+
+    @Composable
+    private fun RootPage() {
+        val version = remember { try { packageManager.getPackageInfo(packageName, 0).versionName ?: "" } catch (_: Exception) { "" } }
+        val librarySummary = if (folders.isEmpty()) {
+            "Music folders, MediaStore"
+        } else {
+            "${plural(folders.size, "folder", "folders")}  ·  ${if (byTags) "MediaStore" else "By folders"}"
+        }
+        val aboutSummary = if (BuildConfig.UPDATES) "Version $version  ·  Updates" else "Version $version"
+        Spacer(Modifier.height(8.dp))
+        Group {
+            item { CategoryRow("Appearance and behavior", "Theme, colors, now playing, timing", R.drawable.ic_palette, it) { page = SettingsPage.APPEARANCE } }
+            item { CategoryRow("Library", librarySummary, R.drawable.ic_folder, it) { page = SettingsPage.LIBRARY } }
+            item { CategoryRow("Downloads", "Sources, format, replacing", R.drawable.ic_download, it) { page = SettingsPage.DOWNLOADS } }
+            item { CategoryRow("About", aboutSummary, R.drawable.ic_info, it) { page = SettingsPage.ABOUT } }
+        }
+    }
+
+    @Composable
+    private fun AppearancePage() {
+        Header("Appearance")
+        Group {
+            val themeValues = listOf("system", "light", "dark")
+            item {
+                ChoiceRow("Theme", null, listOf("Follow system", "Light", "Dark"), themeValues.indexOf(theme).coerceAtLeast(0), it) { i ->
+                    theme = themeValues[i]; commit()
+                }
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                item { SwitchRow("Dynamic colors", dynamic, it, AnnotatedString("Use colors from your wallpaper.")) { v -> dynamic = v; commit() } }
+            }
+            item { SwitchRow("Pure black", black, it, AnnotatedString("Black background in dark mode, for AMOLED screens.")) { v -> black = v; commit() } }
+        }
+
+        Header("Behavior")
+        Group {
+            item {
+                SwitchRow("Now playing", nowPlaying, it, AnnotatedString("Show the song playing in other apps at the top of the list. Needs notification access.")) { on ->
+                    if (on && !NowPlaying.isGranted(this@SettingsActivity)) askingNotificationAccess = true
+                    else switchNowPlaying(on)
+                }
+            }
+            item {
+                SwitchRow("Auto scroll", autoScroll, it, AnnotatedString("Scroll the expanded artist or album to the top of the list.")) { v ->
+                    autoScroll = v; commit()
+                }
+            }
+            item { TimingRangeRow(it) }
+        }
+    }
+
+    @Composable
+    private fun LibraryPage() {
+        Header("Music folders")
+        FoldersCard()
+    }
+
+    @Composable
+    private fun DownloadsPage() {
+        Header("Sources")
+        Group {
+            item { SwitchRow("lrc.red", lrcred, it) { v -> lrcred = v; commit() } }
+            item { SwitchRow("Apple Music (Zarz)", zarz, it) { v -> zarz = v; commit() } }
+            item { SwitchRow("LRCLIB", lrclib, it) { v -> lrclib = v; commit() } }
+        }
+
+        Header("Format")
+        Group {
+            val syncValues = listOf("word", "line", "plain")
+            item {
+                ChoiceRow("Sync preference", null, listOf("Word sync", "Line sync", "Plain lyrics"), syncValues.indexOf(syncPref).coerceAtLeast(0), it) { i ->
+                    syncPref = syncValues[i]; commit()
+                }
+            }
+            val typeValues = listOf("both", "ttml", "lrc")
+            item {
+                ChoiceRow("Lyrics type", "In both, TTML is preferred.", listOf("Both", "TTML", "LRC"), typeValues.indexOf(lyricsType).coerceAtLeast(0), it) { i ->
+                    lyricsType = typeValues[i]; commit()
+                }
+            }
+            item {
+                SwitchRow(
+                    "TTML lyrics in Apple Music format",
+                    apple,
+                    it,
+                    buildAnnotatedString {
+                        append("Some music players don't support standard TTML, like ")
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Symfonium") }
+                        append(". Turn this on if your synced lyrics show up at the wrong time.")
+                    },
+                ) { v -> apple = v; commit() }
+            }
+        }
+
+        Header("Downloads")
+        Group {
+            item { SwitchRow("Download and replace", force, it, AnnotatedString("Replaces existing lyrics instead of skipping them. Fills in missing details (voices, uncensored words) and converts them according to the format setting.")) { v -> force = v; commit() } }
+            item {
+                SwitchRow(
+                    "Clean download", cleanDownload, it,
+                    AnnotatedString("Adds a button next to Download. Downloads fresh lyrics straight from the source, only converting them according to the format setting."),
+                ) { v -> cleanDownload = v; commit() }
+            }
+            item {
+                SwitchRow(
+                    "Backup instead of replacing", backup, it,
+                    AnnotatedString("Move the lyrics being replaced to an old_lyrics folder instead of deleting them."),
+                ) { v -> backup = v; commit() }
+            }
+        }
+    }
+
+    @Composable
+    private fun AboutPage() {
+        Spacer(Modifier.height(8.dp))
+        AboutCard()
+        if (BuildConfig.UPDATES) {
+            Header("Updates")
+            Group {
+                item { SwitchRow("Auto update", autoUpdate, it, AnnotatedString("Check for a new version when the app opens.")) { v -> autoUpdate = v; commit() } }
+            }
+        }
+    }
+
+    @Composable
+    private fun CategoryRow(title: String, subtitle: String, iconRes: Int, shapes: ListItemShapes, onClick: () -> Unit) {
+        val colors = MaterialTheme.colorScheme
+        SegmentedListItem(
+            onClick = onClick,
+            shapes = shapes,
+            colors = rowColors,
+            contentPadding = PaddingValues(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            leadingContent = {
+                Box(
+                    Modifier.size(40.dp).background(colors.secondaryContainer, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(painterResource(iconRes), contentDescription = null, tint = colors.onSecondaryContainer, modifier = Modifier.size(20.dp))
+                }
+            },
+            supportingContent = { Text(subtitle, style = subtitleStyle, color = colors.onSurfaceVariant) },
+            trailingContent = {
+                Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(22.dp))
+            },
+        ) { Text(title, style = titleStyle, color = colors.onSurface) }
     }
 
     /** Título de seção (como "Sources" e "Tweaks"). */

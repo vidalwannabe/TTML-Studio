@@ -62,7 +62,11 @@ object ScanJob {
         _state.value = ScanState(running = true, found = found, done = _state.value.done)
         Thread {
             var r: Scanner.Result? = null
-            if (cacheOnly) r = try { Scanner(app).scan(folders, useCacheOnly = true) } catch (e: Throwable) { CrashLog.note(app, e); null }
+            var fromCache = false
+            if (cacheOnly) {
+                r = try { Scanner(app).scan(folders, useCacheOnly = true) } catch (e: Throwable) { CrashLog.note(app, e); null }
+                if (r != null) fromCache = true
+            }
             if (r == null) {
                 found = 0
                 var last = 0L
@@ -102,6 +106,9 @@ object ScanJob {
                     val f = againFull
                     again = false; againFull = false
                     request(app, full = f)
+                } else if (fromCache) {
+                    // Na abertura pelo cache, adia a leitura das letras para depois da lista aparecer
+                    Job.main.postDelayed({ if (!running && !Job.running && InfoJob.reader == null) InfoJob.request(app) }, 1200L)
                 } else {
                     // Lê a sincronia das letras que faltam logo depois, por trás, mesmo com a tela fechada
                     InfoJob.request(app)

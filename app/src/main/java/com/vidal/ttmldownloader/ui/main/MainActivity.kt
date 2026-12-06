@@ -66,10 +66,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
@@ -90,7 +88,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.DownloadMode
 import com.vidal.ttmldownloader.download.DownloadService
@@ -180,6 +177,7 @@ class MainActivity : ComponentActivity() {
     private var pinTopUntil = 0L
     private var pinTopRequest by mutableIntStateOf(0)
     private var listStateRef: LazyListState? = null
+    private var scrollUpRef: (() -> Unit)? = null
     private var npStarted by mutableStateOf(false)
     private var npEnabled by mutableStateOf(false)
     private var focusManagerRef: FocusManager? = null
@@ -256,6 +254,7 @@ class MainActivity : ComponentActivity() {
         handledScanDoneId = ScanJob.state.value.done?.id ?: 0L
         if (!Job.running) {
             if (Job.tracks.isEmpty()) {
+                if (initialTags && folders.isNotEmpty()) TagIndex.prefetch(this)
                 openFromCache()
             } else {
                 syncTracksFromJob()
@@ -488,6 +487,8 @@ class MainActivity : ComponentActivity() {
         if (Job.needsRescan) {
             Job.needsRescan = false
             rescan()
+        } else if (!Job.running && InfoJob.reader == null) {
+            handler.postDelayed({ if (!isDestroyed && !Job.running && !ScanJob.running && InfoJob.reader == null) InfoJob.request(this) }, 350L)
         }
     }
 
@@ -929,7 +930,6 @@ class MainActivity : ComponentActivity() {
 
         val scanning = scanState.running || deleting || settling
         val lyricsDone = remember(allTracks, renderTick) { allTracks.all { it.lyricsRead } }
-        val scope = rememberCoroutineScope()
         val density = LocalDensity.current
         val view = LocalView.current
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -972,6 +972,7 @@ class MainActivity : ComponentActivity() {
                 onOpenLyrics = { t, follow -> openPreview(t, follow) },
                 onQuickSearch = { text, collapseChildren -> applyQuickSearch(text, collapseChildren) },
                 onPickFolders = { pickFolders() },
+                onBindScrollUp = { scrollUpRef = it },
             )
 
             PinnedLibraryHeader(
@@ -1029,7 +1030,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            var scrollToTopJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
             AnimatedVisibility(
                 visible = showScrollToTop && !reportOpen && folders.isNotEmpty() && reportCat == null && lyricsPickTarget == null,
                 enter = fadeIn(tween(150)) + scaleIn(spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), initialScale = 0.8f),
@@ -1042,39 +1042,7 @@ class MainActivity : ComponentActivity() {
                 Surface(
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        scrollToTopJob?.cancel()
-                        scrollToTopJob = scope.launch {
-                            if (listState.firstVisibleItemIndex > 20) {
-                                listState.scrollToItem(14)
-                            }
-                            listState.scroll {
-                                var lastNanos = 0L
-                                while (true) {
-                                    val info = listState.layoutInfo
-                                    val visible = info.visibleItemsInfo
-                                    val item0 = visible.firstOrNull { it.index == 0 }
-                                    val remaining = if (item0 != null) {
-                                        item0.offset.toFloat()
-                                    } else {
-                                        val avg = if (visible.isNotEmpty()) visible.sumOf { it.size }.toFloat() / visible.size else 180f
-                                        -(listState.firstVisibleItemIndex * avg + listState.firstVisibleItemScrollOffset)
-                                    }
-                                    if (item0 != null && remaining >= -1f) {
-                                        if (remaining < 0f) scrollBy(remaining)
-                                        break
-                                    }
-                                    val step = withFrameNanos { now ->
-                                        val dt = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000f).coerceIn(1f / 240f, 0.05f)
-                                        lastNanos = now
-                                        val decay = (1f - kotlin.math.exp(-10.5 * dt)).toFloat()
-                                        val raw = remaining * decay
-                                        if (item0 != null) raw.coerceAtMost(-1.5f).coerceAtLeast(remaining) else raw.coerceAtMost(-4f)
-                                    }
-                                    val consumed = scrollBy(step)
-                                    if (kotlin.math.abs(consumed) < 0.1f) break
-                                }
-                            }
-                        }
+                        scrollUpRef?.invoke()
                     },
                     shape = CircleShape,
                     color = colors.secondaryContainer,
@@ -1201,7 +1169,7 @@ class MainActivity : ComponentActivity() {
                     Text(
                         "Organize with MediaStore: songs are grouped by the artist and album tags of each file, read from Android's music index. The app asks for access to your music.\n\n" +
                             "By folders: each folder is one group. The app doesn't use MediaStore or ask for more access.\n\n" +
-                            "You can change this anytime in Settings › Music folders.",
+                            "You can change this anytime in Settings › Library.",
                     )
                 },
                 confirmButton = {

@@ -19,6 +19,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import com.vidal.ttmldownloader.model.Track
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -146,8 +148,10 @@ object NowPlaying {
     private val main = Handler(Looper.getMainLooper())
     private var watched: List<Pair<MediaController, MediaController.Callback>> = emptyList()
     private var lastKey: List<Any?>? = null
-    private val labelCache = HashMap<String, String?>()
-    private val iconCache = HashMap<String, Bitmap?>()
+    private val labelCache = ConcurrentHashMap<String, String>()
+    private val iconCache = ConcurrentHashMap<String, Bitmap>()
+    private val metaFetched = ConcurrentHashMap.newKeySet<String>()
+    private val bg = Executors.newSingleThreadExecutor { Thread(it, "now-playing-meta").apply { isDaemon = true } }
 
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { if (manager != null) watch(it.orEmpty()) }
 
@@ -167,8 +171,27 @@ object NowPlaying {
         return try {
             m.addOnActiveSessionsChangedListener(sessionsListener, component(c), main)
             manager = m; appCtx = c
-            watch(m.getActiveSessions(component(c)))
             main.removeCallbacks(poll); main.postDelayed(poll, POLL_MS)
+            bg.execute {
+                val list = try {
+                    m.getActiveSessions(component(c))
+                } catch (_: SecurityException) {
+                    main.post {
+                        if (manager !== m) return@post
+                        try { m.removeOnActiveSessionsChangedListener(sessionsListener) } catch (_: Exception) { }
+                        manager = null
+                        main.removeCallbacks(poll)
+                        unwatch()
+                        users = (users - 1).coerceAtLeast(0)
+                        publish(null)
+                    }
+                    return@execute
+                } catch (_: Throwable) {
+                    return@execute
+                }
+                for (ctrl in list) loadMetaBlocking(c, ctrl.packageName)
+                main.post { if (manager === m) watch(list) }
+            }
             true
         } catch (_: SecurityException) {
             try { m.removeOnActiveSessionsChangedListener(sessionsListener) } catch (_: Exception) { }
@@ -367,16 +390,14 @@ object NowPlaying {
         )
     }
 
-    private fun label(pkg: String): String? = labelCache.getOrPut(pkg) {
+    private fun loadMetaBlocking(c: Context, pkg: String) {
+        if (!metaFetched.add(pkg)) return
         try {
-            val pm = appCtx!!.packageManager
-            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-        } catch (_: Exception) { null }
-    }
-
-    private fun appIcon(pkg: String): Bitmap? = iconCache.getOrPut(pkg) {
+            val pm = c.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString().let { labelCache[pkg] = it }
+        } catch (_: Exception) { }
         try {
-            val d = appCtx!!.packageManager.getApplicationIcon(pkg)
+            val d = c.packageManager.getApplicationIcon(pkg)
             val size = 96
             val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
@@ -389,8 +410,35 @@ object NowPlaying {
                 d.setBounds(0, 0, size, size)
                 d.draw(canvas)
             }
-            bmp
-        } catch (_: Exception) { null }
+            iconCache[pkg] = bmp
+        } catch (_: Exception) { }
+    }
+
+    private fun ensureMetaAsync(pkg: String) {
+        if (pkg in metaFetched) return
+        val c = appCtx ?: return
+        bg.execute {
+            if (pkg in metaFetched) return@execute
+            loadMetaBlocking(c, pkg)
+            main.post {
+                if (manager != null) {
+                    lastKey = null
+                    refresh()
+                }
+            }
+        }
+    }
+
+    private fun label(pkg: String): String? {
+        labelCache[pkg]?.let { return it }
+        ensureMetaAsync(pkg)
+        return null
+    }
+
+    private fun appIcon(pkg: String): Bitmap? {
+        iconCache[pkg]?.let { return it }
+        ensureMetaAsync(pkg)
+        return null
     }
 
     private fun publish(t: NowPlayingTrack?, precomputedKey: List<Any?>? = null) {
@@ -422,11 +470,45 @@ object NowPlaying {
     private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]+")
     private val EXTRA = Regex("""\s*[(\[][^)\]]*(?:feat|ft\.|with|remaster|version|edit|live|mix)[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
 
-    private fun norm(s: String?): String =
-        java.text.Normalizer.normalize((s ?: "").replace(EXTRA, "").lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "").replace(NON_ALNUM, "")
+    private fun isAscii(s: String): Boolean {
+        for (i in 0 until s.length) if (s[i].code >= 128) return false
+        return true
+    }
 
-    private fun words(s: String?): Set<String> =
-        java.text.Normalizer.normalize((s ?: "").lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "").split(NON_ALNUM).filter { it.isNotBlank() }.toSet()
+    private fun norm(s: String?): String {
+        val raw = s ?: return ""
+        val stripped = if ('(' in raw || '[' in raw) raw.replace(EXTRA, "") else raw
+        if (isAscii(stripped)) {
+            val out = StringBuilder(stripped.length)
+            for (i in 0 until stripped.length) {
+                val c = stripped[i]
+                if (c in 'a'..'z' || c in '0'..'9') out.append(c)
+                else if (c in 'A'..'Z') out.append((c.code + 32).toChar())
+            }
+            return out.toString()
+        }
+        return java.text.Normalizer.normalize(stripped.lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "").replace(NON_ALNUM, "")
+    }
+
+    private fun words(s: String?): Set<String> {
+        val raw = s ?: return emptySet()
+        if (isAscii(raw)) {
+            val out = LinkedHashSet<String>()
+            val cur = StringBuilder()
+            for (i in 0 until raw.length) {
+                val c = raw[i]
+                if (c in 'a'..'z' || c in '0'..'9') cur.append(c)
+                else if (c in 'A'..'Z') cur.append((c.code + 32).toChar())
+                else if (cur.isNotEmpty()) {
+                    out += cur.toString()
+                    cur.setLength(0)
+                }
+            }
+            if (cur.isNotEmpty()) out += cur.toString()
+            return out
+        }
+        return java.text.Normalizer.normalize(raw.lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "").split(NON_ALNUM).filter { it.isNotBlank() }.toSet()
+    }
 
     private val ID_AT_END = Regex("""(\d+)$""")
     private val STOPWORDS = setOf("the", "and", "a", "an", "of", "for", "in", "on", "to", "by", "de", "la", "el", "en", "y", "e", "feat", "ft", "with", "vs")

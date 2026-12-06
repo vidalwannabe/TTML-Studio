@@ -116,6 +116,31 @@ object TagIndex {
     private val lock = Object()
     @Volatile private var running = 0
 
+    private class Prefetch(val atMs: Long, val latch: CountDownLatch, @Volatile var rows: Map<String, Row>? = null)
+    @Volatile private var prefetched: Prefetch? = null
+    private val prefetchLock = Any()
+
+    /** Pré-carrega o índice do MediaStore em paralelo ao scan do cache na abertura do app. */
+    fun prefetch(ctx: Context) {
+        if (!granted(ctx)) return
+        val now = android.os.SystemClock.uptimeMillis()
+        synchronized(prefetchLock) {
+            val cur = prefetched
+            if (cur != null && now - cur.atMs < 15_000L) return
+            val p = Prefetch(now, CountDownLatch(1))
+            prefetched = p
+            val app = ctx.applicationContext
+            Thread {
+                try {
+                    p.rows = query(app)
+                } catch (_: Exception) {
+                } finally {
+                    p.latch.countDown()
+                }
+            }.start()
+        }
+    }
+
     /** Espera a leitura em andamento terminar (até [timeoutMs]). Fora da thread principal. */
     fun awaitIdle(timeoutMs: Long = 30_000) {
         val until = System.currentTimeMillis() + timeoutMs
@@ -140,7 +165,24 @@ object TagIndex {
     private fun load(ctx: Context, tracks: List<Track>, refresh: Boolean): Result {
         try {
             if (!granted(ctx)) return Result(false, emptyList())
-            var rows = try { query(ctx) } catch (_: Exception) { return Result(false, emptyList()) }
+            val p = synchronized(prefetchLock) {
+                if (refresh) {
+                    prefetched = null
+                    null
+                } else {
+                    val cur = prefetched
+                    if (cur != null && android.os.SystemClock.uptimeMillis() - cur.atMs < 15_000L) {
+                        prefetched = null
+                        cur
+                    } else null
+                }
+            }
+            var rows = if (p != null) {
+                try { p.latch.await(15, TimeUnit.SECONDS) } catch (_: InterruptedException) { }
+                p.rows ?: try { query(ctx) } catch (_: Exception) { return Result(false, emptyList()) }
+            } else {
+                try { query(ctx) } catch (_: Exception) { return Result(false, emptyList()) }
+            }
             val reread = ArrayList<Track>()
             if (refresh) {
                 val stale = tracks.mapNotNull { t ->

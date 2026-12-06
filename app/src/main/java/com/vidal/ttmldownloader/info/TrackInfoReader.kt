@@ -2,6 +2,8 @@ package com.vidal.ttmldownloader.info
 
 import android.content.Context
 import android.provider.DocumentsContract
+import android.util.JsonReader
+import android.util.JsonWriter
 import android.util.Log
 import com.vidal.ttmldownloader.lyrics.AppMark
 import com.vidal.ttmldownloader.lyrics.Censor
@@ -16,8 +18,6 @@ import java.util.LinkedList
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * Lê, em segundo plano, o que as etiquetas de sincronia e os filtros mais lentos precisam: de cada
@@ -34,7 +34,9 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
 
     private val file = cacheFile(ctx)
     /** Cache guardado, lido só quando a leitura começa (na thread dela, nunca na principal). */
-    private val old: Map<String, Pair<Long, String>> by lazy { if (ignoreCache) emptyMap() else load(file) }
+    private val old: Map<String, Pair<Long, String>> by lazy {
+        if (ignoreCache) emptyMap() else consumeHandedOff(file) ?: load(file)
+    }
     private val fresh: MutableMap<String, Pair<Long, String>> = ConcurrentHashMap()
     /** Músicas que ainda faltam ler, na ordem de leitura. Sempre usada dentro de synchronized(queue). */
     private val queue = LinkedList<Track>()
@@ -128,6 +130,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         private const val SAVE_MS = 10_000L
         /** Uma gravação por vez, de qualquer leitura (uma cancelada e uma nova podiam gravar juntas). */
         private val SAVE_LOCK = Any()
+        @Volatile private var handedOff: Pair<Long, Map<String, Pair<Long, String>>>? = null
         private val transientFailed = java.util.Collections.synchronizedSet(HashSet<String>())
         private val LRC_MARKS = Regex("""\[[^\]]*]|<[^>]*>""")
 
@@ -191,8 +194,11 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
          * não mudou ganha a sincronia e os asteriscos guardados. As que faltarem ficam para [run].
          */
         fun applyCached(ctx: Context, tracks: List<Track>) {
-            val old = load(cacheFile(ctx))
+            val f = cacheFile(ctx)
+            val ts = f.lastModified()
+            val old = load(f)
             if (old.isEmpty()) return
+            synchronized(SAVE_LOCK) { handedOff = ts to old }
             for (t in tracks) {
                 val ttml = t.ttmlId
                 if (ttml != null && t.ttmlFacts == null && t.ttmlMtime > 0) {
@@ -219,10 +225,30 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
             }
         }
 
+        private fun consumeHandedOff(file: File): Map<String, Pair<Long, String>>? = synchronized(SAVE_LOCK) {
+            val h = handedOff ?: return null
+            handedOff = null
+            if (file.lastModified() == h.first) h.second else null
+        }
+
         private fun load(file: File): Map<String, Pair<Long, String>> = synchronized(SAVE_LOCK) {
+            if (!file.isFile) return emptyMap()
             try {
-                val o = JSONObject(file.readText())
-                o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { it.getLong(0) to it.getString(1) } }
+                JsonReader(file.bufferedReader(Charsets.UTF_8)).use { r ->
+                    val out = HashMap<String, Pair<Long, String>>(4096)
+                    r.beginObject()
+                    while (r.hasNext()) {
+                        val k = r.nextName()
+                        r.beginArray()
+                        val m = r.nextLong()
+                        val c = r.nextString()
+                        while (r.hasNext()) r.skipValue()
+                        r.endArray()
+                        out[k] = m to c
+                    }
+                    r.endObject()
+                    out
+                }
             } catch (_: Exception) { emptyMap() }
         }
     }
@@ -330,13 +356,18 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
      * que não existem mais). Incompleta, mantém também o que já estava guardado.
      */
     private fun save(complete: Boolean): Unit = synchronized(SAVE_LOCK) {
+        handedOff = null
         if (fresh.isEmpty() && !complete) return
         try {
             val all = if (complete) fresh else old + fresh
-            val o = JSONObject()
-            for ((k, v) in all) o.put(k, JSONArray().put(v.first).put(v.second))
             val tmp = File(file.path + ".part")
-            tmp.writeText(o.toString())
+            JsonWriter(tmp.bufferedWriter(Charsets.UTF_8)).use { w ->
+                w.beginObject()
+                for ((k, v) in all) {
+                    w.name(k).beginArray().value(v.first).value(v.second).endArray()
+                }
+                w.endObject()
+            }
             if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
         } catch (e: Throwable) { Log.w(TAG, "can't save the cache", e) }
     }

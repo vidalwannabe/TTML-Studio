@@ -3,12 +3,12 @@ package com.vidal.ttmldownloader.scan
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.util.JsonReader
+import android.util.JsonWriter
 import com.vidal.ttmldownloader.download.Downloader
 import com.vidal.ttmldownloader.model.MusicFolder
 import com.vidal.ttmldownloader.model.Track
 import java.io.File
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * Procura as músicas nas pastas escolhidas e guarda o que leu em `scan_cache.json`.
@@ -252,27 +252,68 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
         return Dir(mtime, entries)
     }
 
-    private fun load(): Map<String, Dir> = try {
-        val o = JSONObject(file.readText())
-        o.keys().asSequence().associateWith { k ->
-            val d = o.getJSONObject(k)
-            val arr = d.getJSONArray("e")
-            Dir(d.getLong("m"), (0 until arr.length()).map {
-                val e = arr.getJSONArray(it)
-                Entry(e.getString(0), e.getString(1), e.getInt(2) == 1, e.getLong(3))
-            })
-        }
-    } catch (_: Exception) { emptyMap() }
+    private fun load(): Map<String, Dir> {
+        if (!file.isFile) return emptyMap()
+        return try {
+            JsonReader(file.bufferedReader(Charsets.UTF_8)).use { r ->
+                val out = HashMap<String, Dir>(1024)
+                r.beginObject()
+                while (r.hasNext()) {
+                    val k = r.nextName()
+                    var mtime = 0L
+                    var entries: List<Entry> = emptyList()
+                    r.beginObject()
+                    while (r.hasNext()) {
+                        when (r.nextName()) {
+                            "m" -> mtime = r.nextLong()
+                            "e" -> {
+                                val list = ArrayList<Entry>()
+                                r.beginArray()
+                                while (r.hasNext()) {
+                                    r.beginArray()
+                                    val id = r.nextString()
+                                    val name = r.nextString()
+                                    val isDir = r.nextInt() == 1
+                                    val em = r.nextLong()
+                                    while (r.hasNext()) r.skipValue()
+                                    r.endArray()
+                                    list += Entry(id, name, isDir, em)
+                                }
+                                r.endArray()
+                                entries = list
+                            }
+                            else -> r.skipValue()
+                        }
+                    }
+                    r.endObject()
+                    out[k] = Dir(mtime, entries)
+                }
+                r.endObject()
+                out
+            }
+        } catch (_: Exception) { emptyMap() }
+    }
 
     private fun save() {
-        val o = JSONObject()
-        for ((k, d) in fresh) {
-            val arr = JSONArray()
-            for (e in d.entries) arr.put(JSONArray().put(e.id).put(e.name).put(if (e.isDir) 1 else 0).put(e.mtime))
-            o.put(k, JSONObject().put("m", d.mtime).put("e", arr))
-        }
         val tmp = File(file.path + ".part")
-        tmp.writeText(o.toString())
-        tmp.renameTo(file)
+        JsonWriter(tmp.bufferedWriter(Charsets.UTF_8)).use { w ->
+            w.beginObject()
+            for ((k, d) in fresh) {
+                w.name(k).beginObject()
+                w.name("m").value(d.mtime)
+                w.name("e").beginArray()
+                for (e in d.entries) {
+                    w.beginArray()
+                        .value(e.id)
+                        .value(e.name)
+                        .value(if (e.isDir) 1 else 0)
+                        .value(e.mtime)
+                        .endArray()
+                }
+                w.endArray().endObject()
+            }
+            w.endObject()
+        }
+        if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
     }
 }

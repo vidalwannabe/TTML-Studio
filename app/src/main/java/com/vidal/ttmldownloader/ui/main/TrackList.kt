@@ -268,6 +268,7 @@ internal fun TrackList(
     onOpenLyrics: (Track, Boolean) -> Unit,
     onQuickSearch: (String, Boolean) -> Unit,
     onPickFolders: () -> Unit,
+    onBindScrollUp: ((() -> Unit) -> Unit) = {},
 ) {
     val density = LocalDensity.current
     val motion = MaterialTheme.motionScheme
@@ -294,44 +295,6 @@ internal fun TrackList(
     }
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress && !autoScrolling && curtain != null) curtain = null
-    }
-
-    fun handleToggleOpen(key: String) {
-        val node = findGroupNode(tree, key)
-        if (node != null) {
-            val opening = !node.row.open
-            val closingChildren = if (opening) emptyList() else buildNodeChildren(node, CURTAIN_MAX_CHILDREN)
-            curtain = if (opening || closingChildren.isNotEmpty()) {
-                val nextToken = ++curtainSeq
-                val sessionId = if (curtain?.key == key) curtain!!.sessionId else nextToken
-                ActiveCurtain(key, opening, closingChildren, nextToken, sessionId)
-            } else null
-            if (opening) {
-                scrollToGroupKey = if (autoScroll) key else null
-                scrollToGroupToken++
-                if (hasClosedPrevSibling(tree, key)) {
-                    gapAnchorKey = key
-                    gapAnchorOpening = true
-                    gapAnchorPx = 0f
-                    gapAnchorToken++
-                } else {
-                    gapAnchorKey = null
-                }
-            } else {
-                // Cancela qualquer rolagem de abertura em curso imediatamente ao colapsar
-                scrollToGroupKey = null
-                scrollToGroupToken++
-                if (hasClosedPrevSibling(tree, key)) {
-                    gapAnchorKey = key
-                    gapAnchorOpening = false
-                    gapAnchorPx = gapExtraMaxPx
-                    gapAnchorToken++
-                } else {
-                    gapAnchorKey = null
-                }
-            }
-        }
-        onToggleOpen(key)
     }
 
     val flatItems = remember(tree, curtain) {
@@ -392,6 +355,52 @@ internal fun TrackList(
         out
     }
 
+    fun handleToggleOpen(key: String) {
+        val node = findGroupNode(tree, key)
+        if (node != null) {
+            val opening = !node.row.open
+            val closingChildren = if (opening) emptyList() else buildNodeChildren(node, CURTAIN_MAX_CHILDREN)
+            curtain = if (opening || closingChildren.isNotEmpty()) {
+                val nextToken = ++curtainSeq
+                val sessionId = if (curtain?.key == key) curtain!!.sessionId else nextToken
+                ActiveCurtain(key, opening, closingChildren, nextToken, sessionId)
+            } else null
+            if (opening) {
+                val flatIdx = flatItems.indexOfFirst { it.stableKey == "g:$key" }
+                val alreadyAtTop = if (flatIdx >= 0) {
+                    val vis = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 1 + flatIdx }
+                    val curGapPx = (flatItems[flatIdx] as? FlatItem.Group)?.topGap?.let { with(density) { it.toPx() } } ?: 0f
+                    val full10Px = with(density) { 10.dp.toPx() }
+                    val cardTopPx = vis?.let { it.offset + curGapPx }
+                    cardTopPx != null && cardTopPx >= -4f && cardTopPx <= full10Px + 4f
+                } else false
+                scrollToGroupKey = if (autoScroll && !alreadyAtTop) key else null
+                scrollToGroupToken++
+                if (hasClosedPrevSibling(tree, key)) {
+                    gapAnchorKey = key
+                    gapAnchorOpening = true
+                    gapAnchorPx = 0f
+                    gapAnchorToken++
+                } else {
+                    gapAnchorKey = null
+                }
+            } else {
+                // Cancela qualquer rolagem de abertura em curso imediatamente ao colapsar
+                scrollToGroupKey = null
+                scrollToGroupToken++
+                if (hasClosedPrevSibling(tree, key)) {
+                    gapAnchorKey = key
+                    gapAnchorOpening = false
+                    gapAnchorPx = gapExtraMaxPx
+                    gapAnchorToken++
+                } else {
+                    gapAnchorKey = null
+                }
+            }
+        }
+        onToggleOpen(key)
+    }
+
     LaunchedEffect(gapAnchorToken) {
         if (gapAnchorToken == 0L || gapAnchorKey == null) return@LaunchedEffect
         val start = if (gapAnchorOpening) 0f else gapExtraMaxPx
@@ -408,7 +417,7 @@ internal fun TrackList(
                 gapAnchorPx = value
                 val step = value - prev
                 prev = value
-                if (step != 0f && !autoScrolling) listState.dispatchRawDelta(step)
+                if (step != 0f) listState.dispatchRawDelta(step)
             }
         } finally {
             gapAnchorKey = null
@@ -494,6 +503,85 @@ internal fun TrackList(
     }
 
     val scope = rememberCoroutineScope()
+    var scrollUpJob by remember { mutableStateOf<CoroutineJob?>(null) }
+
+    fun stepScrollUp() {
+        curtain = null
+        scrollToGroupKey = null
+        scrollToGroupToken++
+        fun gapOf(idx: Int): Int = (flatItems.getOrNull(idx) as? FlatItem.Group)?.topGap?.let { with(density) { it.roundToPx() } } ?: 0
+        fun findParentGroupIdx(fromIdx: Int, maxDepth: Int? = null): Int? {
+            for (i in fromIdx downTo 0) {
+                val it = flatItems[i]
+                if (it is FlatItem.Group && (maxDepth == null || it.row.depth <= maxDepth)) return i
+            }
+            return null
+        }
+        val topItem = listState.layoutInfo.visibleItemsInfo.firstOrNull {
+            it.index >= 1 && (it.index - 1) in flatItems.indices && it.offset + it.size > 4
+        }
+        var targetFlatIdx: Int? = if (topItem == null || flatItems.isEmpty()) {
+            null
+        } else {
+            val topFlatIdx = topItem.index - 1
+            when (val topFlat = flatItems[topFlatIdx]) {
+                is FlatItem.Song -> findParentGroupIdx(topFlatIdx - 1)
+                is FlatItem.Group -> {
+                    if (topFlat.row.depth > 0) {
+                        if (topFlat.row.open && topItem.offset + gapOf(topFlatIdx) < -topItem.size / 2) topFlatIdx
+                        else findParentGroupIdx(topFlatIdx - 1, maxDepth = 0)
+                    } else null
+                }
+                is FlatItem.Curtain -> flatItems.indexOfFirst { it.stableKey == "g:${topFlat.groupKey}" }.takeIf { it >= 0 }
+            }
+        }
+        targetFlatIdx?.let { resolved ->
+            val vis = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 1 + resolved }
+            val tGap = gapOf(resolved)
+            if (vis != null && vis.offset + tGap >= -6) {
+                val g = flatItems[resolved] as? FlatItem.Group
+                targetFlatIdx = if (g != null && g.row.depth > 0) findParentGroupIdx(resolved - 1, maxDepth = 0) else null
+            }
+        }
+        val targetIndex = targetFlatIdx?.let { 1 + it } ?: 0
+        val targetOffsetPx = targetFlatIdx?.let { gapOf(it) } ?: 0
+        scrollUpJob?.cancel()
+        scrollUpJob = scope.launch {
+            if (listState.firstVisibleItemIndex - targetIndex > 20) {
+                listState.scrollToItem(targetIndex + 14)
+            }
+            listState.scroll {
+                var lastNanos = 0L
+                while (true) {
+                    val info = listState.layoutInfo
+                    val visible = info.visibleItemsInfo
+                    val targetVis = visible.firstOrNull { it.index == targetIndex }
+                    val remaining = if (targetVis != null) {
+                        targetVis.offset.toFloat() + targetOffsetPx
+                    } else {
+                        val avg = if (visible.isNotEmpty()) visible.sumOf { it.size }.toFloat() / visible.size else 180f
+                        val distItems = (listState.firstVisibleItemIndex - targetIndex).coerceAtLeast(0)
+                        -(distItems * avg + listState.firstVisibleItemScrollOffset)
+                    }
+                    if (targetVis != null && remaining >= -1f) {
+                        if (remaining < 0f) scrollBy(remaining)
+                        break
+                    }
+                    val step = withFrameNanos { now ->
+                        val dt = if (lastNanos == 0L) 1f / 60f else ((now - lastNanos) / 1_000_000_000f).coerceIn(1f / 240f, 0.05f)
+                        lastNanos = now
+                        val decay = (1f - exp(-10.5 * dt)).toFloat()
+                        val raw = remaining * decay
+                        if (targetVis != null) raw.coerceAtMost(-1.5f).coerceAtLeast(remaining) else raw.coerceAtMost(-4f)
+                    }
+                    val consumed = scrollBy(step)
+                    if (abs(consumed) < 0.1f) break
+                }
+            }
+        }
+    }
+    SideEffect { onBindScrollUp(::stepScrollUp) }
+
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,

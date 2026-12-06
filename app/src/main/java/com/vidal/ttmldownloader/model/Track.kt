@@ -200,7 +200,14 @@ class Track(
         @Volatile var useTags = false
         private val MARKS = Regex("\\p{M}")
         private val TRACK_NUMBER = Regex("""^\d{1,3}\s*[-.]\s*""")
-        fun norm(s: String): String = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "")
+        fun norm(s: String): String {
+            for (i in 0 until s.length) {
+                if (s[i].code >= 128) {
+                    return java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "")
+                }
+            }
+            return s.lowercase()
+        }
     }
 }
 

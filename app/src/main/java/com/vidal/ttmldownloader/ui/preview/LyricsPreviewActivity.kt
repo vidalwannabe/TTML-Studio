@@ -213,9 +213,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var hasLyricsNow by mutableStateOf(false)
     private var hasTiming by mutableStateOf(false)
     /**
-     * "Animate lyrics" (Settings › Tweaks, desligado por padrão), só com letra sincronizada: a linha
-     * do momento cresce um pouco (e a anterior volta ao tamanho normal) e, por palavra, a cor corre
-     * por dentro de cada palavra no tempo do canto.
+     * Animação padrão em letras sincronizadas: a linha do momento cresce um pouco (e a anterior
+     * volta ao tamanho normal) e, por palavra, a cor corre por dentro de cada palavra no tempo do canto.
      */
     private var animate by mutableStateOf(false)
 
@@ -558,7 +557,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             else -> null
         }
         val words = parsed.any { it.words.isNotEmpty() }
-        val computedAnimate = synced && !unreadable && prefs.getBoolean("animateLyrics", false)
+        val computedAnimate = synced && !unreadable
         val kind = when {
             unreadable -> "Unknown format"
             words -> "Word"
