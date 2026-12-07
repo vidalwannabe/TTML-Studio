@@ -293,6 +293,8 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var askDelete by mutableStateOf(false)
     private var askReplace by mutableStateOf(false)
     private var askReplaceClean by mutableStateOf(false)
+    /** Aviso de que a música já tem letra, com "Download and replace" desligado. */
+    private var askHasLyrics by mutableStateOf(false)
     private var showTitle by mutableStateOf(false)
     private var cleanDownloadEnabled by mutableStateOf(false)
 
@@ -1265,6 +1267,24 @@ class LyricsPreviewActivity : ComponentActivity() {
                 onDismiss = { askReplace = false; askReplaceClean = false },
             )
         }
+        if (askHasLyrics) AlertDialog(
+            onDismissRequest = { askHasLyrics = false },
+            title = { Text("This song already has lyrics") },
+            text = { Text("To replace it with new lyrics, turn on “Download and replace” in Settings.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        askHasLyrics = false
+                        startActivity(
+                            Intent(this@LyricsPreviewActivity, com.vidal.ttmldownloader.ui.settings.SettingsActivity::class.java)
+                                .putExtra(com.vidal.ttmldownloader.ui.settings.SettingsActivity.EXTRA_DOWNLOADS_END, true),
+                        )
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) { Text("Open settings") }
+            },
+            dismissButton = { TextButton(onClick = { askHasLyrics = false }, shapes = ButtonDefaults.shapes()) { Text("Cancel") } },
+        )
         if (showTitle) AlertDialog(
             onDismissRequest = { showTitle = false },
             text = { Text(title) },
@@ -1402,6 +1422,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                                 if (working || deleting || !showPrimary) Unit
                                                 else if (showSave) saveChanges()
                                                 else if (Job.running) toast("Wait until the download finishes, or tap Stop.")
+                                                else if (hasFileNow && !prefs.getBoolean("force", false)) askHasLyrics = true
                                                 else { askReplaceClean = false; askReplace = true }
                                             },
                                             shapes = ButtonDefaults.shapes(
