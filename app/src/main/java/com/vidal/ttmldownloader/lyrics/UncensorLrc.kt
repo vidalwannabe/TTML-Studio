@@ -8,13 +8,18 @@ package com.vidal.ttmldownloader.lyrics
  */
 object UncensorLrc {
 
-    /** [source] é a outra letra (texto puro, LRC ou TTML já lido; os tempos são ignorados). */
-    fun applyLrc(lrc: String, source: String): Uncensor.Result = Uncensor.fix(lrc, lrcWords(lrc), source)
+    /**
+     * [source] é a outra letra (texto puro, LRC ou TTML já lido; os tempos são ignorados). Regras do
+     * .lrc: qualquer palavra serve se tiver o tamanho e as letras visíveis da censurada; uma fonte
+     * com outra palavra no lugar do palavrão (versão clean) é descartada inteira
+     * ([Uncensor.Result.cleanSource]); num trecho curto, as palavras que faltavam entram junto.
+     */
+    fun applyLrc(lrc: String, source: String): Uncensor.Result = Uncensor.fix(lrc, lrcWords(lrc), source, lrc = true)
 
     /**
      * Palavras do .lrc com posições editáveis. Uma palavra censurada partida por tempos (um tempo
-     * por letra, "<00:40.50>*<00:40.59>*") é editável: a palavra nova é distribuída pelos pedaços
-     * ([Uncensor.distribute]). Outra palavra partida por tempos entra no alinhamento, mas não é
+     * por letra, "<00:40.50>*<00:40.59>*") é editável: a palavra nova fica num tempo só, o do
+     * primeiro asterisco. Outra palavra partida por tempos entra no alinhamento, mas não é
      * editável. Uma linha com os mesmos tempos da anterior é tradução e fica de fora.
      */
     private fun lrcWords(lrc: String): List<Uncensor.Word> {

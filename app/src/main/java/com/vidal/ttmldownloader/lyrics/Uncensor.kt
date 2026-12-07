@@ -12,7 +12,15 @@ import com.vidal.ttmldownloader.util.scan
  */
 object Uncensor {
 
-    class Result(val text: String, val censored: Int, val replaced: Int, val similarity: Double, val pairs: List<Pair<String, String>>)
+    /** [cleanSource]: no .lrc, a fonte foi descartada por ser uma versão clean (troca o palavrão por outra palavra). */
+    class Result(
+        val text: String,
+        val censored: Int,
+        val replaced: Int,
+        val similarity: Double,
+        val pairs: List<Pair<String, String>>,
+        val cleanSource: Boolean = false,
+    )
 
     private val PROF = Regex(
         "(?i)nigg|fuck|shit|bitch|motherf|" +
@@ -37,26 +45,10 @@ object Uncensor {
 
     /**
      * Uma palavra da letra: start/end = trecho de texto que contém só esta palavra (-1 = não editável).
-     * [segments]: numa palavra partida por tempos ("<t>*<t>*"), os pedaços de texto entre eles
-     * (início e fim de cada um); a palavra nova é distribuída por eles ([distribute]).
+     * [segments]: num .lrc, numa palavra partida por tempos ("<t>*<t>*"), os pedaços de texto entre
+     * eles (início e fim de cada um); a palavra nova fica num tempo só ([fix]).
      */
     internal class Word(val tok: String, val start: Int, val end: Int, val segments: List<IntArray>? = null)
-
-    /**
-     * Divide [new] pelos pedaços de uma palavra partida por tempos: cada pedaço, menos o último,
-     * fica com o mesmo número de letras que tinha; o último fica com o resto. Se [new] acabar antes,
-     * os pedaços que sobram ficam vazios (os tempos continuam).
-     */
-    internal fun distribute(new: String, lengths: List<Int>): List<String> {
-        val out = ArrayList<String>(lengths.size)
-        var pos = 0
-        for ((i, len) in lengths.withIndex()) {
-            val end = if (i == lengths.lastIndex) new.length else minOf(new.length, pos + len)
-            out += new.substring(pos, end)
-            pos = end
-        }
-        return out
-    }
 
     private fun core(tok: String): String {
         val u = if ('&' in tok) TtmlInfo.unescape(tok) else tok
@@ -169,7 +161,12 @@ object Uncensor {
         return words
     }
 
-    private fun replacement(tok: String, word: String): String? {
+    /**
+     * A palavra da fonte que entra no lugar de [tok] (sem a pontuação em volta), ou null se não
+     * combina com as letras visíveis. No TTML, ela precisa ser um palavrão conhecido ([PROF]); no
+     * .lrc ([lrc]), qualquer palavra serve, desde que tenha o mesmo número de letras da censurada.
+     */
+    private fun fitWord(tok: String, word: String, lrc: Boolean): String? {
         val m2 = CENSORED_TOKEN.find(tok) ?: return null
         val keepTrailingApos = m2.groupValues[4].endsWith("'")
         var base = word.replace(NON_WORD, "").trim('\'')
@@ -177,9 +174,25 @@ object Uncensor {
         val pre = m2.groupValues[2]; val suf = m2.groupValues[4]
         if (pre.isNotEmpty() && !base.lowercase().startsWith(pre.lowercase())) return null
         if (suf.isNotEmpty() && !base.lowercase().endsWith(suf.lowercase().trim('\''))) return null
-        if (!PROF.containsMatchIn(base)) return null
+        if (lrc) {
+            val want = (pre + m2.groupValues[3] + suf).replace("'", "").length
+            if (base.replace("'", "").length != want) return null
+        } else if (!PROF.containsMatchIn(base)) return null
         if (pre.isNotEmpty()) base = pre + base.substring(pre.length)
         if (keepTrailingApos && !base.endsWith("'")) base += "'"
+        return base
+    }
+
+    /**
+     * A palavra da fonte no lugar de uma censurada que não encaixa indica uma versão clean: não tem
+     * asteriscos e não é palavrão ("freaking" no lugar de "f***ing"). Um palavrão de outro tamanho
+     * ("niggas" no lugar de "n****") não descarta a fonte; só não entra.
+     */
+    private fun isCleanSwap(word: String) = '*' !in word && !PROF.containsMatchIn(word.replace(NON_WORD, ""))
+
+    private fun replacement(tok: String, word: String, lrc: Boolean): String? {
+        val base = fitWord(tok, word, lrc) ?: return null
+        val m2 = CENSORED_TOKEN.find(tok) ?: return null
         return m2.groupValues[1] + base + m2.groupValues[5]
     }
 
@@ -277,7 +290,7 @@ object Uncensor {
      * Núcleo comum ao TTML e ao .lrc ([UncensorLrc]): alinha [words] (lidas de [ttml], que pode ser um .lrc) com as
      * palavras de [source] e troca só as censuradas cujos vizinhos batem.
      */
-    internal fun fix(ttml: String, words: List<Word>, source: String): Result {
+    internal fun fix(ttml: String, words: List<Word>, source: String, lrc: Boolean = false): Result {
         val a = words.map { if (Censor.TOKEN.containsMatchIn(it.tok)) "\u0000" else core(it.tok) }
         val censored = a.count { it == "\u0000" }
         val srcText = source.lines().joinToString(" ") { it.replace(LRC_MARKS, " ") }
@@ -297,9 +310,31 @@ object Uncensor {
             val beforeOk = k == 0 || ops[k - 1][0] == 0
             val afterOk = k == ops.size - 1 || ops[k + 1][0] == 0
             if (!(beforeOk && afterOk)) continue
+            val oneCensored = (i1 until i2).count { a[it] == "\u0000" } == 1
+            if (lrc && !(i2 - i1 == j2 - j1 && (i1 until i2).all { a[it] == "\u0000" }) && i2 - i1 <= 4 && j2 - j1 <= 4 && oneCensored) {
+                // .lrc, trecho curto com 1 palavra censurada: as palavras visíveis do trecho ancoram as
+                // pontas, e a censurada recebe todas as palavras da fonte entre elas ("****" → "fuck are"),
+                // desde que exatamente uma delas tenha o tamanho e as letras da censurada.
+                val c = (i1 until i2).first { a[it] == "\u0000" }
+                val left = (i1 until c).map { a[it] }
+                val right = (c + 1 until i2).map { a[it] }
+                val bl = (j1 until j2).map { b[it] }
+                if (bl.size <= left.size + right.size || bl.take(left.size) != left || bl.takeLast(right.size) != right) continue
+                val mid = (j1 + left.size until j2 - right.size).toList()
+                if (mid.any { '*' in src[it] }) continue
+                val w = words[c]
+                if (w.start < 0) continue
+                val fitting = mid.filter { fitWord(w.tok, src[it], lrc = true) != null }
+                if (fitting.isEmpty() && mid.size == 1 && isCleanSwap(src[mid[0]])) return Result(ttml, censored, 0, similarity, emptyList(), cleanSource = true)
+                if (fitting.size != 1) continue
+                val m2 = CENSORED_TOKEN.find(w.tok) ?: continue
+                val parts = mid.map { j -> if (j == fitting[0]) fitWord(w.tok, src[j], lrc = true)!! else src[j].replace(NON_WORD, "").trim('\'') }
+                edits += Triple(w, w.tok, m2.groupValues[1] + parts.filter { it.isNotEmpty() }.joinToString(" ") + m2.groupValues[5])
+                continue
+            }
             val pairs: List<Pair<Int, Int>> = when {
                 i2 - i1 == j2 - j1 && (i1 until i2).all { a[it] == "\u0000" } -> (i1 until i2).zip(j1 until j2)
-                i2 - i1 <= 4 && j2 - j1 <= 4 && (i1 until i2).count { a[it] == "\u0000" } == 1 -> {
+                !lrc && i2 - i1 <= 4 && j2 - j1 <= 4 && oneCensored -> {
                     // Trecho curto com 1 palavra censurada: usa o único palavrão do LRCLIB
                     // que não aparece nas palavras visíveis do TTML nesse trecho.
                     val seen = (i1 until i2).map { a[it] }.filter { it != "\u0000" }
@@ -312,7 +347,12 @@ object Uncensor {
             for ((i, j) in pairs) {
                 val w = words[i]
                 if (w.start < 0) continue
-                val new = replacement(w.tok, src[j]) ?: continue
+                val new = replacement(w.tok, src[j], lrc)
+                if (new == null) {
+                    // .lrc: a fonte tem outra palavra no lugar do palavrão (versão clean): não serve para nada
+                    if (lrc && isCleanSwap(src[j])) return Result(ttml, censored, 0, similarity, emptyList(), cleanSource = true)
+                    continue
+                }
                 edits += Triple(w, w.tok, new)
             }
         }
@@ -320,18 +360,18 @@ object Uncensor {
         for ((w, tok, new) in edits.sortedByDescending { it.first.start }) {
             val segs = w.segments
             if (segs != null) {
-                // Palavra partida por tempos: troca cada pedaço, do último para o primeiro (os índices não mudam).
-                // Pedaços finais só de pontuação (", " com tempo próprio) ficam como estão.
+                // .lrc, palavra partida por tempos ("Mother<t1>*<t2>*<t3>*<t4>*<t5>ed"): a parte nova fica
+                // num tempo só, o do primeiro asterisco, e os tempos entre os asteriscos saem. Os pedaços
+                // antes e depois dos asteriscos ("Mother", "ed", ",") ficam com os tempos deles.
                 val texts = segs.map { out.substring(it[0], it[1]) }
-                var keep = segs.size
-                var body = new
-                while (keep > 1 && texts[keep - 1].none { it.isLetterOrDigit() || it == '*' } && body.endsWith(texts[keep - 1])) {
-                    body = body.dropLast(texts[keep - 1].length)
-                    keep--
-                }
-                val parts = distribute(body, segs.take(keep).map { it[1] - it[0] }) + texts.drop(keep)
-                for (k in segs.indices.reversed()) {
-                    out = out.substring(0, segs[k][0]) + parts[k] + out.substring(segs[k][1])
+                val k0 = texts.indexOfFirst { '*' in it }
+                val k1 = texts.indexOfLast { '*' in it }
+                val prefix = texts.take(maxOf(k0, 0)).joinToString("")
+                val suffix = texts.drop(k1 + 1).joinToString("")
+                out = if (k0 >= 0 && new.length > prefix.length + suffix.length && new.startsWith(prefix) && new.endsWith(suffix)) {
+                    out.substring(0, segs[k0][0]) + new.substring(prefix.length, new.length - suffix.length) + out.substring(segs[k1][1])
+                } else {
+                    out.substring(0, segs.first()[0]) + new + out.substring(segs.last()[1])
                 }
                 continue
             }
