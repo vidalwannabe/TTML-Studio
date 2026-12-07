@@ -24,7 +24,7 @@ android {
         applicationId = "com.vidal.ttmlstudio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 104
+        versionCode = 105
         versionName = "5.0.9"
         resValue("string", "app_name", "TTML Studio")
         buildConfigField("boolean", "UPDATES", "true")

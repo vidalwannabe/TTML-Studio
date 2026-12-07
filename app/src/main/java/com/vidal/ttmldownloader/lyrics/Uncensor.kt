@@ -164,7 +164,8 @@ object Uncensor {
     /**
      * A palavra da fonte que entra no lugar de [tok] (sem a pontuação em volta), ou null se não
      * combina com as letras visíveis. No TTML, ela precisa ser um palavrão conhecido ([PROF]); no
-     * .lrc ([lrc]), qualquer palavra serve, desde que tenha o mesmo número de letras da censurada.
+     * .lrc ([lrc]), serve qualquer palavra com o mesmo número de letras da censurada, ou um palavrão
+     * de outro tamanho (censuras que não preservam o tamanho, como "Mother****" → "Motherfucker").
      */
     private fun fitWord(tok: String, word: String, lrc: Boolean): String? {
         val m2 = CENSORED_TOKEN.find(tok) ?: return null
@@ -176,7 +177,7 @@ object Uncensor {
         if (suf.isNotEmpty() && !base.lowercase().endsWith(suf.lowercase().trim('\''))) return null
         if (lrc) {
             val want = (pre + m2.groupValues[3] + suf).replace("'", "").length
-            if (base.replace("'", "").length != want) return null
+            if (base.replace("'", "").length != want && !PROF.containsMatchIn(base)) return null
         } else if (!PROF.containsMatchIn(base)) return null
         if (pre.isNotEmpty()) base = pre + base.substring(pre.length)
         if (keepTrailingApos && !base.endsWith("'")) base += "'"
@@ -185,8 +186,7 @@ object Uncensor {
 
     /**
      * A palavra da fonte no lugar de uma censurada que não encaixa indica uma versão clean: não tem
-     * asteriscos e não é palavrão ("freaking" no lugar de "f***ing"). Um palavrão de outro tamanho
-     * ("niggas" no lugar de "n****") não descarta a fonte; só não entra.
+     * asteriscos e não é palavrão ("freaking" no lugar de "f***ing").
      */
     private fun isCleanSwap(word: String) = '*' !in word && !PROF.containsMatchIn(word.replace(NON_WORD, ""))
 
