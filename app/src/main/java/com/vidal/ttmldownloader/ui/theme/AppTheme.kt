@@ -180,7 +180,7 @@ data class AppSurfaces(
 
 val LocalAppSurfaces = staticCompositionLocalOf { AppSurfaces(Color.Unspecified, Color.Unspecified, Color.Unspecified) }
 
-/** Tons fixos de status (sincronia, aviso, instrumental). */
+/** Tons fixos de status (sincronia, aviso, instrumental, palavras censuradas trocadas). */
 data class AppTones(
     val success: Color,
     val successContainer: Color,
@@ -190,6 +190,8 @@ data class AppTones(
     val warningContainer: Color,
     val pink: Color,
     val pinkContainer: Color,
+    val purple: Color,
+    val purpleContainer: Color,
 )
 
 private val LightTones = AppTones(
@@ -201,6 +203,8 @@ private val LightTones = AppTones(
     warningContainer = Color(0xFFFBEBD3),
     pink = Color(0xFFA3376E),
     pinkContainer = Color(0xFFFFD9E8),
+    purple = Color(0xFF6B4FA8),
+    purpleContainer = Color(0xFFEADDFF),
 )
 
 private val DarkTones = AppTones(
@@ -212,6 +216,8 @@ private val DarkTones = AppTones(
     warningContainer = Color(0xFF3F2C0C),
     pink = Color(0xFFFFB0D3),
     pinkContainer = Color(0xFF5A1D3D),
+    purple = Color(0xFFD0BCFF),
+    purpleContainer = Color(0xFF3B2A63),
 )
 
 val LocalAppTones = staticCompositionLocalOf { LightTones }

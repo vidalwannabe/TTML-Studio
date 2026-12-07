@@ -6,6 +6,11 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "5.0.3" to listOf(
+            "Downloads now fix censored words in the lyrics a song keeps, including LRC files.",
+            "Fix censored words now also works on LRC files.",
+            "New Uncensored badge on lyrics whose censored words were fixed.",
+        ),
         "5.0" to listOf(
             "App renamed from TTML Downloader to TTML Studio.",
             "Swipe to dismiss the Now playing card.",

@@ -34,8 +34,11 @@ object Decision {
     fun keepWordLrc(info: TtmlInfo, old: LrcInfo?): Boolean =
         old?.sync == Sync.WORD && !(info.sync == Sync.WORD && info.voiceScore > old.voiceScore && info.voiceScore >= 2)
 
-    /** O LRCLIB só é consultado quando ajuda: TTML sem tempo por palavra ou com asteriscos. */
-    fun needsLrclib(info: TtmlInfo): Boolean = info.sync != Sync.WORD || info.censored > 0
+    /**
+     * Na escolha da letra, o LRCLIB só é consultado quando ajuda: TTML sem tempo por palavra. Os
+     * asteriscos ficam para a etapa final de descensura do download, que faz a própria busca.
+     */
+    fun needsLrclib(info: TtmlInfo): Boolean = info.sync != Sync.WORD
 
     /**
      * Regras 1 a 4. [old] é o .lrc que a música já tem (null se não tem ou no "Download and replace").

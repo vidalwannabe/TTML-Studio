@@ -22,6 +22,11 @@ object AppMark {
     const val LRC_TIMING_EDITED = "[#:Timing edited]"
     private val LRC_TIMING_EDITED_LINE = Regex("""(?m)^[ \t]*\[#:Timing edited\]""")
 
+    /** O app trocou palavras censuradas (asteriscos) desta letra: a pill "Uncensored". */
+    const val TTML_WORDS_FIXED = "<!-- Words fixed -->"
+    const val LRC_WORDS_FIXED = "[#:Words fixed]"
+    private val LRC_WORDS_FIXED_LINE = Regex("""(?m)^[ \t]*\[#:Words fixed\]""")
+
     private fun hasLrcTag(text: String, regex: Regex) = regex.containsMatchIn(text.removePrefix("\uFEFF"))
 
     private fun insertTtmlComment(text: String, comment: String): String {
@@ -53,12 +58,14 @@ object AppMark {
     fun voicesEditedTtml(text: String) = text.contains(TTML_VOICES_EDITED)
     fun timingEditedTtml(text: String) = text.contains(TTML_TIMING_EDITED)
     fun editedTtml(text: String) = voicesEditedTtml(text) || timingEditedTtml(text)
+    fun wordsFixedTtml(text: String) = text.contains(TTML_WORDS_FIXED)
 
     fun inLrc(text: String) = hasLrcTag(text, LRC_LINE)
     fun convertedLrc(text: String) = hasLrcTag(text, LRC_CONVERTED_LINE)
     fun voicesEditedLrc(text: String) = hasLrcTag(text, LRC_VOICES_EDITED_LINE)
     fun timingEditedLrc(text: String) = hasLrcTag(text, LRC_TIMING_EDITED_LINE)
     fun editedLrc(text: String) = voicesEditedLrc(text) || timingEditedLrc(text)
+    fun wordsFixedLrc(text: String) = hasLrcTag(text, LRC_WORDS_FIXED_LINE)
 
     fun markTtml(text: String): String = insertTtmlComment(text, TTML_COMMENT)
     fun markTtml(text: String, converted: Boolean): String =
@@ -72,4 +79,6 @@ object AppMark {
     fun markVoicesEditedLrc(text: String): String = insertLrcTag(text, LRC_VOICES_EDITED_LINE, LRC_VOICES_EDITED)
     fun markTimingEditedTtml(text: String): String = insertTtmlComment(text, TTML_TIMING_EDITED)
     fun markTimingEditedLrc(text: String): String = insertLrcTag(text, LRC_TIMING_EDITED_LINE, LRC_TIMING_EDITED)
+    fun markWordsFixedTtml(text: String): String = insertTtmlComment(text, TTML_WORDS_FIXED)
+    fun markWordsFixedLrc(text: String): String = insertLrcTag(text, LRC_WORDS_FIXED_LINE, LRC_WORDS_FIXED)
 }

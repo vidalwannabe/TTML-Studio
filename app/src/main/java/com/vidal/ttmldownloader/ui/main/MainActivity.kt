@@ -680,9 +680,9 @@ class MainActivity : ComponentActivity() {
             toast("Wait until the download finishes, or tap Stop.")
             return
         }
-        val todo = library.selectedTracks(allTracks).filter { it.ttmlId != null && it.ttmlFacts?.censored == true }
+        val todo = library.selectedTracks(allTracks).filter { it.fileCensored }
         if (todo.isEmpty()) {
-            toast("No selected TTML lyrics have censored words.")
+            toast("No selected lyrics have censored words.")
             return
         }
         startJob(todo, fix = true, mode = DownloadMode.SMART)
@@ -1091,7 +1091,7 @@ class MainActivity : ComponentActivity() {
 
             val selectedCensoredCount = remember(allTracks, selectedKeys, renderTick) {
                 if (selectedKeys.isEmpty()) 0
-                else allTracks.count { it.key in selectedKeys && it.ttmlId != null && it.ttmlFacts?.censored == true }
+                else allTracks.count { it.key in selectedKeys && it.fileCensored }
             }
             DownloadDock(
                 hasFolders = folders.isNotEmpty(),

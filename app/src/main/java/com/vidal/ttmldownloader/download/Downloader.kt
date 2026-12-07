@@ -18,6 +18,7 @@ import com.vidal.ttmldownloader.lyrics.Sync
 import com.vidal.ttmldownloader.lyrics.TtmlInfo
 import com.vidal.ttmldownloader.lyrics.TtmlStandard
 import com.vidal.ttmldownloader.lyrics.Uncensor
+import com.vidal.ttmldownloader.lyrics.UncensorLrc
 import com.vidal.ttmldownloader.lyrics.WordLrc
 import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.model.Track
@@ -177,10 +178,9 @@ class Downloader(private val ctx: Context) {
     }
 
     /**
-     * "Fix censored words": para cada música (só .ttml), busca a letra no LRCLIB e troca as
-     * palavras com asteriscos pelo [Uncensor], que mexe só no texto (os tempos não mudam, no
-     * formato Apple ou no padrão). Quando o LRCLIB não tem a música, ou a letra dele também está
-     * censurada, a letra fica como está ("couldn't fix").
+     * "Fix censored words": para cada música, troca as palavras com asteriscos do .ttml e do .lrc
+     * pela etapa final de descensura ([finalUncensor]), que mexe só no texto (os tempos não mudam).
+     * Quando nenhuma fonte tem as palavras, a letra fica como está ("couldn't fix").
      */
     fun runFix() {
         val list = Job.roundList()
@@ -191,78 +191,159 @@ class Downloader(private val ctx: Context) {
         refreshCache()
     }
 
-    private fun uncensorStep(
-        cur: String,
-        src: String,
-        sourceName: String,
-        records: MutableList<WordFixRecord>,
-        initialCensored: Int,
-        totalReplaced: Int,
-    ): Triple<String, Int, Int> {
-        val r = try { Uncensor.apply(cur, src) } catch (_: Exception) { return Triple(cur, initialCensored, totalReplaced) }
-        val init = if (initialCensored == 0) r.censored else initialCensored
-        if (r.replaced <= 0) return Triple(cur, init, totalReplaced)
-        records += r.pairs.map { WordFixRecord(it.first, it.second, sourceName) }
-        return Triple(r.text, init, totalReplaced + r.replaced)
+    /** Resultado da descensura de uma letra: o texto, quantas palavras foram trocadas de quantas censuradas e os pares. */
+    private class Fixed(val text: String, val replaced: Int, val censored: Int, val records: List<WordFixRecord>, val onLrclib: Boolean)
+
+    /**
+     * Etapa final de descensura (nunca roda no Clean download): troca os asteriscos de [text]
+     * (TTML ou .lrc, conforme [isTtml]) com estas fontes, em ordem, até não sobrar nenhum:
+     * 1. [sources] (nome da fonte e texto): as letras atuais da música e a baixada na rodada;
+     * 2. LRCLIB ([lib]): a letra achada e as outras versões do /api/search. Null com o toggle desligado.
+     * [strictNet]: um erro de rede do LRCLIB sobe (no Fix); senão, o LRCLIB é opcional.
+     */
+    private fun finalUncensor(
+        t: Track,
+        text: String,
+        isTtml: Boolean,
+        sources: List<Pair<String, String>>,
+        lib: Lrclib?,
+        strictNet: Boolean = false,
+    ): Fixed {
+        fun run(cur: String, src: String) = if (isTtml) Uncensor.apply(cur, src) else UncensorLrc.applyLrc(cur, src)
+        val censored = if (Censor.count(text) == 0) 0 else try { run(text, "").censored } catch (_: Exception) { 0 }
+        if (censored == 0) return Fixed(text, 0, 0, emptyList(), false)
+        var cur = text
+        var replaced = 0
+        var onLrclib = false
+        val records = mutableListOf<WordFixRecord>()
+        fun done() = replaced >= censored
+        fun step(src: String, name: String) {
+            if (src.isBlank() || done()) return
+            val r = try { run(cur, src) } catch (_: Exception) { return }
+            if (r.replaced <= 0) return
+            records += r.pairs.map { WordFixRecord(it.first, it.second, name) }
+            cur = r.text
+            replaced += r.replaced
+        }
+        for ((name, src) in sources) step(src, name)
+        if (lib != null && !done()) {
+            val m = meta(t)
+            if (!m.title.isNullOrBlank() && !m.artist.isNullOrBlank()) {
+                val found = if (strictNet) lookup(t, lib) else optionalLrclib { lookup(t, lib) }
+                val primary = found?.let { it.plain ?: it.text }
+                if (primary != null) { onLrclib = true; step(primary, "LRCLIB") }
+                if (!done()) {
+                    // A 1ª versão do LRCLIB não trocou tudo (ex.: edição Clean): tenta as outras do /api/search
+                    val alts = (if (strictNet) lib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = primary)
+                        else optionalLrclib { lib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = primary) }) ?: emptyList()
+                    if (alts.isNotEmpty()) onLrclib = true
+                    for (src in alts) { step(src, "LRCLIB"); if (done()) break }
+                }
+            }
+        }
+        return Fixed(cur, replaced, censored, records, onLrclib)
     }
 
-    private fun writeUncensoredTtml(t: Track, text: String, totalReplaced: Int, records: List<WordFixRecord>, msg: String, fixCount: Boolean) {
-        val oldTtmlName = t.ttmlFile
-        val prevAltTtmlId = t.ttmlId.takeIf { t.ttmlName != null }
-        val backed = backupOld(t, includeLrc = false)
+    /** Texto de uma letra (sem tempos, com os vocais de fundo), para servir de fonte à descensura. */
+    private fun plainOf(name: String, text: String): String = try {
+        LyricsTimeline.parseText(name, text).filter { it.text.isNotBlank() }
+            .joinToString("\n") { if (it.bgText.isBlank()) it.text else "${it.text} ${it.bgText}" }
+    } catch (_: Exception) { text }
+
+    /** As letras atuais da música (.ttml e .lrc), como fontes da descensura; [except] = a que está sendo corrigida. */
+    private fun currentLyricsSources(t: Track, except: Boolean? = null): List<Pair<String, String>> = listOfNotNull(
+        t.ttmlId?.takeIf { except != true }?.let { id -> readDecoded(t, id)?.let { "existing lyrics" to plainOf(t.ttmlFile, it) } },
+        t.lrcId?.takeIf { except != false }?.let { id -> readDecoded(t, id)?.let { "existing lyrics" to plainOf(t.lrcFile, it) } },
+    )
+
+    /** O arquivo de letra atual que a descensura pode corrigir (.ttml/.xml ou .lrc/.elrc), ou null. */
+    private fun fixableId(t: Track, isTtml: Boolean): String? {
+        val id = (if (isTtml) t.ttmlId else t.lrcId) ?: return null
+        val ext = (if (isTtml) t.ttmlFile else t.lrcFile).substringAfterLast('.', "").lowercase()
+        return id.takeIf { ext in (if (isTtml) setOf("ttml", "xml") else setOf("lrc", "elrc")) }
+    }
+
+    /**
+     * Grava no lugar a letra atual corrigida pela descensura, com a marca "Words fixed" (pill
+     * "Uncensored") e sem a marca "by app": a letra em vigor continua a mesma.
+     */
+    private fun writeFixed(t: Track, isTtml: Boolean, fixed: Fixed) {
+        val id = (if (isTtml) t.ttmlId else t.lrcId) ?: return
+        val name = if (isTtml) t.ttmlFile else t.lrcFile
+        val out = if (isTtml) AppMark.markWordsFixedTtml(fixed.text) else AppMark.markWordsFixedLrc(fixed.text)
+        val backed = backupOld(t, includeTtml = isTtml, includeLrc = !isTtml)
         val newId = try {
-            writeSafely(t, t.base + ".ttml", text.toByteArray(Charsets.UTF_8), t.ttmlId.takeIf { t.ttmlName == null })
+            writeSafely(t, name, out.toByteArray(Charsets.UTF_8), if (backed.isEmpty()) id else null)
         } catch (e: Exception) {
             restoreBackup(t, backed)
             throw e
         }
-        t.ttmlId = newId
-        if (backed.none { it.isTtml }) deleteOld(t, prevAltTtmlId, oldTtmlName)
-        t.ttmlFacts = TrackInfoReader.ttmlFacts(text)
-        changed += t
-        Job.updateCounts {
-            if (fixCount) it.fixed++ else it.ttml++
-            it.uncensored += totalReplaced
+        if (isTtml) {
+            t.ttmlId = newId
+            if (name != t.base + ".ttml") t.ttmlName = name
+            t.ttmlFacts = TrackInfoReader.ttmlFacts(out)
+        } else {
+            t.lrcId = newId
+            if (name != t.base + ".lrc") t.lrcName = name
+            t.lrcFacts = TrackInfoReader.lrcFacts(out, name)
         }
+        changed += t
+        Job.updateCounts { it.uncensored += fixed.replaced }
         Job.uncensoredTracks += t
-        Job.uncensoredPairs += records
-        update(t, State.TTML, msg)
+        Job.uncensoredPairs += fixed.records
+    }
+
+    /**
+     * Corrige os asteriscos das letras atuais da música (.ttml e .lrc) e grava só as que mudaram.
+     * [downloaded]: a letra baixada na rodada (mesmo descartada), como fonte. Devolve o trecho da
+     * mensagem (", fixed X of Y censored words"), ou vazio, e se o LRCLIB tinha a música.
+     */
+    private fun fixExisting(t: Track, downloaded: List<Pair<String, String>>, lib: Lrclib?, strictNet: Boolean = false): Pair<String, Boolean> {
+        var replaced = 0
+        var censored = 0
+        var onLrclib = false
+        for (isTtml in listOf(true, false)) {
+            val id = fixableId(t, isTtml) ?: continue
+            val text = readDecoded(t, id) ?: continue
+            if (Censor.count(text) == 0) continue
+            val f = finalUncensor(t, text, isTtml, currentLyricsSources(t, except = isTtml) + downloaded, lib, strictNet)
+            onLrclib = onLrclib || f.onLrclib
+            censored += f.censored
+            if (f.replaced > 0) { writeFixed(t, isTtml, f); replaced += f.replaced }
+        }
+        return (if (replaced > 0) ", fixed $replaced of $censored censored words" else "") to onLrclib
+    }
+
+    /**
+     * A música fica com as letras que já tem ([msg] diz por quê). Fora do Clean download, a etapa
+     * final de descensura corrige os asteriscos delas com a letra baixada na rodada ([downloaded])
+     * e com o LRCLIB (se o toggle dele estiver ligado).
+     */
+    private fun keepExisting(t: Track, state: State, msg: String, downloaded: List<Pair<String, String>> = emptyList()) {
+        val note = if (smart) fixExisting(t, downloaded, lrclib).first else ""
+        Job.updateCounts { it.kept++ }
+        update(t, state, msg + note)
     }
 
     private fun fix(t: Track, lib: Lrclib) {
-        val id = t.ttmlId ?: run { Job.updateCounts { it.notFixed++ }; update(t, State.NOT_FIXED, "Couldn't fix: no TTML lyrics"); return }
-        val text = readDecoded(t, id) ?: error("can't read the TTML file")
+        if (fixableId(t, true) == null && fixableId(t, false) == null) {
+            Job.updateCounts { it.notFixed++ }; update(t, State.NOT_FIXED, "Couldn't fix: no TTML or LRC lyrics"); return
+        }
+        val hasCensored = listOf(true, false).any { isTtml -> fixableId(t, isTtml)?.let { readDecoded(t, it) }?.let { Censor.count(it) > 0 } == true }
+        if (!hasCensored) {
+            Job.updateCounts { it.notFixed++ }; update(t, State.NOT_FIXED, "Couldn't fix: no censored words"); return
+        }
         val m = meta(t)
         if (m.title.isNullOrBlank() || m.artist.isNullOrBlank()) {
             Job.updateCounts { it.notFixed++ }; update(t, State.NOT_FIXED, "Couldn't fix: no title or artist in tags to search LRCLIB"); return
         }
-        update(t, State.WORKING, "Checking LRCLIB…")
-        val found = (lib.find(m.title, m.artist, m.album, m.durationSec) as? Lrclib.Outcome.Found)?.lyrics
-        val primary = found?.let { it.plain ?: it.text }
-        var anyOnLrclib = primary != null
-        var cur = text
-        var totalReplaced = 0
-        var initialCensored = 0
-        val records = mutableListOf<WordFixRecord>()
-        if (primary != null) {
-            val (next, init, rep) = uncensorStep(cur, primary, "LRCLIB", records, initialCensored, totalReplaced)
-            cur = next; initialCensored = init; totalReplaced = rep
-        }
-        // Se a 1ª versão do LRCLIB não descensurou tudo (ex.: edição Clean), tenta outras versões do /api/search
-        if (primary == null || totalReplaced < initialCensored) {
-            val alts = lib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = primary)
-            if (alts.isNotEmpty()) anyOnLrclib = true
-            for (src in alts) {
-                val (next, init, rep) = uncensorStep(cur, src, "LRCLIB", records, initialCensored, totalReplaced)
-                cur = next; initialCensored = init; totalReplaced = rep
-                if (totalReplaced >= initialCensored) break
-            }
-        }
-        if (totalReplaced == 0) {
-            val msg = if (!anyOnLrclib) "Couldn't fix: not on LRCLIB" else "Couldn't fix: LRCLIB has no matching uncensored words"
+        val (note, onLrclib) = fixExisting(t, emptyList(), lib, strictNet = true)
+        if (note.isEmpty()) {
+            val msg = if (!onLrclib) "Couldn't fix: not on LRCLIB" else "Couldn't fix: LRCLIB has no matching uncensored words"
             Job.updateCounts { it.notFixed++ }; update(t, State.NOT_FIXED, msg); return
         }
-        writeUncensoredTtml(t, cur, totalReplaced, records, "Fixed $totalReplaced of $initialCensored censored words with LRCLIB", fixCount = true)
+        Job.updateCounts { it.fixed++ }
+        update(t, if (t.ttmlId != null) State.TTML else State.LRC, "Fixed" + note.removePrefix(", fixed"))
     }
 
     /**
@@ -542,58 +623,33 @@ class Downloader(private val ctx: Context) {
         } catch (e: Exception) {
             Job.updateCounts { it.errors++ }; update(t, State.ERROR, "Not saved: ${e.message}"); return
         }
-        var ttml = String(std.data, Charsets.UTF_8)
+        val ttml = String(std.data, Charsets.UTF_8)
         val info = preInfo ?: TtmlInfo.of(ttml)
         val oldLrc = if (force) null else t.lrcId?.let { readDecoded(t, it) }
         val oldInfo = oldLrc?.let { LrcInfo.of(it) }
 
+        // A letra baixada, como fonte da descensura quando a letra gravada ou mantida é outra
+        val downloaded by lazy { listOf(sourceName to plainOf("x.ttml", ttml)) }
+
         // Regra 5: o .lrc por palavra fica, a menos que o TTML traga mais vozes.
         if (Decision.keepWordLrc(info, oldInfo)) {
-            Job.updateCounts { it.kept++ }
-            update(t, State.HAS_LRC, "Kept the existing LRC (the TTML has no extra voices)")
+            keepExisting(t, State.HAS_LRC, "Kept the existing LRC (the TTML has no extra voices)", downloaded)
             return
         }
 
-        // No download principal (smart), consulta LRCLIB quando falta word-sync ou há asteriscos;
-        // no Clean download, só consulta LRCLIB quando o TTML não é word-sync (para escolher melhor fonte).
-        val needsLib = if (smart) Decision.needsLrclib(info) else info.sync != Sync.WORD
-        val lib = if (lrclib != null && needsLib) optionalLrclib { lookup(t) } else null
-
-        var note = via
-        val uncensorRecords = mutableListOf<WordFixRecord>()
-        if (smart && info.censored > 0 && lrclib != null) {
-            val primary = lib?.let { it.plain ?: it.text }
-            var replaced = 0
-            var initCens = info.censored
-            if (primary != null) {
-                val (next, init, rep) = uncensorStep(ttml, primary, "LRCLIB", uncensorRecords, initCens, replaced)
-                ttml = next; initCens = init; replaced = rep
-            }
-            if (replaced < info.censored) {
-                val m = meta(t)
-                if (!m.title.isNullOrBlank() && !m.artist.isNullOrBlank()) {
-                    val alts = optionalLrclib {
-                        lrclib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = primary)
-                    } ?: emptyList()
-                    for (src in alts) {
-                        val (next, init, rep) = uncensorStep(ttml, src, "LRCLIB", uncensorRecords, initCens, replaced)
-                        ttml = next; initCens = init; replaced = rep
-                        if (replaced >= info.censored) break
-                    }
-                }
-            }
-            if (replaced > 0) note += ", $replaced of ${info.censored} censored words fixed"
-        }
+        // O LRCLIB só entra na escolha quando o TTML não tem tempo por palavra; os asteriscos ficam
+        // para a etapa final de descensura ([finalUncensor]), que reaproveita esta busca.
+        val lib = if (lrclib != null && Decision.needsLrclib(info)) optionalLrclib { lookup(t) } else null
 
         // Regras 1 a 4 (Decision.kt)
-        when (val ch = Decision.choose(info, oldInfo, t.lrcId == null || force, lib, t.title, note, sourceLabel = sourceName)) {
-            is Decision.Choice.Ttml -> writeTtml(t, ttml, ch.how, uncensorRecords, sourceName)
-            is Decision.Choice.Lrc -> writeLrc(t, ch.text, ch.how)
-            is Decision.Choice.Keep -> { Job.updateCounts { it.kept++ }; update(t, State.HAS_LRC, ch.why) }
+        when (val ch = Decision.choose(info, oldInfo, t.lrcId == null || force, lib, t.title, via, sourceLabel = sourceName)) {
+            is Decision.Choice.Ttml -> writeTtml(t, ttml, ch.how, sourceName)
+            is Decision.Choice.Lrc -> writeLrc(t, ch.text, ch.how, downloaded)
+            is Decision.Choice.Keep -> keepExisting(t, State.HAS_LRC, ch.why, downloaded)
         }
     }
 
-        // Busca opcional no LRCLIB (enriquecimento/descensura) não deve descartar um TTML válido do lrc.red nem a letra atual
+    // Busca opcional no LRCLIB (enriquecimento/descensura) não deve descartar um TTML válido do lrc.red nem a letra atual
     private inline fun <T> optionalLrclib(block: () -> T): T? = try {
         block()
     } catch (e: Exception) {
@@ -602,19 +658,27 @@ class Downloader(private val ctx: Context) {
         null
     }
 
+    /** Última busca no LRCLIB (chave da música e resultado): a escolha e a descensura não pedem duas vezes. */
+    private var lastLookup: Pair<String, Lrclib.Lyrics?>? = null
+
     /** Busca no LRCLIB com as tags da música. Devolve null se não achar ou se faltar título ou artista. */
-    private fun lookup(t: Track): Lrclib.Lyrics? {
+    private fun lookup(t: Track, lib: Lrclib? = lrclib): Lrclib.Lyrics? {
+        lastLookup?.let { (k, v) -> if (k == t.key) return v }
+        if (lib == null) return null
         val m = meta(t)
         if (m.title.isNullOrBlank() || m.artist.isNullOrBlank()) return null
         update(t, State.WORKING, "Checking LRCLIB…")
-        return (lrclib?.find(m.title, m.artist, m.album, m.durationSec) as? Lrclib.Outcome.Found)?.lyrics
+        val found = (lib.find(m.title, m.artist, m.album, m.durationSec) as? Lrclib.Outcome.Found)?.lyrics
+        lastLookup = t.key to found
+        return found
     }
 
-    private fun writeTtml(t: Track, ttml: String, how: String, uncensorRecords: List<WordFixRecord> = emptyList(), sourceName: String = "lrc.red") =
-        save(t, ttml, isTtml = true, "Downloaded from $sourceName", how, uncensorRecords)
+    private fun writeTtml(t: Track, ttml: String, how: String, sourceName: String = "lrc.red") =
+        save(t, ttml, isTtml = true, "Downloaded from $sourceName", how)
 
-    private fun writeLrc(t: Track, lrc: String, how: String) =
-        save(t, lrc, isTtml = false, "Downloaded from LRCLIB", if (how.isEmpty()) "" else ", $how")
+    /** [sources]: outras letras da rodada (o TTML descartado), como fontes da descensura. */
+    private fun writeLrc(t: Track, lrc: String, how: String, sources: List<Pair<String, String>> = emptyList()) =
+        save(t, lrc, isTtml = false, "Downloaded from LRCLIB", if (how.isEmpty()) "" else ", $how", sources)
 
     /**
      * Grava a letra escolhida no formato e na sincronia de Settings › Downloads:
@@ -623,7 +687,9 @@ class Downloader(private val ctx: Context) {
      * 2. Lyrics type: com "ttml", um .lrc vira .ttml; com "lrc", um .ttml vira .lrc (cantores e
      *    vozes de fundo ficam; numa letra sem tempos saem, e a mensagem da música diz). "both": como veio.
      * [text]: o TTML no padrão do app ou o texto do .lrc. Uma letra que a música já tem no formato
-     * final só é trocada no "Download and replace".
+     * final só é trocada no "Download and replace"; quando ela fica, [keepExisting] corrige os
+     * asteriscos dela. Fora do Clean download, a letra nova passa pela etapa final de descensura
+     * ([finalUncensor]) antes de gravar; [sources] são fontes extras para ela.
      */
     private fun save(
         t: Track,
@@ -631,7 +697,7 @@ class Downloader(private val ctx: Context) {
         isTtml: Boolean,
         from: String,
         how: String,
-        uncensorRecords: List<WordFixRecord> = emptyList(),
+        sources: List<Pair<String, String>> = emptyList(),
     ) {
         var body = text
         var ttml = isTtml
@@ -655,32 +721,36 @@ class Downloader(private val ctx: Context) {
                 note += ", converted to LRC" + if (r.lost.isEmpty()) "" else " (${r.lost} left out)"
             }
         }
+        // A letra baixada, como fonte da descensura das letras atuais quando elas ficam
+        val downloaded = listOf(sourceOf(from) to plainOf(if (isTtml) "x.ttml" else "x.lrc", text))
         // A música já tem uma letra no formato final: só quando force está ligado troca
         if (!force && (if (ttml) t.ttmlId != null && converted else t.lrcId != null)) {
-            Job.updateCounts { it.kept++ }
-            update(t, State.HAS_LRC, "Kept the existing " + (if (ttml) "TTML" else "LRC") + " (it would be replaced$note)")
+            keepExisting(t, State.HAS_LRC, "Kept the existing " + (if (ttml) "TTML" else "LRC") + " (it would be replaced$note)", downloaded)
             return
         }
         // Download principal (smart): não substitui por uma letra pior (menos sincronia ou menos vozes)
-        // e transfere da letra atual o que faltar na nova (vozes, fundo, traduções, palavras sem censura).
         if (smart && force) worseThanExisting(t, text, isTtml, before)?.let { why ->
-            if (tryUncensorExisting(t, text, isTtml, from, why)) return
-            Job.updateCounts { it.kept++ }
-            update(t, State.HAS_LRC, "Kept the existing lyrics ($why)")
+            keepExisting(t, State.HAS_LRC, "Kept the existing lyrics ($why)", downloaded)
             return
         }
-        var extraUncensor = emptyList<WordFixRecord>()
-        if (smart && force) mergeExisting(t, body, ttml).let { (merged, kept, pairs) ->
+        // Etapa final de descensura da letra nova (antes do merge: o Uncensor não lê palavras de uma
+        // linha que já recebeu texto novo), com as letras atuais e o LRCLIB como fontes
+        val fixed = if (smart) finalUncensor(t, body, ttml, currentLyricsSources(t) + sources, lrclib) else null
+        if (fixed != null && fixed.replaced > 0) {
+            body = fixed.text
+            note += ", fixed ${fixed.replaced} of ${fixed.censored} censored words"
+        }
+        // Transfere da letra atual o que faltar na nova (vozes, fundo, traduções)
+        if (smart && force) mergeExisting(t, body, ttml).let { (merged, kept) ->
             if (kept.isNotEmpty()) note += ", kept " + kept.joinToString(", ") + " from the current lyrics"
             body = merged
-            extraUncensor = pairs
         }
-        val allUncensor = uncensorRecords + extraUncensor
+        val wordsFixed = fixed != null && fixed.replaced > 0
         fun recordUncensored() {
-            if (allUncensor.isEmpty()) return
-            Job.updateCounts { it.uncensored += allUncensor.size }
+            if (!wordsFixed) return
+            Job.updateCounts { it.uncensored += fixed!!.replaced }
             Job.uncensoredTracks += t
-            Job.uncensoredPairs += allUncensor
+            Job.uncensoredPairs += fixed!!.records
         }
         val oldTtmlName = t.ttmlFile
         val oldLrcName = t.lrcFile
@@ -688,7 +758,7 @@ class Downloader(private val ctx: Context) {
             // Se o destino é Apple e o TTML veio relativo (ex.: convertido de LRC), converte uma vez só.
             // Marca do app ([AppMark]), para a lista mostrar que a letra foi baixada por ele
             val finalBody = if (apple && TtmlStandard.layout(body) != TtmlStandard.Layout.ABSOLUTE) TtmlStandard.toApple(body) else body
-            val out = AppMark.markTtml(finalBody, converted)
+            val out = AppMark.markTtml(finalBody, converted).let { if (wordsFixed) AppMark.markWordsFixedTtml(it) else it }
             val prevAltTtmlId = t.ttmlId.takeIf { t.ttmlName != null }
             val backed = backupOld(t)
             val newId = try {
@@ -708,7 +778,7 @@ class Downloader(private val ctx: Context) {
             // Mostra só o formato final do arquivo, sem a conversão intermediária para o padrão
             update(t, State.TTML, "$from, saved in " + (if (apple) "Apple Music format" else "standard TTML format") + how + note)
         } else {
-            val out = AppMark.markLrc(if (body.endsWith("\n")) body else body + "\n", converted)
+            val out = AppMark.markLrc(if (body.endsWith("\n")) body else body + "\n", converted).let { if (wordsFixed) AppMark.markWordsFixedLrc(it) else it }
             val prevAltLrcId = t.lrcId.takeIf { t.lrcName != null }
             val backed = backupOld(t)
             val newId = try {
@@ -758,82 +828,25 @@ class Downloader(private val ctx: Context) {
         return null
     }
 
-    /**
-     * Quando o Smart replace decide manter a letra existente (por menos sincronia ou menos vozes),
-     * mas o TTML atual tem palavras censuradas, tenta descensurar o TTML atual usando a letra
-     * recém-baixada (e fontes extras do LRCLIB, se ainda sobrarem asteriscos).
-     */
-    private fun tryUncensorExisting(
-        t: Track,
-        candidateText: String,
-        candidateIsTtml: Boolean,
-        candidateFrom: String,
-        why: String,
-    ): Boolean {
-        val id = t.ttmlId ?: return false
-        val oldTtml = readDecoded(t, id) ?: return false
-        if (Censor.count(oldTtml) == 0) return false
-        val candidateSource = when {
-            candidateFrom.contains("LRCLIB") -> "LRCLIB"
-            candidateFrom.contains("Zarz") -> "Apple Music (Zarz)"
-            else -> "lrc.red"
-        }
-        val candidatePlain = if (candidateIsTtml) {
-            try {
-                LyricsTimeline.parseText("x.ttml", candidateText)
-                    .filter { it.text.isNotBlank() }
-                    .joinToString("\n") { it.text }
-            } catch (_: Exception) { candidateText }
-        } else {
-            candidateText
-        }
-        var cur = oldTtml
-        var totalReplaced = 0
-        var initialCensored = 0
-        val records = mutableListOf<WordFixRecord>()
-        if (candidatePlain.isNotBlank()) {
-            val (next, init, rep) = uncensorStep(cur, candidatePlain, candidateSource, records, initialCensored, totalReplaced)
-            cur = next; initialCensored = init; totalReplaced = rep
-        }
-        if ((initialCensored == 0 || totalReplaced < initialCensored) && lrclib != null) {
-            val m = meta(t)
-            if (!m.title.isNullOrBlank() && !m.artist.isNullOrBlank()) {
-                val tried = if (!candidateIsTtml) candidateText else null
-                val alts = optionalLrclib {
-                    lrclib.searchUncensorSources(m.title, m.artist, m.album, m.durationSec, alreadyTried = tried)
-                } ?: emptyList()
-                for (src in alts) {
-                    val (next, init, rep) = uncensorStep(cur, src, "LRCLIB", records, initialCensored, totalReplaced)
-                    cur = next; initialCensored = init; totalReplaced = rep
-                    if (totalReplaced >= initialCensored) break
-                }
-            }
-        }
-        if (totalReplaced == 0) return false
-        writeUncensoredTtml(t, cur, totalReplaced, records, "Kept the existing lyrics ($why), fixed $totalReplaced of $initialCensored censored words", fixCount = false)
-        return true
+    /** Nome da fonte de uma letra baixada, a partir da mensagem ("Downloaded from …"). */
+    private fun sourceOf(from: String) = when {
+        from.contains("LRCLIB") -> "LRCLIB"
+        from.contains("Zarz") -> "Apple Music (Zarz)"
+        else -> "lrc.red"
     }
 
     /**
      * Junta à letra nova ([text], no formato final) o que os arquivos de letra atuais da música têm
-     * e ela não ([LyricsMerge]). Devolve a letra, o que entrou e os pares descensurados (para o caller
-     * registrar após gravar com sucesso).
+     * e ela não ([LyricsMerge]). Devolve a letra e o que entrou.
      */
-    private fun mergeExisting(t: Track, text: String, ttml: Boolean): Triple<String, List<String>, List<WordFixRecord>> {
+    private fun mergeExisting(t: Track, text: String, ttml: Boolean): Pair<String, List<String>> {
         val olds = listOfNotNull(
             t.ttmlId?.let { id -> readDecoded(t, id)?.let { t.ttmlFile to it } },
             t.lrcId?.let { id -> readDecoded(t, id)?.let { t.lrcFile to it } },
         )
-        if (olds.isEmpty()) return Triple(text, emptyList(), emptyList())
-        val r = try { LyricsMerge.mergeAll(text, ttml, olds) } catch (_: Exception) { return Triple(text, emptyList(), emptyList()) }
-        val kept = r.added.toMutableList()
-        val pairs = if (r.uncensored > 0) {
-            kept += "${r.uncensored} uncensored " + if (r.uncensored == 1) "word" else "words"
-            r.uncensoredPairs.map { WordFixRecord(it.first, it.second, "existing lyrics") }
-        } else {
-            emptyList()
-        }
-        return Triple(r.text, kept, pairs)
+        if (olds.isEmpty()) return text to emptyList()
+        val r = try { LyricsMerge.mergeAll(text, ttml, olds) } catch (_: Exception) { return text to emptyList() }
+        return r.text to r.added
     }
 
     private fun syncOf(text: String, isTtml: Boolean): Sync =
@@ -846,19 +859,21 @@ class Downloader(private val ctx: Context) {
     private fun fallback(t: Track, reason: String) {
         val lib = lrclib
         if (lib == null) {
-            if (t.hasLyrics) { Job.updateCounts { it.kept++ }; update(t, State.HAS_LRC, "Kept the existing lyrics ($reason)") }
+            if (t.hasLyrics) keepExisting(t, State.HAS_LRC, "Kept the existing lyrics ($reason)")
             else { Job.updateCounts { it.none++ }; update(t, State.NONE, reason) }
             return
         }
-        if (t.lrcId != null && !force) { Job.updateCounts { it.kept++ }; update(t, State.HAS_LRC, "$reason; already has LRC (left as is)"); return }
+        if (t.lrcId != null && !force) { keepExisting(t, State.HAS_LRC, "$reason; kept the existing LRC"); return }
         val m = meta(t)
         if (m.title.isNullOrBlank() || m.artist.isNullOrBlank()) {
-            if (t.hasLyrics) { Job.updateCounts { it.kept++ }; update(t, State.HAS_LRC, "Kept the existing lyrics ($reason; no title or artist in tags)") }
+            if (t.hasLyrics) keepExisting(t, State.HAS_LRC, "Kept the existing lyrics ($reason; no title or artist in tags)")
             else { Job.updateCounts { it.none++ }; update(t, State.NONE, "$reason; no title or artist in tags to search LRCLIB") }
             return
         }
         update(t, State.WORKING, "$reason; searching LRCLIB…")
-        when (val r = lib.find(m.title, m.artist, m.album, m.durationSec)) {
+        val r = lib.find(m.title, m.artist, m.album, m.durationSec)
+        lastLookup = t.key to (r as? Lrclib.Outcome.Found)?.lyrics
+        when (r) {
             is Lrclib.Outcome.Found -> {
                 val l = r.lyrics
                 if (l.synced) {
@@ -869,9 +884,9 @@ class Downloader(private val ctx: Context) {
             }
             // A música já tem letra (Download and replace): nada melhor foi achado, a letra fica e
             // não conta como instrumental nem como letra faltando no relatório
-            Lrclib.Outcome.Instrumental -> if (t.hasLyrics) { Job.updateCounts { it.kept++ }; update(t, State.HAS_LRC, "Kept the existing lyrics (LRCLIB lists it as instrumental)") }
+            Lrclib.Outcome.Instrumental -> if (t.hasLyrics) keepExisting(t, State.HAS_LRC, "Kept the existing lyrics (LRCLIB lists it as instrumental)")
                 else { Job.updateCounts { it.instrumental++ }; Instrumentals.mark(ctx, t, true); update(t, State.INSTRUMENTAL, "$reason; instrumental on LRCLIB") }
-            Lrclib.Outcome.NotFound -> if (t.hasLyrics) { Job.updateCounts { it.kept++ }; update(t, State.HAS_LRC, "Kept the existing lyrics (nothing better found)") }
+            Lrclib.Outcome.NotFound -> if (t.hasLyrics) keepExisting(t, State.HAS_LRC, "Kept the existing lyrics (nothing better found)")
                 else {
                     val msg = when (reason) {
                         "Not on lrc.red" -> "Not on lrc.red or LRCLIB"
@@ -940,8 +955,8 @@ class Downloader(private val ctx: Context) {
      * de a letra nova ser gravada: a gravação então não acha nada para substituir nem apagar. Uma
      * letra com o mesmo nome já na pasta de backup não é sobrescrita: a nova cópia ganha outro nome.
      */
-    private fun backupOld(t: Track, includeLrc: Boolean = true): List<BackedFile> {
-        val hasTtml = t.ttmlId != null
+    private fun backupOld(t: Track, includeLrc: Boolean = true, includeTtml: Boolean = true): List<BackedFile> {
+        val hasTtml = includeTtml && t.ttmlId != null
         val hasLrc = includeLrc && t.lrcId != null && t.lrcFile.substringAfterLast('.', "").lowercase() in setOf("lrc", "elrc")
         if (!backup || (!hasTtml && !hasLrc)) return emptyList()
         val moved = mutableListOf<BackedFile>()

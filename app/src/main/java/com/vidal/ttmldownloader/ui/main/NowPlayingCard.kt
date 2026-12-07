@@ -478,7 +478,7 @@ private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long
                 track.hasEmbedded, track.embeddedFacts?.sync, track.embeddedFacts?.unknown, track.embeddedFacts?.voicesEdited,
                 track.ttmlId != null, track.ttmlName, track.ttmlFacts?.sync, track.ttmlFacts?.unknown, track.ttmlFacts?.converted,
                 track.lrcId != null, track.lrcName, track.lrcFacts?.sync, track.lrcFacts?.unknown, track.lrcFacts?.converted,
-                track.byApp, track.voicesEdited,
+                track.byApp, track.voicesEdited, track.wordsFixed,
             ).joinToString("|")
             track.instrumental || track.state == State.INSTRUMENTAL -> "instr"
             else -> "none"
@@ -539,6 +539,9 @@ private fun NowPlayingStatus(np: NowPlayingTrack, track: Track, renderTick: Long
                     }
                     if (track.voicesEdited) {
                         EditedPill(colors.primary.copy(alpha = 0.14f), colors.primary)
+                    }
+                    if (track.wordsFixed) {
+                        UncensoredPill()
                     }
                 }
             }
@@ -607,6 +610,19 @@ internal fun StatusPill(text: String, container: Color, content: Color, modifier
             )
         }
     }
+}
+
+/** Pill roxa "Uncensored": o app trocou palavras censuradas da letra ([com.vidal.ttmldownloader.lyrics.AppMark.TTML_WORDS_FIXED]). */
+@Composable
+internal fun UncensoredPill(compact: Boolean = false) {
+    val tones = LocalAppTones.current
+    StatusPill(
+        "Uncensored",
+        tones.purpleContainer,
+        tones.purple,
+        modifier = Modifier.semantics { contentDescription = "Censored words fixed" },
+        compact = compact,
+    )
 }
 
 @Composable

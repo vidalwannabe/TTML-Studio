@@ -249,6 +249,45 @@ private fun testUncensor() {
     }
 }
 
+private fun testUncensorLrc() {
+    section("Troca de asteriscos em .lrc (UncensorLrc)")
+    val src = "Paper boats are drifting\nWhat the fuck is this\nShit, the river runs\nAll the way home"
+    test("LRC por linha: troca a palavra e mantém os tempos e as etiquetas") {
+        val lrc = "[ar:Nobody]\n[00:01.00]Paper boats are drifting\n[00:04.00]What the f*** is this\n[00:07.00]S***, the river runs\n[00:10.00]All the way home\n"
+        val r = UncensorLrc.applyLrc(lrc, src)
+        eq(r.censored, 2); eq(r.replaced, 2)
+        eq(r.text, lrc.replace("f***", "fuck").replace("S***", "Shit"))
+    }
+    test("LRC por palavra: troca entre os tempos <mm:ss.xx>") {
+        val lrc = "[00:01.00]<00:01.00>Paper <00:01.50>boats <00:02.00>are <00:02.50>drifting\n[00:04.00]<00:04.00>What <00:04.40>the <00:04.80>f*** <00:05.20>is <00:05.60>this\n"
+        val r = UncensorLrc.applyLrc(lrc, src)
+        eq(r.replaced, 1); eq(r.text, lrc.replace("f***", "fuck"))
+        eq(LrcInfo.of(r.text).sync, Sync.WORD, "continua por palavra")
+    }
+    test("LRC com voz (v2:), fundo ([bg:]) e tradução no mesmo tempo") {
+        val lrc = "[00:01.00]v1: Paper boats are drifting\n[bg: (drifting)]\n[00:01.00]Barcos de papel\n[00:04.00]v2: What the f*** is this\n"
+        val r = UncensorLrc.applyLrc(lrc, "Paper boats are drifting (drifting) What the fuck is this")
+        eq(r.replaced, 1); eq(r.text, lrc.replace("f***", "fuck"))
+    }
+    test("palavra partida por um tempo no meio não é editada") {
+        val lrc = "[00:04.00]<00:04.00>What <00:04.40>the <00:04.80>f*<00:05.00>** <00:05.20>is <00:05.60>this\n"
+        eq(UncensorLrc.applyLrc(lrc, src).replaced, 0)
+    }
+    test("não troca quando a outra letra também está censurada ou é diferente") {
+        val lrc = "[00:04.00]What the f*** is this\n"
+        eq(UncensorLrc.applyLrc(lrc, "What the f*** is this").replaced, 0)
+        eq(UncensorLrc.applyLrc(lrc, "Completely different words here").replaced, 0)
+    }
+    test("marca Words fixed: pill Uncensored, sem by app nem lápis") {
+        val l = AppMark.markWordsFixedLrc("[00:04.00]What the fuck is this\n")
+        yes(AppMark.wordsFixedLrc(l) && !AppMark.inLrc(l) && !AppMark.editedLrc(l), "LRC")
+        eq(LrcInfo.of(l).sync, Sync.LINE, "a etiqueta não muda a leitura")
+        val t = AppMark.markWordsFixedTtml(AppMark.markTtml(std(RAW_LINE)))
+        yes(AppMark.wordsFixedTtml(t) && AppMark.inTtml(t) && !AppMark.editedTtml(t), "TTML baixado e corrigido")
+        yes(!AppMark.wordsFixedTtml(AppMark.markTtml(std(RAW_LINE))), "sem a marca")
+    }
+}
+
 private fun testWordLrc() {
     section("Sincronia por palavra do LRCLIB (WordLrc)")
     val lines = WordLrc.parse(lyricsfile())
@@ -454,7 +493,7 @@ private fun testDecision() {
         eq((c as Decision.Choice.Ttml).how, ", 1 of 1 censored words fixed")
     }
     test("o LRCLIB só é consultado quando ajuda") {
-        eq(Decision.needsLrclib(word), true, "TTML por palavra com asteriscos")
+        eq(Decision.needsLrclib(word), false, "TTML por palavra com asteriscos (a descensura faz a própria busca)")
         eq(Decision.needsLrclib(TtmlInfo.of(std(RAW_WORD.replace("n****", "nope")))), false, "TTML por palavra sem asteriscos")
         eq(Decision.needsLrclib(line), true); eq(Decision.needsLrclib(none), true)
     }
@@ -996,12 +1035,14 @@ private fun testMerge() {
     val newTtml = std(head1 + "<div begin=\"5.000\" end=\"14.000\"><p begin=\"5.000\" end=\"7.000\" ttm:agent=\"v1\">First singer here</p><p begin=\"8.000\" end=\"10.000\" ttm:agent=\"v1\">What the f*** is this</p><p begin=\"11.000\" end=\"13.000\" ttm:agent=\"v1\">All of us together</p></div></body></tt>")
     val oldLrc = "[00:05.00]First singer here\n[00:05.00]Primeiro cantor aqui\n[00:08.00]v2: What the fuck is this\n[00:11.00]D: All of us together\n"
     test("TTML novo de um cantor e censurado, LRC atual com dueto, grupo e tradução: tudo entra") {
-        val r = LyricsMerge.merge(newTtml, true, "x.lrc", oldLrc)
+        // Como no download: a descensura (com a letra atual como fonte) vem antes do merge
+        val fixed = Uncensor.apply(newTtml, oldLrc)
+        eq(fixed.replaced, 1)
+        val r = LyricsMerge.merge(fixed.text, true, "x.lrc", oldLrc)
         val lines = LyricsTimeline.parseText("x.ttml", r.text)
         eq(lines.map { it.side }, listOf(LyricsTimeline.Side.LEFT, LyricsTimeline.Side.RIGHT, LyricsTimeline.Side.CENTER), "cantores")
         eq(lines[0].translation, "Primeiro cantor aqui", "tradução")
         eq(lines[1].text, "What the fuck is this", "palavra censurada")
-        eq(r.uncensored, 1)
         eq(TtmlInfo.of(r.text).sync, Sync.LINE, "tempos")
         yes(!LyricsFormat.ttmlUnknown(r.text) && !LyricsFormat.ttmlUnknown(TtmlStandard.toApple(r.text)), "o app lê (padrão e Apple)")
     }
@@ -1502,7 +1543,7 @@ private fun testCoronaFixes() {
 
 fun main(args: Array<String>) {
     println("Testes do TTML Downloader no computador (código do app, sem o Android)")
-    testConverter(); testInfo(); testUncensor(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testZarzAndItunes(); testTimeline(); testNewFormats(); testShift(); testVoiceEdit(); testAppMark(); testFormat(); testConvert(); testMerge(); testEdgeCasesMedium(); testCoronaFixes()
+    testConverter(); testInfo(); testUncensor(); testUncensorLrc(); testWordLrc(); testTags(); testDecision(); testLrclibOffline(); testLrcRedSearchOffline(); testZarzAndItunes(); testTimeline(); testNewFormats(); testShift(); testVoiceEdit(); testAppMark(); testFormat(); testConvert(); testMerge(); testEdgeCasesMedium(); testCoronaFixes()
     if ("--online" in args) { testLrclibOnline(); testLrcRedSearchOnline() } else println("\n(sem --online: pulei os pedidos reais ao LRCLIB e ao lrc.red)")
     if ("--corpus" in args) testCorpus() else println("(sem --corpus: pulei os arquivos reais da biblioteca)")
     println("\nResultado: $pass ok, $fail com falha")

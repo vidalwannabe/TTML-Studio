@@ -35,7 +35,8 @@ object Uncensor {
     private val CENSORED_TOKEN = Regex("""^([^\w*]*)([A-Za-z]*)(\*+)([A-Za-z']*)([^\w*']*)$""")
     private val LRC_MARKS = Regex("""\[[^\]]*]|<[^>]*>""")
 
-    private class Word(val tok: String, val start: Int, val end: Int) // start/end = trecho de texto que contém só esta palavra (-1 = não editável)
+    /** Uma palavra da letra: start/end = trecho de texto que contém só esta palavra (-1 = não editável). */
+    internal class Word(val tok: String, val start: Int, val end: Int)
 
     private fun core(tok: String): String {
         val u = if ('&' in tok) TtmlInfo.unescape(tok) else tok
@@ -249,9 +250,14 @@ object Uncensor {
         return ops
     }
 
-    /** [source] é a letra do LRCLIB (texto puro ou LRC; os tempos são ignorados). */
-    fun apply(ttml: String, source: String): Result {
-        val words = ttmlWords(ttml)
+    /** Troca os asteriscos de um TTML. [source] é a outra letra (texto puro, LRC ou TTML já lido; os tempos são ignorados). */
+    fun apply(ttml: String, source: String): Result = fix(ttml, ttmlWords(ttml), source)
+
+    /**
+     * Núcleo comum ao TTML e ao .lrc ([UncensorLrc]): alinha [words] (lidas de [ttml], que pode ser um .lrc) com as
+     * palavras de [source] e troca só as censuradas cujos vizinhos batem.
+     */
+    internal fun fix(ttml: String, words: List<Word>, source: String): Result {
         val a = words.map { if (Censor.TOKEN.containsMatchIn(it.tok)) "\u0000" else core(it.tok) }
         val censored = a.count { it == "\u0000" }
         val srcText = source.lines().joinToString(" ") { it.replace(LRC_MARKS, " ") }

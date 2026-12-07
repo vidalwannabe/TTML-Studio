@@ -390,6 +390,9 @@ private fun LyricsFilePickerContent(
                             if (opt.facts?.voicesEdited == true) {
                                 EditedPill(colors.primary.copy(alpha = 0.12f), colors.primary)
                             }
+                            if (opt.facts?.wordsFixed == true) {
+                                UncensoredPill()
+                            }
                         }
                     }
                 }

@@ -30,11 +30,11 @@ data class WordFixRecord(val from: String, val to: String, val source: String)
 
 /** Modo de download/substituição da rodada atual. */
 enum class DownloadMode {
-    /** Download principal (só letras faltando; com uncensor). */
+    /** Download principal (só letras faltando; a etapa final de descensura corrige a letra nova ou as atuais). */
     SMART,
-    /** Download principal substituindo existentes (uncensor, evita downgrade de sincronia/vozes e faz merge da letra atual). */
+    /** Download principal substituindo existentes (descensura no fim, evita downgrade de sincronia/vozes e faz merge da letra atual). */
     SMART_REPLACE,
-    /** Clean download: substitui com a letra crua da fonte, sem scripts de correção além de Standard/Apple Music. */
+    /** Clean download: substitui com a letra crua da fonte, sem scripts de correção (nem descensura) além de Standard/Apple Music. */
     CLEAN,
 }
 

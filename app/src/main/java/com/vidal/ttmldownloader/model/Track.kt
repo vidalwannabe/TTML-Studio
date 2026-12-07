@@ -62,6 +62,8 @@ class Track(
         val unknown: Boolean = false,
         val converted: Boolean = false,
         val voicesEdited: Boolean = false,
+        /** O app trocou palavras censuradas desta letra ([AppMark.TTML_WORDS_FIXED]). */
+        val wordsFixed: Boolean = false,
     )
 
     // Informações lidas em segundo plano por [TrackInfoReader] (ou marcadas pelo download), para as
@@ -86,10 +88,14 @@ class Track(
     val unknownFormat get() = mainFacts?.unknown == true
     /** A letra principal tem palavras com asteriscos. */
     val censored get() = mainFacts?.censored == true
+    /** O .ttml ou o .lrc da música tem palavras com asteriscos (o que o "Fix censored words" corrige). */
+    val fileCensored get() = (ttmlId != null && ttmlFacts?.censored == true) || (lrcId != null && lrcFacts?.censored == true)
     /** Alguma das letras foi gravada por este app. */
     val byApp get() = ttmlFacts?.byApp == true || lrcFacts?.byApp == true
     /** Alguma das letras foi editada pelo usuário (vozes ou tempo). */
     val voicesEdited get() = ttmlFacts?.voicesEdited == true || lrcFacts?.voicesEdited == true
+    /** O app trocou palavras censuradas de alguma das letras (pill "Uncensored"). */
+    val wordsFixed get() = ttmlFacts?.wordsFixed == true || lrcFacts?.wordsFixed == true
 
     val base get() = name.substringBeforeLast('.')
 

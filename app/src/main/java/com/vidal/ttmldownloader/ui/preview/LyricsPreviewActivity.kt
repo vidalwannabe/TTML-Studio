@@ -1590,6 +1590,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val converted = info.hasFile && if (info.isTtml) AppMark.convertedTtml(text) else AppMark.convertedLrc(text)
         val byApp = info.hasFile && if (info.isTtml) AppMark.inTtml(text) else AppMark.inLrc(text)
         val edited = if (info.isTtml) AppMark.editedTtml(text) else AppMark.editedLrc(text)
+        val wordsFixed = info.hasFile && if (info.isTtml) AppMark.wordsFixedTtml(text) else AppMark.wordsFixedLrc(text)
         val sync = info.kind + if (converted) "  ·  Converted to ${info.format}" else ""
         val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
         val pillHeight = with(LocalDensity.current) { pillText.lineHeight.toDp() } + 8.dp
@@ -1629,6 +1630,11 @@ class LyricsPreviewActivity : ComponentActivity() {
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = colors.primary, modifier = Modifier.size(13.dp))
+                }
+            }
+            if (wordsFixed) Surface(shape = CircleShape, color = tones.purpleContainer, modifier = Modifier.height(pillHeight).semantics { contentDescription = "Censored words fixed" }) {
+                Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                    Text("Uncensored", style = pillText.copy(fontWeight = FontWeight.Medium), color = tones.purple, maxLines = 1)
                 }
             }
         }

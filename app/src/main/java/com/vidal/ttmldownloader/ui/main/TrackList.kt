@@ -1378,6 +1378,9 @@ private fun SongRow(
                                 EditedPill(markBg, markFg, compact = true)
                             }
                         }
+                        if (t.wordsFixed) {
+                            UncensoredPill(compact = true)
+                        }
                     }
                 }
             }

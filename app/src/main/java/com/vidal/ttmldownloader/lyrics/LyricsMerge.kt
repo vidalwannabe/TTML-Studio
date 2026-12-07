@@ -5,9 +5,8 @@ import java.util.Locale
 
 /**
  * "Download and replace": passa para a letra nova o que só a letra atual tem, em vez de perder.
- * A informação se soma:
- * - palavras censuradas da letra nova (TTML) que o LRCLIB não corrigiu: trocadas pelas da atual
- *   ([Uncensor], com as mesmas travas);
+ * A informação se soma (as palavras censuradas já foram trocadas antes, na etapa final de
+ * descensura do download):
  * - quem canta e vozes de fundo, quando a nova não tem;
  * - traduções e romanizações, quando a nova não tem (o LRC só guarda tradução).
  *
@@ -17,13 +16,8 @@ import java.util.Locale
  */
 object LyricsMerge {
 
-    /** [added]: o que entrou, fora as palavras censuradas (em inglês, para a mensagem da música); [uncensored]: palavras trocadas. */
-    class Result(
-        val text: String,
-        val added: List<String>,
-        val uncensored: Int,
-        val uncensoredPairs: List<Pair<String, String>> = emptyList(),
-    )
+    /** [added]: o que entrou (em inglês, para a mensagem da música). */
+    class Result(val text: String, val added: List<String>)
 
     private val P = Regex("""(<p\b[^>]*?(?<!/)>)(.*?)(</p>)""", RegexOption.DOT_MATCHES_ALL)
     private val ROLE = Regex("""\bttm:role="([^"]+)"""")
@@ -52,28 +46,19 @@ object LyricsMerge {
 
     /**
      * [new]: a letra que vai ser gravada (TTML no padrão do app, ou LRC); [olds]: os arquivos de
-     * letra que a música já tem (nome e texto). Primeiro troca os asteriscos com todas as letras
-     * atuais e só depois insere o resto: o [Uncensor] não lê palavras de uma linha que já recebeu
-     * texto novo.
+     * letra que a música já tem (nome e texto). Os asteriscos da letra nova são trocados antes de
+     * chamar esta função: o [Uncensor] não lê palavras de uma linha que já recebeu texto novo.
      */
     fun mergeAll(new: String, newTtml: Boolean, olds: List<Pair<String, String>>): Result {
         val parsed = olds.mapNotNull { (name, text) ->
             try { LyricsTimeline.parseText(name, text).filter { it.text.isNotBlank() }.takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
         }
         var text = new
-        var uncensored = 0
-        val uncensoredPairs = mutableListOf<Pair<String, String>>()
-        if (newTtml) for (lines in parsed) {
-            if (Censor.count(text) == 0) break
-            val src = lines.joinToString("\n") { if (it.bgText.isBlank()) it.text else "${it.text} ${it.bgText}" }
-            val r = try { Uncensor.apply(text, src) } catch (_: Exception) { continue }
-            if (r.replaced > 0) { text = r.text; uncensored += r.replaced; uncensoredPairs += r.pairs }
-        }
         val added = linkedSetOf<String>()
         for (lines in parsed) {
             text = try { if (newTtml) intoTtml(text, lines, added) else intoLrc(text, lines, added) } catch (_: Exception) { text }
         }
-        return Result(text, added.toList(), uncensored, uncensoredPairs)
+        return Result(text, added.toList())
     }
 
     // ---------------------------------------------------------------- TTML
