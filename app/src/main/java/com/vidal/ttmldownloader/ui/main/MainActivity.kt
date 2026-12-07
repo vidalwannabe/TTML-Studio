@@ -196,6 +196,8 @@ class MainActivity : ComponentActivity() {
     private var afterGroupingThen: (() -> Unit)? = null
     private var deleteDialog by mutableStateOf<DeletePrompt?>(null)
     private var sourcesOffDialog by mutableStateOf(false)
+    /** Aviso de que as músicas do download já têm letra ("Download and replace" desligado): null = fechado; true = uma música. */
+    private var hasLyricsDialog by mutableStateOf<Boolean?>(null)
 
     private class DeletePrompt(
         val targets: List<Track>,
@@ -646,7 +648,6 @@ class MainActivity : ComponentActivity() {
         }
         val replace = clean || prefs.getBoolean("force", false)
         val sel = library.selecting
-        val shownOnly = !sel && library.narrowed
         val base = if (sel) library.selectedTracks(allTracks) else library.visibleTracks(allTracks)
         if (base.isEmpty()) {
             toast("No songs here.")
@@ -654,10 +655,7 @@ class MainActivity : ComponentActivity() {
         }
         val todo = if (replace) base else base.filter { !it.hasLyrics }
         if (todo.isEmpty()) {
-            toast(
-                (if (sel) "The selected songs already have lyrics." else if (shownOnly) "All songs shown already have lyrics." else "All songs already have lyrics.") +
-                    " To replace them, turn on “Download and replace” in Settings.",
-            )
+            hasLyricsDialog = base.size == 1
             return
         }
         Job.skippedHasLyrics = base.size - todo.size
@@ -1243,6 +1241,27 @@ class MainActivity : ComponentActivity() {
                 },
                 dismissButton = {
                     TextButton(onClick = { deleteDialog = null }, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
+                },
+            )
+        }
+
+        hasLyricsDialog?.let { single ->
+            AlertDialog(
+                onDismissRequest = { hasLyricsDialog = null },
+                title = { Text(if (single) "This song already has lyrics" else "These songs already have lyrics") },
+                text = { Text("To replace " + (if (single) "it" else "them") + " with new lyrics, turn on “Download and replace” in Settings.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            hasLyricsDialog = null
+                            lyricsPickTarget = null
+                            startActivity(Intent(this@MainActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_DOWNLOADS_END, true))
+                        },
+                        shapes = ButtonDefaults.shapes(),
+                    ) { Text("Open settings") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { hasLyricsDialog = null }, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
                 },
             )
         }

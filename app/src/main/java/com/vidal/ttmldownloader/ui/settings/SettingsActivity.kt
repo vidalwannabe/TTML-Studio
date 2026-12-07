@@ -175,6 +175,8 @@ class SettingsActivity : ComponentActivity() {
 
     /** Página atual dentro de Settings (raiz ou uma das sub-telas). */
     private var page by mutableStateOf(SettingsPage.ROOT)
+    /** Rolar a página de Downloads até o fim uma vez ao abrir ([EXTRA_DOWNLOADS_END]). */
+    private var scrollToEnd = false
     /** Rolar automaticamente o grupo expandido até o topo da lista. */
     private var autoScroll by mutableStateOf(true)
     private var nowPlaying by mutableStateOf(false)
@@ -204,7 +206,9 @@ class SettingsActivity : ComponentActivity() {
         npPending = savedInstanceState?.getBoolean("npPending", false) == true
         page = savedInstanceState?.getString("settingsPage")
             ?.let { name -> SettingsPage.entries.firstOrNull { it.name == name } }
-            ?: SettingsPage.ROOT
+            ?: if (intent.getBooleanExtra(EXTRA_DOWNLOADS_END, false)) SettingsPage.DOWNLOADS else SettingsPage.ROOT
+        // Aberta pelo aviso "already has lyrics": abre em Downloads, já rolada até o fim
+        scrollToEnd = savedInstanceState == null && intent.getBooleanExtra(EXTRA_DOWNLOADS_END, false)
         lrcred = prefs.getBoolean("lrcred", true)
         zarz = prefs.getBoolean("zarz", true)
         lrclib = prefs.getBoolean("lrclib", true)
@@ -384,10 +388,16 @@ class SettingsActivity : ComponentActivity() {
                 label = "settings page",
                 modifier = Modifier.fillMaxSize().padding(top = bars.calculateTopPadding()),
             ) { current ->
+                val scroll = rememberScrollState()
+                if (current == SettingsPage.DOWNLOADS && scrollToEnd) {
+                    LaunchedEffect(scroll.maxValue) {
+                        if (scroll.maxValue > 0) { scroll.scrollTo(scroll.maxValue); scrollToEnd = false }
+                    }
+                }
                 Column(
                     Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(scroll)
                         .padding(start = 16.dp, end = 16.dp, bottom = bars.calculateBottomPadding() + 24.dp),
                 ) {
                     when (current) {
@@ -938,5 +948,10 @@ class SettingsActivity : ComponentActivity() {
                 TextButton(onClick = { close(); switchNowPlaying(false) }, shapes = ButtonDefaults.shapes()) { Text("Cancel") }
             },
         )
+    }
+
+    companion object {
+        /** Abre direto em Settings › Downloads, rolada até o fim ("Download and replace" à vista). */
+        const val EXTRA_DOWNLOADS_END = "downloadsEnd"
     }
 }

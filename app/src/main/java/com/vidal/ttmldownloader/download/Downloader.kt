@@ -210,7 +210,7 @@ class Downloader(private val ctx: Context) {
         strictNet: Boolean = false,
     ): Fixed {
         fun run(cur: String, src: String) = if (isTtml) Uncensor.apply(cur, src) else UncensorLrc.applyLrc(cur, src)
-        val censored = if (Censor.count(text) == 0) 0 else try { run(text, "").censored } catch (_: Exception) { 0 }
+        val censored = if (censoredIn(text, isTtml) == 0) 0 else try { run(text, "").censored } catch (_: Exception) { 0 }
         if (censored == 0) return Fixed(text, 0, 0, emptyList(), false)
         var cur = text
         var replaced = 0
@@ -243,6 +243,9 @@ class Downloader(private val ctx: Context) {
         }
         return Fixed(cur, replaced, censored, records, onLrclib)
     }
+
+    /** Quantas palavras censuradas a letra tem (no .lrc, também com um tempo por letra). */
+    private fun censoredIn(text: String, isTtml: Boolean) = if (isTtml) Censor.count(text) else Censor.countLrc(text)
 
     /** Texto de uma letra (sem tempos, com os vocais de fundo), para servir de fonte à descensura. */
     private fun plainOf(name: String, text: String): String = try {
@@ -305,7 +308,7 @@ class Downloader(private val ctx: Context) {
         for (isTtml in listOf(true, false)) {
             val id = fixableId(t, isTtml) ?: continue
             val text = readDecoded(t, id) ?: continue
-            if (Censor.count(text) == 0) continue
+            if (censoredIn(text, isTtml) == 0) continue
             val f = finalUncensor(t, text, isTtml, currentLyricsSources(t, except = isTtml) + downloaded, lib, strictNet)
             onLrclib = onLrclib || f.onLrclib
             censored += f.censored
@@ -329,7 +332,7 @@ class Downloader(private val ctx: Context) {
         if (fixableId(t, true) == null && fixableId(t, false) == null) {
             Job.updateCounts { it.notFixed++ }; update(t, State.NOT_FIXED, "Couldn't fix: no TTML or LRC lyrics"); return
         }
-        val hasCensored = listOf(true, false).any { isTtml -> fixableId(t, isTtml)?.let { readDecoded(t, it) }?.let { Censor.count(it) > 0 } == true }
+        val hasCensored = listOf(true, false).any { isTtml -> fixableId(t, isTtml)?.let { readDecoded(t, it) }?.let { censoredIn(it, isTtml) > 0 } == true }
         if (!hasCensored) {
             Job.updateCounts { it.notFixed++ }; update(t, State.NOT_FIXED, "Couldn't fix: no censored words"); return
         }

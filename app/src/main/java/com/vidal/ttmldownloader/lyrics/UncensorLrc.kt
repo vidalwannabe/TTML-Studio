@@ -12,9 +12,10 @@ object UncensorLrc {
     fun applyLrc(lrc: String, source: String): Uncensor.Result = Uncensor.fix(lrc, lrcWords(lrc), source)
 
     /**
-     * Palavras do .lrc com posições editáveis. Uma palavra partida por um tempo no meio
-     * ("fu<00:01.20>ck") entra no alinhamento, mas não é editável. Uma linha com os mesmos tempos
-     * da anterior é tradução e fica de fora, como as traduções do TTML.
+     * Palavras do .lrc com posições editáveis. Uma palavra censurada partida por tempos (um tempo
+     * por letra, "<00:40.50>*<00:40.59>*") é editável: a palavra nova é distribuída pelos pedaços
+     * ([Uncensor.distribute]). Outra palavra partida por tempos entra no alinhamento, mas não é
+     * editável. Uma linha com os mesmos tempos da anterior é tradução e fica de fora.
      */
     private fun lrcWords(lrc: String): List<Uncensor.Word> {
         val words = mutableListOf<Uncensor.Word>()
@@ -66,11 +67,24 @@ object UncensorLrc {
         var tokStart = -1
         var tokEnd = -1
         var crossed = false
+        val segments = mutableListOf<IntArray>() // pedaços da palavra entre os tempos
+        var segStart = -1
+        fun closeSegment() {
+            if (segStart >= 0) segments += intArrayOf(segStart, tokEnd)
+            segStart = -1
+        }
         fun flush() {
+            closeSegment()
             if (tok.isNotEmpty()) {
-                out += if (crossed) Uncensor.Word(tok.toString(), -1, -1) else Uncensor.Word(tok.toString(), tokStart, tokEnd)
+                val word = tok.toString()
+                out += when {
+                    !crossed -> Uncensor.Word(word, tokStart, tokEnd)
+                    Censor.TOKEN.containsMatchIn(word) -> Uncensor.Word(word, tokStart, tokEnd, segments.toList())
+                    else -> Uncensor.Word(word, -1, -1)
+                }
             }
             tok.setLength(0); tokStart = -1; tokEnd = -1; crossed = false
+            segments.clear()
         }
         var i = from
         while (i < to) {
@@ -80,7 +94,7 @@ object UncensorLrc {
                 val j = text.indexOf(close, i + 1)
                 if (j in (i + 1) until to) {
                     // Uma marca no meio de uma palavra (sem espaço dos dois lados) a deixa não editável
-                    if (tok.isNotEmpty() && j + 1 < to && !text[j + 1].isWhitespace()) crossed = true
+                    if (tok.isNotEmpty() && j + 1 < to && !text[j + 1].isWhitespace()) { crossed = true; closeSegment() }
                     else flush()
                     i = j + 1
                     continue
@@ -90,6 +104,7 @@ object UncensorLrc {
                 flush()
             } else {
                 if (tok.isEmpty()) tokStart = i
+                if (segStart < 0) segStart = i
                 tok.append(c)
                 tokEnd = i + 1
             }

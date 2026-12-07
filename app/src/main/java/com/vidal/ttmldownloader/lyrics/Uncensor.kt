@@ -35,8 +35,28 @@ object Uncensor {
     private val CENSORED_TOKEN = Regex("""^([^\w*]*)([A-Za-z]*)(\*+)([A-Za-z']*)([^\w*']*)$""")
     private val LRC_MARKS = Regex("""\[[^\]]*]|<[^>]*>""")
 
-    /** Uma palavra da letra: start/end = trecho de texto que contém só esta palavra (-1 = não editável). */
-    internal class Word(val tok: String, val start: Int, val end: Int)
+    /**
+     * Uma palavra da letra: start/end = trecho de texto que contém só esta palavra (-1 = não editável).
+     * [segments]: numa palavra partida por tempos ("<t>*<t>*"), os pedaços de texto entre eles
+     * (início e fim de cada um); a palavra nova é distribuída por eles ([distribute]).
+     */
+    internal class Word(val tok: String, val start: Int, val end: Int, val segments: List<IntArray>? = null)
+
+    /**
+     * Divide [new] pelos pedaços de uma palavra partida por tempos: cada pedaço, menos o último,
+     * fica com o mesmo número de letras que tinha; o último fica com o resto. Se [new] acabar antes,
+     * os pedaços que sobram ficam vazios (os tempos continuam).
+     */
+    internal fun distribute(new: String, lengths: List<Int>): List<String> {
+        val out = ArrayList<String>(lengths.size)
+        var pos = 0
+        for ((i, len) in lengths.withIndex()) {
+            val end = if (i == lengths.lastIndex) new.length else minOf(new.length, pos + len)
+            out += new.substring(pos, end)
+            pos = end
+        }
+        return out
+    }
 
     private fun core(tok: String): String {
         val u = if ('&' in tok) TtmlInfo.unescape(tok) else tok
@@ -298,6 +318,23 @@ object Uncensor {
         }
         var out = ttml
         for ((w, tok, new) in edits.sortedByDescending { it.first.start }) {
+            val segs = w.segments
+            if (segs != null) {
+                // Palavra partida por tempos: troca cada pedaço, do último para o primeiro (os índices não mudam).
+                // Pedaços finais só de pontuação (", " com tempo próprio) ficam como estão.
+                val texts = segs.map { out.substring(it[0], it[1]) }
+                var keep = segs.size
+                var body = new
+                while (keep > 1 && texts[keep - 1].none { it.isLetterOrDigit() || it == '*' } && body.endsWith(texts[keep - 1])) {
+                    body = body.dropLast(texts[keep - 1].length)
+                    keep--
+                }
+                val parts = distribute(body, segs.take(keep).map { it[1] - it[0] }) + texts.drop(keep)
+                for (k in segs.indices.reversed()) {
+                    out = out.substring(0, segs[k][0]) + parts[k] + out.substring(segs[k][1])
+                }
+                continue
+            }
             val piece = out.substring(w.start, w.end)
             out = out.substring(0, w.start) + piece.replaceFirst(tok, new) + out.substring(w.end)
         }

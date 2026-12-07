@@ -132,7 +132,6 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         private val SAVE_LOCK = Any()
         @Volatile private var handedOff: Pair<Long, Map<String, Pair<Long, String>>>? = null
         private val transientFailed = java.util.Collections.synchronizedSet(HashSet<String>())
-        private val LRC_MARKS = Regex("""\[[^\]]*]|<[^>]*>""")
 
         fun cacheFile(ctx: Context) = File(ctx.filesDir, "info_cache.json")
 
@@ -155,11 +154,14 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         // "5": guarda também se as vozes foram editadas pelo usuário
         // "6": guarda também se o app trocou palavras censuradas. Os valores "5" continuam valendo
         // (nenhuma letra tinha a marca antes), para a biblioteca não ser lida de novo.
-        private const val CODE_VERSION = "6"
+        // "7": o .lrc conta como censurado com um tempo por letra ("<t>*<t>*"). Só os .lrc são lidos
+        // de novo; os valores "5" e "6" do .ttml e da letra embutida continuam valendo.
+        private const val CODE_VERSION = "7"
         private const val NO_EMBEDDED = "-" + CODE_VERSION
-        private const val NO_EMBEDDED_5 = "-5"
-        private fun current(v: String) = (v.length >= 8 && v.substring(7) == CODE_VERSION) || (v.length == 7 && v[6] == '5')
-        private fun noEmbedded(v: String) = v == NO_EMBEDDED || v == NO_EMBEDDED_5
+        private fun current(v: String) = (v.length >= 8 && v.substring(7) in setOf("6", CODE_VERSION)) || (v.length == 7 && v[6] == '5')
+        /** Valor guardado de um .lrc: só o da regra atual. */
+        private fun currentLrc(v: String) = v.length >= 8 && v.substring(7) == CODE_VERSION
+        private fun noEmbedded(v: String) = v == NO_EMBEDDED || v == "-6" || v == "-5"
 
         /** Lê o valor guardado (de [code]). */
         fun facts(v: String) = Track.Facts(
@@ -172,8 +174,8 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
             v.getOrNull(6) == '1',
         )
 
-        /** Asteriscos num .lrc: tira os tempos ([00:12.34] e <00:12.34>) e as etiquetas ([ar:…]) antes de contar. */
-        fun lrcCensored(text: String) = Censor.count(text.replace(LRC_MARKS, " ")) > 0
+        /** Asteriscos num .lrc, também com um tempo por letra ([Censor.countLrc]). */
+        fun lrcCensored(text: String) = Censor.countLrc(text) > 0
 
         fun ttmlFacts(text: String): Track.Facts {
             val unknown = LyricsFormat.ttmlUnknown(text)
@@ -213,7 +215,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
                 val lrc = t.lrcId
                 if (lrc != null && t.lrcFacts == null && t.lrcMtime > 0) {
                     val e = old[key(t, lrc)]
-                    if (e != null && e.first == t.lrcMtime && current(e.second)) t.lrcFacts = facts(e.second)
+                    if (e != null && e.first == t.lrcMtime && currentLrc(e.second)) t.lrcFacts = facts(e.second)
                 }
                 if (!t.embeddedChecked && t.mtime > 0) {
                     val e = old[embeddedKey(t)]
@@ -281,10 +283,11 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
     }
 
     /** Valor guardado para o arquivo, se a data dele não mudou; senão, [compute] e guarda. */
-    private fun cached(k: String, mtime: Long, compute: () -> String): String {
+    private fun cached(k: String, mtime: Long, lrc: Boolean = false, compute: () -> String): String {
         if (mtime > 0) {
             val e = old[k]
-            if (e != null && e.first == mtime && (noEmbedded(e.second) || current(e.second))) { fresh[k] = e; return e.second }
+            val valid = if (lrc) currentLrc(e?.second ?: "") else e != null && (noEmbedded(e.second) || current(e.second))
+            if (e != null && e.first == mtime && valid) { fresh[k] = e; return e.second }
         }
         val v = compute()
         if (mtime > 0) fresh[k] = mtime to v
@@ -322,7 +325,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
                 if (k !in transientFailed) store(k, t.lrcMtime, t.lrcFacts)
             } else {
                 val v = try {
-                    cached(k, t.lrcMtime) { code(lrcFacts(readText(t, lrc), t.lrcFile)) }.also { transientFailed.remove(k) }
+                    cached(k, t.lrcMtime, lrc = true) { code(lrcFacts(readText(t, lrc), t.lrcFile)) }.also { transientFailed.remove(k) }
                 } catch (_: Exception) {
                     transientFailed += k
                     "N00100"

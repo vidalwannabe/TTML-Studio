@@ -6,6 +6,10 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "5.0.5" to listOf(
+            "Censored words in LRC files with a timestamp on each letter are now found and fixed, keeping the timing of each letter.",
+            "Downloading songs that already have lyrics now offers to open Settings to turn on Download and replace.",
+        ),
         "5.0.3" to listOf(
             "Downloads now fix censored words in the lyrics a song keeps, including LRC files.",
             "Fix censored words now also works on LRC files.",

@@ -269,9 +269,28 @@ private fun testUncensorLrc() {
         val r = UncensorLrc.applyLrc(lrc, "Paper boats are drifting (drifting) What the fuck is this")
         eq(r.replaced, 1); eq(r.text, lrc.replace("f***", "fuck"))
     }
-    test("palavra partida por um tempo no meio não é editada") {
+    test("palavra censurada partida por um tempo: as letras ficam nos pedaços") {
         val lrc = "[00:04.00]<00:04.00>What <00:04.40>the <00:04.80>f*<00:05.00>** <00:05.20>is <00:05.60>this\n"
-        eq(UncensorLrc.applyLrc(lrc, src).replaced, 0)
+        val r = UncensorLrc.applyLrc(lrc, src)
+        eq(r.replaced, 1); eq(r.text, lrc.replace("f*<00:05.00>**", "fu<00:05.00>ck"))
+    }
+    test("um tempo por letra (<t>*<t>*): detecta, troca letra a letra e sobra vai para o último tempo") {
+        val lrc = "[00:01.00]<00:01.00>Paper <00:01.50>boats <00:02.00>are <00:02.50>drifting\n" +
+            "[00:04.00]<00:04.00>What <00:04.40>the <00:04.80>*<00:04.90>*<00:05.00>*<00:05.10>* <00:05.20>is <00:05.60>this\n" +
+            "[00:07.00]<00:07.00>Mother<00:07.30>*<00:07.40>*<00:07.50>*<00:07.60>*<00:07.70>, <00:08.00>the <00:08.20>river <00:08.50>runs\n" +
+            "[00:10.00]<00:10.00>All <00:10.30>the <00:10.60>way <00:10.90>home\n"
+        eq(Censor.count(lrc), 0, "o texto bruto não tem ** seguidos")
+        eq(Censor.countLrc(lrc), 2, "countLrc vê as duas")
+        val r = UncensorLrc.applyLrc(lrc, "Paper boats are drifting\nWhat the fuck is this\nMotherfucker, the river runs\nAll the way home")
+        eq(r.replaced, 2)
+        yes(r.text.contains("<00:04.80>f<00:04.90>u<00:05.00>c<00:05.10>k <00:05.20>is"), "mesmo número de letras e tempos")
+        yes(r.text.contains("<00:07.00>Mother<00:07.30>f<00:07.40>u<00:07.50>c<00:07.60>ker<00:07.70>, "), "o resto fica no último tempo")
+        eq(LrcInfo.of(r.text).sync, Sync.WORD, "continua por palavra")
+        eq(Censor.countLrc(r.text), 0)
+    }
+    test("distribute: sobra no último pedaço, falta deixa pedaços vazios") {
+        eq(Uncensor.distribute("fucker", listOf(1, 1, 1, 1)), listOf("f", "u", "c", "ker"))
+        eq(Uncensor.distribute("ass", listOf(1, 1, 1, 1)), listOf("a", "s", "s", ""))
     }
     test("não troca quando a outra letra também está censurada ou é diferente") {
         val lrc = "[00:04.00]What the f*** is this\n"

@@ -13,7 +13,15 @@ enum class Sync { WORD, LINE, NONE }
 /** Palavras censuradas com asteriscos ("n****", "****", "mother*****"). "M*A*S*H" não conta. */
 object Censor {
     val TOKEN = Regex("""[A-Za-z']*\*{2,}[A-Za-z']*""")
+    private val LRC_WORD_STAMP = Regex("""<[^>]*>""")
+    private val LRC_TAG = Regex("""\[[^\]]*\]""")
     fun count(text: String) = TOKEN.scan(text).count()
+
+    /**
+     * Palavras censuradas de um .lrc: tira os tempos de palavra sem deixar espaço (um tempo por
+     * letra, "<00:40.50>*<00:40.59>*", ainda forma "**") e troca os de linha e as etiquetas por espaço.
+     */
+    fun countLrc(text: String) = count(text.replace(LRC_WORD_STAMP, "").replace(LRC_TAG, " "))
 }
 
 /** O que um .lrc tem: sincronia por palavra, por linha ou nenhuma, e as vozes (v1:, v2:…). */
