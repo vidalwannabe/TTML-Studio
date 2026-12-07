@@ -6,6 +6,9 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "5.0.10" to listOf(
+            "Fixing censored words now finds more of them, in TTML and LRC files, thanks to better word matching.",
+        ),
         "5.0.9" to listOf(
             "LRC files: censored words are now fixed with any word that fits, not only common profanity.",
             "LRC files: clean versions of the lyrics are no longer used to fix censored words.",

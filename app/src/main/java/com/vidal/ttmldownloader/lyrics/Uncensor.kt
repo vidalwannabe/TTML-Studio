@@ -197,7 +197,7 @@ object Uncensor {
     }
 
     /** Diferenças entre duas listas usando LCS em espaço O(N + M) (Hirschberg), no formato do difflib. */
-    private fun opcodes(a: List<String>, b: List<String>): List<IntArray> {
+    internal fun opcodes(a: List<String>, b: List<String>): List<IntArray> {
         val n = a.size; val m = b.size
         var p0 = 0; var q0 = 0
         var p1 = n; var q1 = m
@@ -226,8 +226,11 @@ object Uncensor {
                     val ai = a[i]
                     curr[lenB] = 0
                     for (j in lenB - 1 downTo 0) {
+                        // De trás para frente: sem par, vale o melhor entre pular a palavra de a (prev[j])
+                        // ou a de b (curr[j + 1]). Antes usava prev[j + 1] e curr[j] (valor velho), e o
+                        // corte saía num lugar ruim: palavras iguais ficavam num bloco de troca.
                         curr[j] = if (ai == b[jStart + j] && ai != "\u0000") prev[j + 1] + 1
-                        else maxOf(prev[j + 1], curr[j])
+                        else maxOf(prev[j], curr[j + 1])
                     }
                     val tmp = prev; prev = curr; curr = tmp
                 }

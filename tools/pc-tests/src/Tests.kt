@@ -313,6 +313,24 @@ private fun testUncensorLrc() {
         val r = UncensorLrc.applyLrc(lrc, "Paper boats are drifting\nWhat the fuck are you doing\nAll the way home")
         eq(r.replaced, 1); eq(r.text, lrc.replace("<00:04.80>****", "<00:04.80>fuck are"))
     }
+    test("alinhamento (opcodes) acha a maior sequência comum, como a conta de referência") {
+        val rnd = java.util.Random(7)
+        repeat(300) {
+            val a = List(rnd.nextInt(30)) { listOf("a", "the", "boat", "river", "\u0000")[rnd.nextInt(5)] }
+            val b = List(rnd.nextInt(30)) { listOf("a", "the", "boat", "river", "home")[rnd.nextInt(5)] }
+            val dp = Array(a.size + 1) { IntArray(b.size + 1) }
+            for (i in a.indices.reversed()) for (j in b.indices.reversed())
+                dp[i][j] = if (a[i] == b[j] && a[i] != "\u0000") dp[i + 1][j + 1] + 1 else maxOf(dp[i + 1][j], dp[i][j + 1])
+            val ops = Uncensor.opcodes(a, b)
+            val same = ops.filter { it[0] == 0 }.sumOf { it[2] - it[1] }
+            if (same != dp[0][0]) throw AssertionError("esperado ${dp[0][0]} iguais, veio $same em a=$a b=$b")
+        }
+    }
+    test("palavras iguais antes da censurada não entram no bloco de troca") {
+        val lrc = "[00:01.00]and a boat I'd rather **** a river\n[00:04.00]a boat and a river and a boat\n"
+        val r = UncensorLrc.applyLrc(lrc, "and a boat I'd rather fuck a river\na boat and a river and a boat")
+        eq(r.pairs, listOf("****" to "fuck"))
+    }
     test("TTML continua exigindo a lista de palavrões") {
         val ttml = std(RAW_LINE).replace("In the dark depths", "In the ***** depths")
         eq(Uncensor.apply(ttml, "Take a look in the pool\nIn the balls depths\nCan't you see them").replaced, 0)
