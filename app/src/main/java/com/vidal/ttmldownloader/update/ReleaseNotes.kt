@@ -6,8 +6,8 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
-        // Release com as notas de todas as versões sem release desde a 5.0 (5.0.3 até a 5.0.15), resumidas
-        "5.0.15" to listOf(
+        // Release com as notas de todas as versões sem release desde a 5.0 (5.0.3 até a 5.0.15), resumidas, na 5.1
+        "5.1" to listOf(
             "Fixing censored words now works in more cases.",
             "New Uncensored pill marks songs whose censored words were fixed by the app.",
             "Downloading songs that already have lyrics now offers to turn on Download and replace.",
