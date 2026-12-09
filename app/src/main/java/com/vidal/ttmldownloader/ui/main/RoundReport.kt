@@ -264,49 +264,46 @@ internal fun RoundReportContent(
                                 )
                             }
                         } else {
-                            items(changes, key = { "${it.from}->${it.to}@${it.source}" }) { ch ->
+                            items(changes, key = { it.to }) { ch ->
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = surfaces.inset,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
+                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                         Text(
                                             "${nf.format(ch.count)}x",
                                             style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
                                             color = tones.success,
+                                            modifier = Modifier.alignByBaseline(),
                                         )
                                         Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            ch.from,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                                            color = colors.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            " to ",
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                            color = colors.onSurfaceVariant.copy(alpha = 0.7f),
-                                        )
-                                        Text(
-                                            ch.to,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                                            color = colors.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            "from ${ch.source}",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                                            color = colors.onSurfaceVariant.copy(alpha = 0.75f),
-                                            maxLines = 1,
-                                        )
+                                        Column(Modifier.weight(1f).alignByBaseline()) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    ch.to,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                                                    color = colors.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    "from ${ch.sources.joinToString(", ")}",
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                                    color = colors.onSurfaceVariant.copy(alpha = 0.75f),
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            Text(
+                                                ch.forms.joinToString(", "),
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                                color = colors.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -367,10 +364,11 @@ internal fun RoundReportContent(
     }
 }
 
+/** Uma palavra restaurada: [forms] são as formas censuradas que viraram [to], da mais frequente à menos. */
 private data class WordFixItem(
-    val from: String,
     val to: String,
-    val source: String,
+    val forms: List<String>,
+    val sources: List<String>,
     val count: Int,
 )
 
@@ -378,16 +376,21 @@ private fun wordFixSummary(): List<WordFixItem> {
     val snapshot = synchronized(Job.uncensoredPairs) { Job.uncensoredPairs.toList() }
     if (snapshot.isEmpty()) return emptyList()
     fun clean(s: String) = s.trim { !it.isLetterOrDigit() && it != '*' && it != '\'' }.lowercase()
-    val counts = LinkedHashMap<Triple<String, String, String>, Int>()
+    class Group(val forms: LinkedHashMap<String, Int> = LinkedHashMap(), val sources: LinkedHashSet<String> = LinkedHashSet(), var count: Int = 0)
+    val groups = LinkedHashMap<String, Group>()
     for (rec in snapshot) {
         val from = clean(rec.from).ifEmpty { rec.from.lowercase() }
         val to = clean(rec.to).ifEmpty { rec.to.lowercase() }
-        val key = Triple(from, to, rec.source)
-        counts[key] = (counts[key] ?: 0) + 1
+        val g = groups.getOrPut(to) { Group() }
+        g.forms[from] = (g.forms[from] ?: 0) + 1
+        g.sources += rec.source
+        g.count++
     }
-    return counts.entries
-        .map { (k, n) -> WordFixItem(k.first, k.second, k.third, n) }
-        .sortedWith(compareByDescending<WordFixItem> { it.count }.thenBy { it.from }.thenBy { it.to }.thenBy { it.source })
+    return groups.entries
+        .map { (to, g) ->
+            WordFixItem(to, g.forms.entries.sortedByDescending { it.value }.map { it.key }, g.sources.toList(), g.count)
+        }
+        .sortedWith(compareByDescending<WordFixItem> { it.count }.thenBy { it.to })
 }
 
 private data class ReportCombo(

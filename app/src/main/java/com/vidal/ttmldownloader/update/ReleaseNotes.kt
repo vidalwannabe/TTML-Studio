@@ -6,6 +6,9 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "5.0.15" to listOf(
+            "Round report: fixed words show one line per restored word, with the censored forms it replaced below.",
+        ),
         "5.0.14" to listOf(
             "LRCLIB: word-synced lyrics saved under a different title (such as \"Title (feat. Artist)\") are now found.",
             "TTML files: censored words are now fixed with any word that fits, not only common profanity.",

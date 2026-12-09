@@ -18,3 +18,13 @@ keystore.properties
 *.iml
 .vscode/
 .DS_Store
+
+# Ferramentas locais (testes no PC, device-check, notas de release)
+tools/
+
+# Instruções e contexto para agentes de IA
+AGENTS.md
+CLAUDE.md
+CONTEXTO_CLAUDE.txt
+.agents/
+.claude/
