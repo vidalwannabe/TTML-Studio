@@ -6,32 +6,12 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        // Release com as notas de todas as versões sem release desde a 5.0 (5.0.3 até a 5.0.15), resumidas
         "5.0.15" to listOf(
-            "Round report: fixed words show one line per restored word, with the censored forms it replaced below.",
-        ),
-        "5.0.14" to listOf(
-            "LRCLIB: word-synced lyrics saved under a different title (such as \"Title (feat. Artist)\") are now found.",
-            "TTML files: censored words are now fixed with any word that fits, not only common profanity.",
-            "Fully censored words (\"****\") are fixed with any word that fits only when the same source already fixed another word in the song; otherwise only common profanity is used.",
-            "Clean-version words such as \"darn\" and common words such as \"that\" are no longer used to fix censored words.",
-        ),
-        "5.0.10" to listOf(
-            "Fixing censored words now finds more of them, in TTML and LRC files, thanks to better word matching.",
-        ),
-        "5.0.9" to listOf(
-            "LRC files: censored words are now fixed with any word that fits, not only common profanity.",
-            "LRC files: clean versions of the lyrics are no longer used to fix censored words.",
-            "LRC files: words missing next to a censored word are restored along with it.",
-            "LRC files: a fixed word that had a timestamp on each letter now gets a single timestamp.",
-        ),
-        "5.0.5" to listOf(
-            "Censored words in LRC files with a timestamp on each letter are now found and fixed, keeping the timing of each letter.",
-            "Downloading songs that already have lyrics now offers to open Settings to turn on Download and replace.",
-        ),
-        "5.0.3" to listOf(
-            "Downloads now fix censored words in the lyrics a song keeps, including LRC files.",
-            "Fix censored words now also works on LRC files.",
-            "New Uncensored badge on lyrics whose censored words were fixed.",
+            "Fixing censored words now works in more cases.",
+            "New Uncensored pill marks songs whose censored words were fixed by the app.",
+            "Downloading songs that already have lyrics now offers to turn on Download and replace.",
+            "UI improvements.",
         ),
         "5.0" to listOf(
             "App renamed from TTML Downloader to TTML Studio.",
