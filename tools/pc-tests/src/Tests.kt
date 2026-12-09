@@ -242,10 +242,35 @@ private fun testUncensor() {
         val r = Uncensor.apply(line, "Take a look in the pool\nIn the fucking dark\nCan't you see them")
         eq(r.pairs, listOf("f***ing" to "fucking"))
     }
-    test("PROF ignora palavras comuns (pass/hello/title) e lê <p> com <br/> e tradução") {
+    test("ignora palavras comuns de outro tamanho (passes/helloo/titles) e lê <p> com <br/> e tradução") {
         val ttml = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div><p begin="1s" end="3s">In the p***<br/>f***ing h****<span ttm:role="x-translation"><span>Extra</span></span></p><p begin="3s" end="5s">Open the t****</p></div></body></tt>"""
-        val r = Uncensor.apply(ttml, "In the pass fucking hello Open the title")
+        val r = Uncensor.apply(ttml, "In the passes fucking helloo Open the titles")
         eq(r.pairs, listOf("f***ing" to "fucking"))
+    }
+    test("TTML aceita palavra fora da lista com o tamanho e as letras da censurada") {
+        val ttml = std(RAW_LINE).replace("In the dark depths", "In the l*** depths")
+        eq(Uncensor.apply(ttml, "Take a look in the pool\nIn the lean depths\nCan't you see them").pairs, listOf("l***" to "lean"))
+    }
+    test("censura sem letras visíveis: só palavrão, a não ser que a fonte já tenha trocado outra") {
+        val base = std(RAW_LINE).replace("In the dark depths", "In the **** depths")
+        eq(Uncensor.apply(base, "Take a look in the pool\nIn the lean depths\nCan't you see them").replaced, 0)
+        val two = base.replace("Take a look in the pool", "Take a f***ing look in the pool")
+        eq(Uncensor.apply(two, "Take a fucking look in the pool\nIn the lean depths\nCan't you see them").pairs,
+            listOf("f***ing" to "fucking", "****" to "lean"))
+    }
+    test("palavra comum nunca entra no lugar de uma censura (that)") {
+        val ttml = std(RAW_LINE).replace("In the dark depths", "In the **** **** depths")
+        eq(Uncensor.apply(ttml, "Take a look in the pool\nIn the fuck that depths\nCan't you see them").pairs, listOf("****" to "fuck"))
+    }
+    test("TTML recusa substituto de versão clean do mesmo tamanho (darn)") {
+        val ttml = std(RAW_LINE).replace("In the dark depths", "In the d**n depths")
+        eq(Uncensor.apply(ttml, "Take a look in the pool\nIn the darn depths\nCan't you see them").replaced, 0)
+    }
+    test("pontuação solta não conta no alinhamento") {
+        val ttml = std(RAW_LINE).replace("In the dark depths", "In the — f***ing — depths")
+        val r = Uncensor.apply(ttml, "Take a look in the pool — —\nIn the fucking depths ...\nCan't you see them")
+        eq(r.pairs, listOf("f***ing" to "fucking"))
+        eq(r.similarity, 1.0)
     }
 }
 
@@ -289,9 +314,12 @@ private fun testUncensorLrc() {
         eq(Censor.countLrc(r.text), 0)
     }
     val base = "[00:01.00]Paper boats are drifting\n[00:04.00]Hold the ***** tight tonight\n[00:07.00]All the way home\n"
-    test("palavra fora da lista de palavrões entra quando tem o mesmo tamanho") {
-        val r = UncensorLrc.applyLrc(base, "Paper boats are drifting\nHold the balls tight tonight\nAll the way home")
-        eq(r.pairs, listOf("*****" to "balls"))
+    test("palavra fora da lista de palavrões entra quando tem o mesmo tamanho e a fonte é confiável") {
+        // Sozinha, uma censura sem letras visíveis só aceita palavrão
+        eq(UncensorLrc.applyLrc(base, "Paper boats are drifting\nHold the balls tight tonight\nAll the way home").replaced, 0)
+        val lrc = base + "[00:10.00]What the f***ing night\n"
+        val r = UncensorLrc.applyLrc(lrc, "Paper boats are drifting\nHold the balls tight tonight\nAll the way home\nWhat the fucking night")
+        eq(r.pairs, listOf("f***ing" to "fucking", "*****" to "balls"))
     }
     test("versão clean (outra palavra no lugar do palavrão) é descartada inteira") {
         val lrc = base + "[00:10.00]What the f***ing night\n"
@@ -331,8 +359,8 @@ private fun testUncensorLrc() {
         val r = UncensorLrc.applyLrc(lrc, "and a boat I'd rather fuck a river\na boat and a river and a boat")
         eq(r.pairs, listOf("****" to "fuck"))
     }
-    test("TTML continua exigindo a lista de palavrões") {
-        val ttml = std(RAW_LINE).replace("In the dark depths", "In the ***** depths")
+    test("TTML recusa palavra fora da lista com outro tamanho") {
+        val ttml = std(RAW_LINE).replace("In the dark depths", "In the ****** depths")
         eq(Uncensor.apply(ttml, "Take a look in the pool\nIn the balls depths\nCan't you see them").replaced, 0)
     }
     test("não troca quando a outra letra também está censurada ou é diferente") {

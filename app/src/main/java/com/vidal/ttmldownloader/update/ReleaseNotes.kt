@@ -6,6 +6,12 @@ package com.vidal.ttmldownloader.update
  */
 object ReleaseNotes {
     private val NOTES = mapOf(
+        "5.0.14" to listOf(
+            "LRCLIB: word-synced lyrics saved under a different title (such as \"Title (feat. Artist)\") are now found.",
+            "TTML files: censored words are now fixed with any word that fits, not only common profanity.",
+            "Fully censored words (\"****\") are fixed with any word that fits only when the same source already fixed another word in the song; otherwise only common profanity is used.",
+            "Clean-version words such as \"darn\" and common words such as \"that\" are no longer used to fix censored words.",
+        ),
         "5.0.10" to listOf(
             "Fixing censored words now finds more of them, in TTML and LRC files, thanks to better word matching.",
         ),

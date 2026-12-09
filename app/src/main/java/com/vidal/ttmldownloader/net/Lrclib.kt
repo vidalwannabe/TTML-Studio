@@ -129,22 +129,36 @@ class Lrclib(private val userAgent: String) {
     /**
      * Busca aberta com o título sem "(feat. ...)": primeiro com o artista como está nas tags; se não
      * achar nada sincronizado, tenta também só com o artista principal ("Eminem, Dido" → "Eminem")
-     * e fica com o melhor resultado entre as duas buscas.
+     * e fica com o melhor resultado entre as duas buscas. Se ainda não houver sincronia por palavra,
+     * faz uma busca livre (`q` = título e artista principal): o /api/search devolve no máximo 20
+     * resultados, e uma versão com título fora do padrão ("Title (feat. Artist)") pode ficar de fora
+     * das buscas por campo quando há muitas cópias da música.
      */
     private fun search(title: String, artist: String, album: String?, durationSec: Double?): SearchPick {
         if (durationSec == null) return SearchPick(null, null, false)
         val t = cleanTitle(title)
         val main = mainArtist(artist)
         val first = searchOnce(t, artist, album, durationSec)
-        if (main == artist || (first.best != null && first.best.synced)) return first
-        val second = searchOnce(t, main, album, durationSec)
-        val pick = when {
-            first.best == null -> second.best to second.rank
-            second.best == null -> first.best to first.rank
-            second.rank != null && (first.rank == null || second.rank > first.rank) -> second.best to second.rank
-            else -> first.best to first.rank
+        var pick = first
+        if (main != artist && (first.best == null || !first.best.synced)) {
+            pick = better(first, searchOnce(t, main, album, durationSec))
         }
-        return SearchPick(pick.first, pick.second, first.sawPlaceholder || second.sawPlaceholder)
+        if (pick.rank?.tier == 2) return pick
+        val free = request("/api/search", listOf("q" to "$t $main"))
+            ?.let { pickFromSearch(it, durationSec, album, title = t, artist = main) }
+            ?: return pick
+        return better(pick, free)
+    }
+
+    /** A melhor de duas buscas (empate fica com [a]); o placeholder vale se qualquer uma viu. */
+    private fun better(a: SearchPick, b: SearchPick): SearchPick {
+        val win = when {
+            a.best == null -> b
+            b.best == null -> a
+            b.rank != null && (a.rank == null || b.rank > a.rank) -> b
+            else -> a
+        }
+        return SearchPick(win.best, win.rank, a.sawPlaceholder || b.sawPlaceholder)
     }
 
     /** Melhor resultado de uma chamada /api/search dentro de ±2 s. */
