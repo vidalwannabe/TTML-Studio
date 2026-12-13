@@ -111,6 +111,7 @@ import com.vidal.ttmldownloader.lyrics.LyricsShift
 import com.vidal.ttmldownloader.lyrics.LyricsText
 import com.vidal.ttmldownloader.lyrics.LyricsTimeline
 import com.vidal.ttmldownloader.lyrics.LyricsVoiceEdit
+import com.vidal.ttmldownloader.lyrics.LyricsVoice
 import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.model.Track
 import com.vidal.ttmldownloader.nowplaying.LocalPlayback
@@ -532,7 +533,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             val bytes = try {
                 contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, fileLyricsId))?.use { it.readBytes() }
             } catch (_: Exception) { null }
-            val editable = fileLyricsName.substringAfterLast('.').lowercase() in setOf("lrc", "elrc", "txt")
+            val editable = fileLyricsName.substringAfterLast('.').lowercase() in setOf("lrc", "elrc", "txt", "ttml", "xml")
             decoded = bytes?.let {
                 val file = LyricsText.read(it, keepUtf8Bom = editable)
                 if (editable && file.encoding.matches(file.text, it)) encoding = file.encoding
@@ -601,12 +602,6 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun effectiveBgTag(i: Int): LyricsVoiceEdit.VoiceTag =
         bgVoiceEdits[i] ?: LyricsVoiceEdit.VoiceTag.BG
 
-    private fun sideForTag(tag: LyricsVoiceEdit.VoiceTag): LyricsTimeline.Side = when (tag) {
-        LyricsVoiceEdit.VoiceTag.V2, LyricsVoiceEdit.VoiceTag.V4 -> LyricsTimeline.Side.RIGHT
-        LyricsVoiceEdit.VoiceTag.GP -> LyricsTimeline.Side.CENTER
-        else -> LyricsTimeline.Side.LEFT
-    }
-
     /**
      * Monta todos os [LineModel] aplicando edições pendentes em memória; vocais de fundo (`bg`)
      * ficam sempre alinhados à esquerda (como antes).
@@ -618,11 +613,11 @@ class LyricsPreviewActivity : ComponentActivity() {
             val base = LineModel.of(l)
             val mainSide = when {
                 tag == LyricsVoiceEdit.VoiceTag.BG -> LyricsTimeline.Side.LEFT
-                tag != null -> sideForTag(tag)
+                tag != null -> LyricsVoice.side(tag)
                 else -> base.main?.side ?: LyricsTimeline.Side.LEFT
             }
             val bgSide = when {
-                bgTag != null && bgTag != LyricsVoiceEdit.VoiceTag.BG -> sideForTag(bgTag)
+                bgTag != null && bgTag != LyricsVoiceEdit.VoiceTag.BG -> LyricsVoice.side(bgTag)
                 else -> LyricsTimeline.Side.LEFT
             }
             if (tag == null && bgTag == null) {
@@ -917,9 +912,9 @@ class LyricsPreviewActivity : ComponentActivity() {
                 // Reabre em memória antes de substituir o original, fora da thread da interface.
                 parsed = LyricsTimeline.parseText(fileName, out)
                 handler.post { if (!isDestroyed) saveProgress = 0.55f }
-                val bytes = if (lrc) checkNotNull(encoding) {
+                val bytes = checkNotNull(encoding) {
                     "Could not preserve the original character encoding."
-                }.encode(out) else out.toByteArray(Charsets.UTF_8)
+                }.encode(out)
                 newId = SafeWrite.write(appResolver, tree, dir, fileName, bytes, curLyricsId)
                 saved = out
             } catch (e: OffsetConfirmation) {
@@ -2006,7 +2001,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             LyricsVoiceEdit.VoiceTag.V5 -> Color(0xFF8B3DFF) to Color(0xFFFFFFFF)
             LyricsVoiceEdit.VoiceTag.GP -> Color(0xFF1FA64C) to Color(0xFFFFFFFF)
             LyricsVoiceEdit.VoiceTag.BG -> Color(0xFFE03131) to Color(0xFFFFFFFF)
-            LyricsVoiceEdit.VoiceTag.NONE -> if (isDark) Color(0xFF45484C) to Color(0xFFD6D9DE) else Color(0xFFDFE2E6) to Color(0xFF52565B)
+            LyricsVoiceEdit.VoiceTag.EXTRA, LyricsVoiceEdit.VoiceTag.NONE -> if (isDark) Color(0xFF45484C) to Color(0xFFD6D9DE) else Color(0xFFDFE2E6) to Color(0xFF52565B)
         }
     }
 
@@ -2028,11 +2023,15 @@ class LyricsPreviewActivity : ComponentActivity() {
         LyricsVoiceEdit.VoiceTag.V5 -> "v5"
         LyricsVoiceEdit.VoiceTag.GP -> "gp"
         LyricsVoiceEdit.VoiceTag.BG -> "bg"
+        LyricsVoiceEdit.VoiceTag.EXTRA -> "…"
         LyricsVoiceEdit.VoiceTag.NONE -> "—"
     }
 
     @Composable
-    private fun VoiceTagCircle(tag: LyricsVoiceEdit.VoiceTag, onClick: () -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) {
+    private fun VoiceTagCircle(
+        tag: LyricsVoiceEdit.VoiceTag, onClick: () -> Unit, enabled: Boolean = true,
+        modifier: Modifier = Modifier, originalId: String? = null,
+    ) {
         val (bg, fg) = voiceTagColors(tag)
         Surface(
             onClick = onClick,
@@ -2044,7 +2043,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Text(
-                    voiceTagLabel(tag),
+                    if (tag == LyricsVoiceEdit.VoiceTag.EXTRA && originalId != null && originalId.length <= 3)
+                        originalId else voiceTagLabel(tag),
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                     color = fg,
                     maxLines = 1,
@@ -2180,6 +2180,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         ) {
                             VoiceTagCircle(
                                 tag,
+                                originalId = l.identity?.id,
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     toggleSelectTarget(lineTarget)

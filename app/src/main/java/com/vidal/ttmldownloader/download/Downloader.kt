@@ -707,18 +707,24 @@ class Downloader(private val ctx: Context) {
         val before = syncOf(body, ttml)
         var note = ""
         var converted = false
-        var after = before
         if (!clean) {
+            // O TTML sem tempos ainda comporta cantores. Converter antes de remover as marcas do LRC.
+            if (typePref == "ttml" && !ttml) {
+                body = LyricsConvert.lrcToTtml(body)
+                ttml = true
+                converted = true
+                note += ", converted to TTML"
+            }
             when (syncPref) {
                 "line" -> if (before == Sync.WORD) body = if (ttml) LyricsConvert.ttmlToLine(body) else LyricsConvert.lrcToLine(body)
-                "plain" -> if (before != Sync.NONE) body = if (ttml) LyricsConvert.ttmlToPlain(body) else LyricsConvert.lrcToPlain(body)
+                "plain" -> if (before != Sync.NONE) {
+                    if (!ttml && LrcInfo.of(body).voiceScore > 0) note += ", plain LRC omits voice tags"
+                    body = if (ttml) LyricsConvert.ttmlToPlain(body) else LyricsConvert.lrcToPlain(body)
+                }
             }
-            after = syncOf(body, ttml)
+            val after = syncOf(body, ttml)
             if (after != before) note += ", converted to " + (if (after == Sync.LINE) "line synced" else "plain lyrics")
-            if (typePref == "ttml" && !ttml) {
-                body = LyricsConvert.lrcToTtml(body); ttml = true; converted = true
-                note += ", converted to TTML"
-            } else if (typePref == "lrc" && ttml) {
+            if (typePref == "lrc" && ttml) {
                 val r = LyricsConvert.ttmlToLrc(body, words = after == Sync.WORD)
                 body = r.text; ttml = false; converted = true
                 note += ", converted to LRC" + if (r.lost.isEmpty()) "" else " (${r.lost} left out)"
@@ -731,11 +737,20 @@ class Downloader(private val ctx: Context) {
             keepExisting(t, State.HAS_LRC, "Kept the existing " + (if (ttml) "TTML" else "LRC") + " (it would be replaced$note)", downloaded)
             return
         }
-        // Download principal (smart): não substitui por uma letra pior (menos sincronia ou menos vozes)
-        if (smart && force) worseThanExisting(t, text, isTtml, before)?.let { why ->
-            keepExisting(t, State.HAS_LRC, "Kept the existing lyrics ($why)", downloaded)
-            return
+        // Não executar fixExisting quando a validação impedir a troca. O original deve ficar intacto.
+        fun preserve(reason: String) {
+            Job.updateCounts { it.kept++ }
+            update(t, State.HAS_LRC, "Kept the existing lyrics ($reason)")
         }
+        val originals = if (smart && force) buildList {
+            for ((name, id) in listOf(t.ttmlFile to t.ttmlId, t.lrcFile to t.lrcId)) {
+                if (id == null) continue
+                val existing = readDecoded(t, id) ?: return preserve("could not verify the existing file")
+                add(name to existing)
+                if (syncRank(before) < syncRank(LyricsTimeline.syncOf(LyricsTimeline.parseText(name, existing))))
+                    return preserve("the new lyrics have less sync")
+            }
+        } else emptyList()
         // Etapa final de descensura da letra nova (antes do merge: o Uncensor não lê palavras de uma
         // linha que já recebeu texto novo), com as letras atuais e o LRCLIB como fontes
         val fixed = if (smart) finalUncensor(t, body, ttml, currentLyricsSources(t) + sources, lrclib) else null
@@ -744,9 +759,9 @@ class Downloader(private val ctx: Context) {
             note += ", fixed ${fixed.replaced} of ${fixed.censored} censored words"
         }
         // Transfere da letra atual o que faltar na nova (vozes, fundo, traduções)
-        if (smart && force) mergeExisting(t, body, ttml).let { (merged, kept) ->
-            if (kept.isNotEmpty()) note += ", kept " + kept.joinToString(", ") + " from the current lyrics"
-            body = merged
+        if (originals.isNotEmpty()) LyricsMerge.mergeAll(body, ttml, originals).let { result ->
+            if (result.added.isNotEmpty()) note += ", kept " + result.added.joinToString(", ") + " from the current lyrics"
+            body = result.text
         }
         val wordsFixed = fixed != null && fixed.replaced > 0
         fun recordUncensored() {
@@ -757,11 +772,15 @@ class Downloader(private val ctx: Context) {
         }
         val oldTtmlName = t.ttmlFile
         val oldLrcName = t.lrcFile
-        if (ttml) {
-            // Se o destino é Apple e o TTML veio relativo (ex.: convertido de LRC), converte uma vez só.
-            // Marca do app ([AppMark]), para a lista mostrar que a letra foi baixada por ele
+        val out = if (ttml) {
             val finalBody = if (apple && TtmlStandard.layout(body) != TtmlStandard.Layout.ABSOLUTE) TtmlStandard.toApple(body) else body
-            val out = AppMark.markTtml(finalBody, converted).let { if (wordsFixed) AppMark.markWordsFixedTtml(it) else it }
+            AppMark.markTtml(finalBody, converted).let { if (wordsFixed) AppMark.markWordsFixedTtml(it) else it }
+        } else {
+            AppMark.markLrc(if (body.endsWith("\n")) body else body + "\n", converted)
+                .let { if (wordsFixed) AppMark.markWordsFixedLrc(it) else it }
+        }
+        LyricsMerge.replacementRisk(out, ttml, originals)?.let { return preserve(it) }
+        if (ttml) {
             val prevAltTtmlId = t.ttmlId.takeIf { t.ttmlName != null }
             val backed = backupOld(t)
             val newId = try {
@@ -781,7 +800,6 @@ class Downloader(private val ctx: Context) {
             // Mostra só o formato final do arquivo, sem a conversão intermediária para o padrão
             update(t, State.TTML, "$from, saved in " + (if (apple) "Apple Music format" else "standard TTML format") + how + note)
         } else {
-            val out = AppMark.markLrc(if (body.endsWith("\n")) body else body + "\n", converted).let { if (wordsFixed) AppMark.markWordsFixedLrc(it) else it }
             val prevAltLrcId = t.lrcId.takeIf { t.lrcName != null }
             val backed = backupOld(t)
             val newId = try {
@@ -801,55 +819,11 @@ class Downloader(private val ctx: Context) {
         }
     }
 
-    /**
-     * No "Download and replace": diz por que a letra nova é pior que a melhor que a música já tem,
-     * ou null se ela pode entrar. Compara a sincronia da letra nova antes da conversão de Sync
-     * preference ([newSync]) com a dos arquivos atuais e, com a mesma sincronia, as vozes.
-     */
-    private fun worseThanExisting(t: Track, text: String, isTtml: Boolean, newSync: Sync): String? {
-        val oldTtml = t.ttmlId?.takeIf { t.ttmlFile.endsWith(".ttml", true) || t.ttmlFile.endsWith(".xml", true) }?.let { readDecoded(t, it) }
-        val oldLrc = t.lrcId?.let { if (t.lrcFile.endsWith(".lrc", true) || t.lrcFile.endsWith(".elrc", true)) readDecoded(t, it) else null }
-        // No padrão do app (como a letra nova), para as vozes de um TTML no formato Apple contarem igual
-        val oldTtmlInfo = oldTtml?.let { o ->
-            try { TtmlInfo.of(String(TtmlStandard.standardize(o.toByteArray(Charsets.UTF_8)).data, Charsets.UTF_8)) }
-            catch (_: Exception) { try { TtmlInfo.of(o) } catch (_: Exception) { null } }
-        }
-        val oldLrcInfo = oldLrc?.let { try { LrcInfo.of(it) } catch (_: Exception) { null } }
-        val oldBest = maxOf(oldTtmlInfo?.let { syncRank(it.sync) } ?: -1, oldLrcInfo?.let { syncRank(it.sync) } ?: -1)
-        if (oldBest < 0) return null
-        if (syncRank(newSync) < oldBest) return "the new lyrics have less sync"
-        if (syncRank(newSync) == oldBest) {
-            val oldBestVoices = maxOf(
-                if (oldTtmlInfo != null && syncRank(oldTtmlInfo.sync) == oldBest) oldTtmlInfo.voiceScore else -1,
-                if (oldLrcInfo != null && syncRank(oldLrcInfo.sync) == oldBest) oldLrcInfo.voiceScore else -1,
-            )
-            val newVoices = try {
-                if (isTtml) TtmlInfo.of(text).voiceScore else LrcInfo.of(text).voiceScore
-            } catch (_: Exception) { return null }
-            if (newVoices < oldBestVoices) return "the new lyrics have fewer singers or background vocals"
-        }
-        return null
-    }
-
     /** Nome da fonte de uma letra baixada, a partir da mensagem ("Downloaded from …"). */
     private fun sourceOf(from: String) = when {
         from.contains("LRCLIB") -> "LRCLIB"
         from.contains("Zarz") -> "Apple Music (Zarz)"
         else -> "lrc.red"
-    }
-
-    /**
-     * Junta à letra nova ([text], no formato final) o que os arquivos de letra atuais da música têm
-     * e ela não ([LyricsMerge]). Devolve a letra e o que entrou.
-     */
-    private fun mergeExisting(t: Track, text: String, ttml: Boolean): Pair<String, List<String>> {
-        val olds = listOfNotNull(
-            t.ttmlId?.let { id -> readDecoded(t, id)?.let { t.ttmlFile to it } },
-            t.lrcId?.let { id -> readDecoded(t, id)?.let { t.lrcFile to it } },
-        )
-        if (olds.isEmpty()) return text to emptyList()
-        val r = try { LyricsMerge.mergeAll(text, ttml, olds) } catch (_: Exception) { return text to emptyList() }
-        return r.text to r.added
     }
 
     private fun syncOf(text: String, isTtml: Boolean): Sync =

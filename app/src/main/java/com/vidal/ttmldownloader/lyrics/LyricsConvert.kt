@@ -9,8 +9,7 @@ import com.vidal.ttmldownloader.util.scan
  *
  * - Sincronia para baixo, no mesmo formato: por palavra → por linha → sem tempos. No TTML, só os
  *   tempos saem: as vozes (cantores, grupo, vozes de fundo) ficam.
- * - Formato: LRC → TTML (nada se perde) e TTML → LRC (cantores e vozes de fundo ficam, com as
- *   marcas v1:/v2:/D: e [bg: …]; só saem numa letra sem tempos, e [LrcResult] diz o que saiu).
+ * - Formato: LRC ↔ TTML. [LrcResult] informa quais dados não couberam no LRC.
  *
  * Os TTML de entrada e de saída estão no padrão do app ([TtmlStandard]).
  */
@@ -114,81 +113,86 @@ object LyricsConvert {
     // ------------------------------------------------------------------ TTML → LRC
 
     /** LRC convertido de um TTML e o que não coube nele. */
-    class LrcResult(val text: String, val lostBackground: Boolean, val lostSingers: Boolean) {
-        /** Para a mensagem da música: "background vocals and singers", ou vazio. */
-        val lost: String get() = listOfNotNull("background vocals".takeIf { lostBackground }, "singers".takeIf { lostSingers }).joinToString(" and ")
+    class LrcResult(
+        val text: String, val lostBackground: Boolean, val lostSingers: Boolean,
+        val lostMetadata: Boolean = false, val lostRomanization: Boolean = false,
+    ) {
+        val lost get() = listOfNotNull(
+            "background vocals".takeIf { lostBackground }, "singers".takeIf { lostSingers },
+            "agent metadata".takeIf { lostMetadata }, "romanization".takeIf { lostRomanization },
+        ).joinToString(" and ")
     }
 
-    /**
-     * TTML → LRC na sincronia que o TTML tem (por palavra só com [words]). As linhas sem texto viram
-     * uma marca de tempo vazia (o fim da linha de antes). Nas linhas com tempo, as vozes ficam, com
-     * as mesmas marcas que o app lê e que o [LyricsMerge] escreve: quem canta no começo da linha
-     * (v1:, v2:, D: para o grupo; só quando há mais de um cantor) e o vocal de fundo na linha
-     * `[bg: …]` logo abaixo (por palavra, com os tempos das palavras). Sem tempos, as vozes saem
-     * ([LrcResult] diz): numa letra só texto, as marcas apareceriam como texto.
-     */
+    /** Só uma marca de cantor por linha cabe no LRC. Nunca criar uma voz pela posição visual. */
     fun ttmlToLrc(ttml: String, words: Boolean): LrcResult {
         val lines = LyricsTimeline.parseText("x.ttml", ttml)
-        val sync = LyricsTimeline.syncOf(lines)
-        val timed = sync != Sync.NONE
-        val hasBg = lines.any { it.bgText.isNotBlank() }
-        val hasSingers = lines.any { it.side != LyricsTimeline.Side.LEFT }
         val sb = StringBuilder()
-        // Duas linhas no mesmo instante (ou no mesmo centésimo): no LRC, a segunda seria lida como
-        // tradução da primeira. Cada linha começa pelo menos um centésimo depois da de antes
-        var lastCs = -1L
-        fun stamp(ms: Long): String { val cs = maxOf((ms.coerceAtLeast(0) + 5) / 10, lastCs + 1); lastCs = cs; return csTs(cs) }
-        fun voice(l: LyricsTimeline.Line) = if (!hasSingers) "" else when (l.side) {
-            LyricsTimeline.Side.LEFT -> "v1: "; LyricsTimeline.Side.RIGHT -> "v2: "; LyricsTimeline.Side.CENTER -> "D: "
+        var lostBg = false
+        var lostSingers = LyricsVoice.Catalog(ttml).hasNestedAgents
+        fun vocal(text: String, parts: List<LyricsTimeline.Word>, end: Long?) {
+            if (!words || parts.isEmpty()) {
+                sb.append(text.trim())
+                return
+            }
+            for (w in parts) {
+                sb.append('<').append(ts(w.startMs)).append('>').append(w.text)
+                if (w.spaceAfter) sb.append(' ')
+            }
+            (parts.last().endMs ?: end)?.let { sb.append('<').append(ts(it)).append('>') }
         }
         for (l in lines) {
-            val main = l.words.filter { !it.background }
+            val main = l.words.filterNot { it.background }
             val text = if (main.isNotEmpty()) joinWords(main) else l.text
-            if (sync == Sync.NONE || l.startMs == null) {
+            if (l.identity != null && (l.startMs == null || l.lrcVoice == null || text.isBlank())) lostSingers = true
+            if (l.startMs == null) {
                 if (text.isNotBlank()) sb.append(text.trim()).append('\n')
+                if (l.bgText.isNotBlank()) lostBg = true
                 continue
             }
-            val lineStamp = stamp(l.startMs)
-            sb.append('[').append(lineStamp).append(']')
-            if (text.isNotBlank()) sb.append(voice(l))
-            if (words && main.isNotEmpty()) {
-                for (w in main) sb.append('<').append(ts(w.startMs)).append('>').append(w.text).append(if (w.spaceAfter) " " else "")
-                val end = main.last().endMs ?: l.endMs
-                if (end != null) sb.append('<').append(ts(end)).append('>')
-            } else sb.append(text.trim())
+            val stamp = "[" + ts(l.startMs) + "]"
+            sb.append(stamp)
+            if (text.isNotBlank()) {
+                l.lrcVoice?.let { sb.append(it).append(": ") }
+                vocal(text, main, l.endMs)
+            }
             sb.append('\n')
             if (l.bgText.isNotBlank()) {
-                val bg = l.words.filter { it.background }
                 sb.append("[bg: ")
-                if (words && bg.isNotEmpty()) {
-                    for (w in bg) sb.append('<').append(ts(w.startMs)).append('>').append(w.text).append(if (w.spaceAfter) " " else "")
-                    bg.last().endMs?.let { sb.append('<').append(ts(it)).append('>') }
-                } else sb.append(l.bgText.trim())
+                vocal(l.bgText, l.words.filter { it.background }, null)
                 sb.append("]\n")
             }
-            if (!l.translation.isNullOrBlank()) {
-                sb.append('[').append(lineStamp).append(']').append(l.translation.trim()).append('\n')
-            }
+            if (!l.translation.isNullOrBlank()) sb.append(stamp).append(l.translation.trim()).append('\n')
         }
-        return LrcResult(sb.toString(), lostBackground = hasBg && !timed, lostSingers = hasSingers && !timed)
+        val out = sb.toString()
+        // Tempos iguais são válidos para duetos. Recusar ambiguidades em vez de alterar a sincronia.
+        val timed = lines.filter { it.startMs != null }
+        val reopened = Lrc.parse(out).timeline.filter { it.start != null }
+        check(timed.size == reopened.size && timed.indices.all { i ->
+            val line = timed[i]
+            val row = reopened[i]
+            row.start == line.startMs && row.text == line.text && row.translation == line.translation &&
+                row.voice == line.lrcVoice.takeIf { line.text.isNotBlank() } && row.bg == line.bgText
+        }) { "These lines cannot be represented in LRC without changing their roles." }
+        return LrcResult(out, lostBg, lostSingers, lines.any { it.identity?.losesMetadata == true },
+            lines.any { !it.roman.isNullOrBlank() })
     }
 
     private fun joinWords(ws: List<LyricsTimeline.Word>) = buildString {
         for (w in ws) { append(w.text); if (w.spaceAfter) append(' ') }
     }.trim()
 
-    /** mm:ss.xx (centésimos), como no LRC. */
-    private fun ts(ms: Long): String = csTs((ms.coerceAtLeast(0) + 5) / 10)
-
-    private fun csTs(cs: Long): String {
-        return String.format(java.util.Locale.ROOT, "%02d:%02d.%02d", cs / 6000, (cs / 100) % 60, cs % 100)
+    /** Mantém milissegundos quando necessários, inclusive em duetos. */
+    private fun ts(ms: Long): String {
+        if (ms >= 60_000_000) return LyricsText.formatClockMs(ms)
+        val value = String.format(java.util.Locale.ROOT, "%02d:%02d.%03d", ms / 60000, ms / 1000 % 60, ms % 1000)
+        return if (ms % 10 == 0L) value.dropLast(1) else value
     }
 
     // ------------------------------------------------------------------ LRC → TTML
 
     /**
      * LRC → TTML (padrão do app) na sincronia que o LRC tem: por palavra, por linha ou sem tempos.
-     * Mantém cantores (v1/v2 e grupo D: → v1000), vocais de fundo (`[bg: …]` → `x-bg`) e traduções
+     * Mantém as identidades vocais, vocais de fundo (`[bg: …]` → `x-bg`) e traduções
      * (`x-translation`). O TTML é escrito com tempos contados do início da música (como o do Apple
      * Music) e passa pelo [TtmlStandard], que o deixa no padrão.
      */
@@ -196,13 +200,13 @@ object LyricsConvert {
         val lines = LyricsTimeline.parseText("x.lrc", lrc)
         val sync = LyricsTimeline.syncOf(lines)
         val timed = sync != Sync.NONE
-        val hasGroup = lines.any { it.side == LyricsTimeline.Side.CENTER }
+        val identities = lines.mapNotNull { it.identity }.distinctBy { it.id }
         val sb = StringBuilder()
         sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
         sb.append("<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"")
         sb.append(" itunes:timing=\"").append(when (sync) { Sync.WORD -> "Word"; Sync.LINE -> "Line"; Sync.NONE -> "None" }).append("\">")
-        sb.append("<head><metadata><ttm:agent type=\"person\" xml:id=\"v1\"/><ttm:agent type=\"person\" xml:id=\"v2\"/>")
-        if (hasGroup) sb.append("<ttm:agent type=\"group\" xml:id=\"v1000\"/>")
+        sb.append("<head><metadata>")
+        for (voice in identities) sb.append(LyricsVoice.declare(voice.id, voice.kind))
         sb.append("</metadata></head>")
         val ps = StringBuilder()
         var first: Long? = null
@@ -214,13 +218,9 @@ object LyricsConvert {
             val bgText = l.bgText.trim()
             val trans = l.translation?.trim().orEmpty()
             if (text.isEmpty() && bgText.isEmpty()) continue
-            val agent = when (l.side) {
-                LyricsTimeline.Side.RIGHT -> "v2"
-                LyricsTimeline.Side.CENTER -> "v1000"
-                LyricsTimeline.Side.LEFT -> "v1"
-            }
+            val agent = LyricsVoice.attribute(l.identity?.id)
             if (!timed || l.startMs == null) {
-                ps.append("<p ttm:agent=\"").append(agent).append("\">")
+                ps.append("<p").append(agent).append(">")
                 if (text.isNotEmpty()) ps.append(LyricsText.escapeXml(text))
                 if (bgText.isNotEmpty()) {
                     if (text.isNotEmpty()) ps.append(' ')
@@ -242,7 +242,7 @@ object LyricsConvert {
             val end = maxOf(start + 1, wordsEnd, l.endMs ?: main.lastOrNull()?.endMs ?: nextStart ?: (start + 4000))
             if (first == null || start < first) first = start
             last = maxOf(last ?: end, end)
-            ps.append("<p begin=\"").append(LyricsText.formatClockMs(start)).append("\" end=\"").append(LyricsText.formatClockMs(end)).append("\" ttm:agent=\"").append(agent).append("\">")
+            ps.append("<p begin=\"").append(LyricsText.formatClockMs(start)).append("\" end=\"").append(LyricsText.formatClockMs(end)).append('"').append(agent).append(">")
             if (text.isNotEmpty()) {
                 if (sync == Sync.WORD && main.isNotEmpty()) {
                     for ((k, w) in main.withIndex()) {

@@ -31,7 +31,6 @@ class LrcInfo(val sync: Sync, val voices: Set<String>, val hasBg: Boolean = fals
     companion object {
         private val WORD = Regex("""<${LyricsText.LRC_T}>|^(?:\s*\[${LyricsText.LRC_T}\])+[^\[\r\n]*[^\s\[\r\n][^\r\n]*\[${LyricsText.LRC_T}\]""", RegexOption.MULTILINE)
         private val LINE = Regex("""^\s*\[${LyricsText.LRC_T}\]""", RegexOption.MULTILINE)
-        private val VOICE = Regex("""^(?:\s*\[[^\]]*\])*\s*(v\d+|M|F|D)\s*:""", RegexOption.MULTILINE)
         private val BG = Regex("""^\s*\[bg:""", setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE))
 
         fun of(text: String): LrcInfo {
@@ -41,7 +40,7 @@ class LrcInfo(val sync: Sync, val voices: Set<String>, val hasBg: Boolean = fals
                 LINE.containsMatchIn(clean) -> Sync.LINE
                 else -> Sync.NONE
             }
-            return LrcInfo(sync, VOICE.scan(clean).map { it.groupValues[1] }.toSet(), BG.containsMatchIn(clean))
+            return LrcInfo(sync, Lrc.voices(clean), BG.containsMatchIn(clean))
         }
     }
 }

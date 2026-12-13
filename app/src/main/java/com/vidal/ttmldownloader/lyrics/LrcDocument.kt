@@ -44,6 +44,14 @@ internal class LrcDocument(
 
 internal object Lrc {
     private val timedLine = Regex("""^((?:\[${LyricsText.LRC_T}\])++)(.*)$""")
+    // A lista de músicas só precisa dos prefixos, sem materializar todas as palavras e repetições.
+    fun voices(text: String) = text.lineSequence().mapNotNull { row ->
+        val timed = timedLine.find(row.trimStart()) ?: return@mapNotNull null
+        voiceMatch(timed)?.groupValues?.get(1)
+    }.toSet()
+
+    private fun voiceMatch(timed: MatchResult) = LyricsText.LRC_VOICE.find(timed.groupValues[2])
+
     private val offsetKey = Regex("""^\s*\[offset\s*:""", RegexOption.IGNORE_CASE)
 
     fun audible(rawMs: Long, offset: Long) = (rawMs + offset).coerceAtLeast(0L)
@@ -146,7 +154,7 @@ internal object Lrc {
             }
             val stamps = LyricsText.LRC_STAMP.scan(m.groupValues[1]).toList()
             val firstMs = LyricsText.parseLrcMs(stamps.first())
-            val voice = LyricsText.LRC_VOICE.find(m.groupValues[2])
+            val voice = voiceMatch(m)
             val original = m.groupValues[2].drop(voice?.value?.length ?: 0)
             val body = wordBody(original, stamps.first().value)
             val clean = clean(body)

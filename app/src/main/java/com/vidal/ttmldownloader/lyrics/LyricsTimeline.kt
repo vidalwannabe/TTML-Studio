@@ -31,8 +31,9 @@ object LyricsTimeline {
     class Line(
         val text: String, val startMs: Long?, val endMs: Long?, val words: List<Word>,
         val side: Side = Side.LEFT, val bgText: String = "", val translation: String? = null, val roman: String? = null,
-        internal val lrcVoice: String? = null,
+        internal val identity: LyricsVoice.Identity? = null,
     ) {
+        internal val lrcVoice get() = identity?.lrc
         val isGap get() = text.isEmpty() && bgText.isEmpty()
     }
 
@@ -77,12 +78,7 @@ object LyricsTimeline {
 
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")
-    private val ROLE = Regex("""\bttm:role="([^"]+)"""")
-    private val AGENT_ATTR = Regex("""\bttm:agent="([^"]+)"""")
     private val KEY = Regex("""\b(?:[\w-]+:)?key="([^"]+)"""")
-    private val AGENT_DECL = Regex("""<ttm:agent\b([^>]*)>""")
-    private val XML_ID = Regex("""\bxml:id="([^"]+)"""")
-    private val TYPE = Regex("""\btype="([^"]+)"""")
     private val HEAD_TRANSLATION = Regex("""<(translation|transliteration)\b[^>]*>(.*?)</\1>""", RegexOption.DOT_MATCHES_ALL)
     private val HEAD_TEXT = Regex("""<text\b[^>]*\bfor="([^"]+)"[^>]*>(.*?)</text>""", RegexOption.DOT_MATCHES_ALL)
     private val ANY_TAG = Regex("<[^>]+>")
@@ -100,24 +96,7 @@ object LyricsTimeline {
         val prepared = TtmlPrep.prepare(raw)
         val text = String(TtmlStandard.standardize(prepared.toByteArray(Charsets.UTF_8)).data, Charsets.UTF_8)
 
-        // Quem canta: tipo de cada agente do <head> e a ordem das pessoas (1ª à esquerda, 2ª à direita…).
-        // Grupo: type="group" ou type="other" (o Apple Music usa "other", com o id v2000, para vozes
-        // de várias pessoas): fica no meio, como o grupo
-        fun isGroup(type: String?) = type == "group" || type == "other"
-        val types = mutableMapOf<String, String>()
-        val persons = mutableListOf<String>()
-        for (m in AGENT_DECL.scan(text)) {
-            val id = XML_ID.find(m.groupValues[1])?.groupValues?.get(1) ?: continue
-            val type = TYPE.find(m.groupValues[1])?.groupValues?.get(1) ?: "person"
-            types[id] = type
-            if (!isGroup(type) && id !in persons) persons += id
-        }
-        for (m in AGENT_ATTR.scan(text)) { val id = m.groupValues[1]; if (!isGroup(types[id]) && id !in persons) persons += id }
-        fun sideOf(agent: String?): Side = when {
-            agent == null -> Side.LEFT
-            isGroup(types[agent]) -> Side.CENTER
-            else -> if (persons.indexOf(agent).coerceAtLeast(0) % 2 == 1) Side.RIGHT else Side.LEFT
-        }
+        val agents = LyricsVoice.Catalog(text)
 
         // Traduções e romanizações do <head> (formato do Apple Music): texto de cada linha pela chave
         val headTrans = mutableMapOf<String, String>()
@@ -187,7 +166,8 @@ object LyricsTimeline {
                         val end = pEnd?.let { ms(it) } ?: ws.mapNotNull { it.endMs }.maxOrNull()
                         val tr = clean(trans.toString()).ifEmpty { null } ?: key?.let { headTrans[it] }
                         val ro = clean(roman.toString()).ifEmpty { null } ?: key?.let { headRoman[it] }
-                        lines += Line(main, start, end, ws, sideOf(agent), bg, tr, ro)
+                        val identity = agents.resolve(agent)
+                        lines += Line(main, start, end, ws, identity?.side ?: Side.LEFT, bg, tr, ro, identity)
                     }
                     words.clear(); mainText.setLength(0); bgText.setLength(0); trans.setLength(0); roman.setLength(0)
                 }
@@ -197,14 +177,14 @@ object LyricsTimeline {
             val b = BEGIN.find(attrs)?.let { TtmlStandard.secs(it.groupValues[1]) }
             val e = END.find(attrs)?.let { TtmlStandard.secs(it.groupValues[1]) }
             val abs = if (b != null) top.abs + b else top.abs
-            val role = ROLE.find(attrs)?.groupValues?.get(1)
+            val role = agents.markup.role(attrs)
             val extra = when (role) { "x-translation" -> 1; "x-roman" -> 2; else -> top.extra }
             val skip = top.skip || extra != 0
             val bg = top.bg || role == "x-bg"
             when (local) {
                 "p" -> if (self.isEmpty()) {
                     inP = true; pStart = if (b != null) abs else null; pEnd = e?.let { top.abs + it }
-                    agent = AGENT_ATTR.find(attrs)?.groupValues?.get(1); key = KEY.find(attrs)?.groupValues?.get(1)
+                    agent = agents.markup.agent(attrs); key = KEY.find(attrs)?.groupValues?.get(1)
                     words.clear(); mainText.setLength(0); bgText.setLength(0); trans.setLength(0); roman.setLength(0)
                 }
                 "span" -> if (inP && !skip && self.isEmpty()) {
@@ -224,24 +204,18 @@ object LyricsTimeline {
 
     private val LRC_ANY = Regex("""^\[${LyricsText.LRC_T}\]""", RegexOption.MULTILINE)
 
-    private fun sideOfVoice(v: String?): Side = when {
-        v == null -> Side.LEFT
-        v == "D" -> Side.CENTER
-        v == "F" -> Side.RIGHT
-        v == "M" -> Side.LEFT
-        else -> if ((v.drop(1).toIntOrNull() ?: 1) % 2 == 0) Side.RIGHT else Side.LEFT
-    }
-
     private fun Word.withSpace() = copy(spaceAfter = true)
 
     fun fromLrc(input: String): List<Line> {
         val timeline = Lrc.parse(input).timeline
+        val identities = LyricsVoice.lrcIdentities(timeline.mapNotNull { it.voice }.toSet())
         var next = 0
         return timeline.mapIndexed { i, l ->
             // Vozes simultâneas compartilham o próximo fim, mesmo no início da faixa.
             if (i == next) while (next < timeline.size && timeline[next].start == l.start) next++
             val words = if (l.backing.isEmpty()) l.words else l.words + l.backing.flatMap { it.words }
-            Line(l.text, l.start, timeline.getOrNull(next)?.start, words, sideOfVoice(l.voice), l.bg, l.translation, lrcVoice = l.voice)
+            val identity = identities[l.voice]
+            Line(l.text, l.start, timeline.getOrNull(next)?.start, words, identity?.side ?: Side.LEFT, l.bg, l.translation, identity = identity)
         }
     }
 

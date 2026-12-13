@@ -23,16 +23,16 @@ object LyricsVoiceEdit {
         V5,   // Cantor 5 (esquerda): ttm:agent="v5" / LRC "v5: "
         GP,   // Grupo (centro): ttm:agent="v1000" (ou grupo existente) / LRC "D: "
         BG,   // Vocal de fundo: <span ttm:role="x-bg">...</span> / LRC "[bg: ...]"
+        EXTRA, // Identidade sem botão próprio no editor
         NONE, // Sem tag explícita (remove ttm:agent ou prefixo de voz; desfaz bg)
     }
 
     /** Lê a tag atual de cada linha na mesma ordem de [LyricsTimeline.parseText]. */
     fun readTags(name: String, text: String, lines: List<LyricsTimeline.Line>? = null): List<VoiceTag> {
-        val ext = name.substringAfterLast('.', "").lowercase()
-        return when {
-            ext == "ttml" || ext == "xml" || LyricsTimeline.looksTtml(text) -> readTtmlTags(text)
-            lines != null -> lines.map { lrcTag(it.lrcVoice) }
-            else -> Lrc.parse(text).timeline.map { lrcTag(it.voice) }
+        val ttml = name.endsWith(".ttml", true) || name.endsWith(".xml", true) || LyricsTimeline.looksTtml(text)
+        return (lines ?: LyricsTimeline.parseText(name, text)).map { line ->
+            if (ttml && line.text.isEmpty() && line.bgText.isNotEmpty()) VoiceTag.BG
+            else line.identity?.tag ?: VoiceTag.NONE
         }
     }
 
@@ -55,44 +55,32 @@ object LyricsVoiceEdit {
 
     private val BEGIN = Regex("""\bbegin=(?:"([^"]+)"|'([^']+)')""")
     private val END = Regex("""\bend=(?:"([^"]+)"|'([^']+)')""")
-    private val ROLE = Regex("""\bttm:role=(?:"([^"]+)"|'([^']+)')""")
-    private val AGENT_ATTR = Regex("""\s*\bttm:agent=(?:"([^"]*)"|'([^']*)')""")
-    private val AGENT_DECL = Regex("""<ttm:agent\b([^>]*)>""")
-    private val XML_ID = Regex("""\bxml:id=(?:"([^"]+)"|'([^']+)')""")
-    private val TYPE = Regex("""\btype=(?:"([^"]+)"|'([^']+)')""")
     private val ANY_TAG = Regex("""<[^>]+>""")
-    private val TT_OPEN = Regex("""<tt\b[^>]*>""")
-    private val META_CLOSE = Regex("""</metadata\s*>""")
-    private val HEAD_CLOSE = Regex("""</head\s*>""")
-    private val HEAD_EMPTY = Regex("""<head\b[^>]*/>""")
-    private val BODY_OPEN = Regex("""<body\b""")
-    private val XMLNS_TTM = Regex("""\bxmlns:ttm=""")
 
     private fun attrVal(m: MatchResult?): String? =
         m?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }?.takeIf { it.isNotEmpty() }
 
-    private fun isGroupType(type: String?) = type == "group" || type == "other"
-
-    private data class PBlock(
+    internal class PBlock(
         val openStart: Int,
         val openEnd: Int,
         val closeStart: Int,
         val closeEnd: Int,
         val openTag: String,
-        val attrs: String,
         val inner: String,
         val startMs: Long?,
         val agent: String?,
-        val hasMain: Boolean,
+        val main: String,
         val hasBg: Boolean,
-    )
+    ) {
+        val hasMain get() = main.isNotEmpty()
+    }
 
     /**
      * Localiza todos os `<p ...>...</p>` com conteúdo visível no TTML original e calcula o
      * `startMs` de cada um (respeitando layout absoluto, relativo ou misto e unidades do [TtmlPrep]),
      * para mapear com precisão o índice da [LyricsTimeline] ao bloco `<p>` exato no arquivo.
      */
-    private fun findPBlocks(text: String): List<PBlock> {
+    internal fun findPBlocks(text: String, markup: LyricsVoice.Markup): List<PBlock> {
         val rates = TtmlPrep.ratesOf(text)
         val layout = try {
             TtmlStandard.layout(TtmlPrep.prepare(text, absolutize = false).removePrefix("\uFEFF"))
@@ -108,7 +96,7 @@ object LyricsVoiceEdit {
 
         val out = mutableListOf<PBlock>()
         var inP = false
-        var pOpenStart = 0; var pOpenEnd = 0; var pOpenTag = ""; var pAttrs = ""
+        var pOpenStart = 0; var pOpenEnd = 0
         var pStart: Double? = null; var pFirstWord: Double? = null; var pAgent: String? = null
         val mainBuf = StringBuilder(); val bgBuf = StringBuilder()
         var last = 0
@@ -132,10 +120,10 @@ object LyricsVoiceEdit {
                         out += PBlock(
                             openStart = pOpenStart, openEnd = pOpenEnd,
                             closeStart = m.range.first, closeEnd = m.range.last + 1,
-                            openTag = text.substring(pOpenStart, pOpenEnd), attrs = pAttrs,
+                            openTag = text.substring(pOpenStart, pOpenEnd),
                             inner = text.substring(pOpenEnd, m.range.first),
                             startMs = s, agent = pAgent,
-                            hasMain = main.isNotEmpty(), hasBg = bg.isNotEmpty(),
+                            main = main, hasBg = bg.isNotEmpty(),
                         )
                     }
                     mainBuf.setLength(0); bgBuf.setLength(0)
@@ -165,7 +153,7 @@ object LyricsVoiceEdit {
                 relative -> top.abs + e
                 else -> e
             }
-            val role = attrVal(ROLE.find(attrs))
+            val role = markup.role(attrs)
             val extra = role == "x-translation" || role == "x-roman"
             val skip = top.skip || extra
             val bg = top.bg || role == "x-bg"
@@ -174,10 +162,9 @@ object LyricsVoiceEdit {
                 "p" -> if (self.isEmpty()) {
                     inP = true
                     pOpenStart = m.range.first; pOpenEnd = m.range.last + 1
-                    pOpenTag = m.value; pAttrs = attrs
                     pStart = if (b != null) abs else null
                     pFirstWord = null
-                    pAgent = attrVal(AGENT_ATTR.find(attrs))
+                    pAgent = markup.agent(attrs)
                     mainBuf.setLength(0); bgBuf.setLength(0)
                 }
                 "span" -> if (inP && !skip && b != null) {
@@ -188,43 +175,6 @@ object LyricsVoiceEdit {
             if (self.isEmpty()) stack.addLast(Frame(abs, absEnd, bg, skip))
         }
         return out
-    }
-
-    private fun readAgents(text: String): Pair<MutableMap<String, String>, MutableList<String>> {
-        val types = mutableMapOf<String, String>()
-        val persons = mutableListOf<String>()
-        for (m in AGENT_DECL.scan(text)) {
-            val id = attrVal(XML_ID.find(m.groupValues[1])) ?: continue
-            val type = attrVal(TYPE.find(m.groupValues[1])) ?: "person"
-            types[id] = type
-            if (!isGroupType(type) && id !in persons) persons += id
-        }
-        for (m in AGENT_ATTR.scan(text)) {
-            val id = attrVal(m) ?: continue
-            if (!isGroupType(types[id]) && id !in persons) persons += id
-        }
-        return types to persons
-    }
-
-    private fun readTtmlTags(text: String): List<VoiceTag> {
-        val (types, persons) = readAgents(text)
-        val blocks = findPBlocks(text)
-        val ordered = blocks.sortedWith(compareBy(nullsLast()) { it.startMs })
-        return ordered.map { p ->
-            when {
-                !p.hasMain && p.hasBg -> VoiceTag.BG
-                p.agent == null -> VoiceTag.NONE
-                isGroupType(types[p.agent]) -> VoiceTag.GP
-                else -> when (val idx = persons.indexOf(p.agent)) {
-                    0 -> VoiceTag.V1
-                    1 -> VoiceTag.V2
-                    2 -> VoiceTag.V3
-                    3 -> VoiceTag.V4
-                    4 -> VoiceTag.V5
-                    else -> if (idx % 2 == 1) VoiceTag.V2 else VoiceTag.V1
-                }
-            }
-        }
     }
 
     /**
@@ -244,8 +194,8 @@ object LyricsVoiceEdit {
             try { TtmlStandard.layout(text.removePrefix("\uFEFF")) } catch (_: Exception) { TtmlStandard.Layout.ABSOLUTE }
         }
         val relative = layout == TtmlStandard.Layout.RELATIVE || layout == TtmlStandard.Layout.SAME
-        val (types, persons) = readAgents(text)
-        val blocks = findPBlocks(text)
+        val agents = LyricsVoice.Catalog(text)
+        val blocks = findPBlocks(text, agents.markup)
         if (blocks.isEmpty()) return text
 
         // Mapeia índice na timeline (ordenado por startMs) → índice na lista de blocos <p> do arquivo
@@ -263,50 +213,6 @@ object LyricsVoiceEdit {
         }
         if (blockEdits.isEmpty() && blockBgEdits.isEmpty()) return text
 
-        // Prioriza type="group" (ex.: v1000) antes de type="other" (ex.: v2000)
-        val groupId = types.entries.firstOrNull { it.value == "group" }?.key
-            ?: types.entries.firstOrNull { it.value == "other" }?.key
-            ?: "v1000"
-        val usedIds = HashSet<String>(persons)
-        fun nextPersonId(preferred: String): String {
-            if (preferred !in usedIds) { usedIds += preferred; return preferred }
-            var n = 1
-            while ("v$n" in usedIds) n++
-            return "v$n".also { usedIds += it }
-        }
-        val person1 = persons.getOrNull(0) ?: nextPersonId("v1")
-        val person2 = persons.getOrNull(1) ?: nextPersonId("v2")
-        val person3 = persons.getOrNull(2) ?: nextPersonId("v3")
-        val person4 = persons.getOrNull(3) ?: nextPersonId("v4")
-        val person5 = persons.getOrNull(4) ?: nextPersonId("v5")
-
-        val neededPersons = LinkedHashSet<String>()
-        var needGroup = false
-        var needTtmNs = false
-
-        for (tag in blockEdits.values + blockBgEdits.values) {
-            when (tag) {
-                VoiceTag.V1 -> { neededPersons += person1; needTtmNs = true }
-                VoiceTag.V2 -> { neededPersons += person1; neededPersons += person2; needTtmNs = true }
-                VoiceTag.V3 -> { neededPersons += person1; neededPersons += person2; neededPersons += person3; needTtmNs = true }
-                VoiceTag.V4 -> { neededPersons += person1; neededPersons += person2; neededPersons += person3; neededPersons += person4; needTtmNs = true }
-                VoiceTag.V5 -> { neededPersons += person1; neededPersons += person2; neededPersons += person3; neededPersons += person4; neededPersons += person5; needTtmNs = true }
-                VoiceTag.GP -> { needGroup = true; needTtmNs = true }
-                VoiceTag.BG -> { needTtmNs = true }
-                VoiceTag.NONE -> {}
-            }
-        }
-
-        fun agentFor(tag: VoiceTag): String? = when (tag) {
-            VoiceTag.V1 -> person1
-            VoiceTag.V2 -> person2
-            VoiceTag.V3 -> person3
-            VoiceTag.V4 -> person4
-            VoiceTag.V5 -> person5
-            VoiceTag.GP -> groupId
-            VoiceTag.NONE, VoiceTag.BG -> null
-        }
-
         val newOpen = arrayOfNulls<String>(blocks.size)
         val newInner = arrayOfNulls<String>(blocks.size)
         val extraAfter = arrayOfNulls<String>(blocks.size)
@@ -315,16 +221,16 @@ object LyricsVoiceEdit {
             val p = blocks[bIdx]
             var curOpen = p.openTag
             var curInner = p.inner
-            val tag = blockEdits[bIdx]
+            val tag = blockEdits[bIdx]?.takeUnless { p.hasMain && agents.resolve(p.agent)?.tag == it }
             val bgTag = blockBgEdits[bIdx]
 
             // Se o bg embutido foi promovido para uma voz própria (ou se o vocal principal virou bg
             // numa linha que já tinha bg embutido), extrai o <span ttm:role="x-bg"> para um <p> próprio
             if (p.hasMain && p.hasBg && (bgTag != null || tag == VoiceTag.BG)) {
-                val (stripped, bgChunks) = extractBgSpans(curInner)
+                val (stripped, bgChunks) = agents.markup.extractBgSpans(curInner)
                 if (bgChunks.isNotEmpty()) {
                     curInner = stripped
-                    val bgAgent = bgTag?.let { agentFor(it) }
+                    val bgAgent = bgTag?.let { agents.forEdit(it) }
                     val built = StringBuilder()
                     for (chunk in bgChunks) {
                         val pAttrs = buildPromotedPAttrs(p.openTag, chunk, bgAgent, relative)
@@ -339,13 +245,13 @@ object LyricsVoiceEdit {
             if (tag != null) {
                 when (tag) {
                     VoiceTag.BG -> {
-                        curOpen = setAgent(curOpen, null)
-                        curInner = wrapBg(curInner)
+                        curOpen = agents.markup.setAgent(curOpen, null)
+                        curInner = agents.markup.wrapBg(curInner)
                     }
-                    VoiceTag.V1, VoiceTag.V2, VoiceTag.V3, VoiceTag.V4, VoiceTag.V5, VoiceTag.GP, VoiceTag.NONE -> {
-                        curOpen = setAgent(curOpen, agentFor(tag))
+                    else -> {
+                        curOpen = agents.markup.setAgent(curOpen, agents.forEdit(tag))
                         if (!p.hasMain && p.hasBg) {
-                            val (unwrappedOpen, unwrappedInner) = unwrapBgStandalone(curOpen, curInner, relative)
+                            val (unwrappedOpen, unwrappedInner) = agents.markup.unwrapBgStandalone(curOpen, curInner, relative)
                             curOpen = unwrappedOpen
                             curInner = unwrappedInner
                         }
@@ -371,62 +277,11 @@ object LyricsVoiceEdit {
             cursor = p.closeEnd
         }
         sb.append(text, cursor, text.length)
-        var result = sb.toString()
-
-        // Garante xmlns:ttm no <tt> se necessário
-        if (needTtmNs && !XMLNS_TTM.containsMatchIn(result)) {
-            val m = TT_OPEN.find(result)
-            if (m != null) {
-                val tag = m.value
-                val injected = tag.dropLast(1) + " xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\">"
-                result = result.substring(0, m.range.first) + injected + result.substring(m.range.last + 1)
-            }
-        }
-
-        // Declara agentes faltantes no <head><metadata>
-        val missingDecls = StringBuilder()
-        for (id in neededPersons) {
-            if (id !in types) {
-                missingDecls.append("<ttm:agent type=\"person\" xml:id=\"").append(id).append("\"/>")
-            }
-        }
-        if (needGroup && groupId !in types) {
-            missingDecls.append("<ttm:agent type=\"group\" xml:id=\"").append(groupId).append("\"/>")
-        }
-        if (missingDecls.isNotEmpty()) {
-            val decls = missingDecls.toString()
-            result = when {
-                META_CLOSE.containsMatchIn(result) -> {
-                    val m = META_CLOSE.find(result)!!
-                    result.substring(0, m.range.first) + decls + result.substring(m.range.first)
-                }
-                HEAD_CLOSE.containsMatchIn(result) -> {
-                    val m = HEAD_CLOSE.find(result)!!
-                    result.substring(0, m.range.first) + "<metadata>" + decls + "</metadata>" + result.substring(m.range.first)
-                }
-                HEAD_EMPTY.containsMatchIn(result) -> {
-                    val m = HEAD_EMPTY.find(result)!!
-                    result.substring(0, m.range.first) + m.value.dropLast(2) + "><metadata>" + decls + "</metadata></head>" + result.substring(m.range.last + 1)
-                }
-                BODY_OPEN.containsMatchIn(result) -> {
-                    val m = BODY_OPEN.find(result)!!
-                    result.substring(0, m.range.first) + "<head><metadata>" + decls + "</metadata></head>" + result.substring(m.range.first)
-                }
-                else -> result
-            }
-        }
-        return result
-    }
-
-    /** Define ou remove `ttm:agent="..."` na tag de abertura `<p ...>`. */
-    private fun setAgent(openTag: String, agent: String?): String {
-        val cleaned = AGENT_ATTR.replaceEach(openTag) { "" }
-        if (agent == null) return cleaned
-        return cleaned.dropLast(1) + " ttm:agent=\"$agent\">"
+        return agents.finish(sb.toString())
     }
 
     /** Envolve o conteúdo vocal do `<p>` em `<span ttm:role="x-bg">...</span>`, deixando extras fora. */
-    private fun wrapBg(inner: String): String {
+    private fun LyricsVoice.Markup.wrapBg(inner: String): String {
         // Se já existe um x-bg envolvendo o conteúdo vocal (sem texto vocal fora), mantém
         if (isWholeBg(inner)) return inner
         val (vocal, extras) = splitExtras(inner)
@@ -436,7 +291,7 @@ object LyricsVoiceEdit {
     }
 
     /** Remove `<span ttm:role="x-bg">` num `<p>` só-bg transferindo/somando eventual `begin`/`end` dele. */
-    private fun unwrapBgStandalone(openTag: String, inner: String, relative: Boolean): Pair<String, String> {
+    private fun LyricsVoice.Markup.unwrapBgStandalone(openTag: String, inner: String, relative: Boolean): Pair<String, String> {
         val scan = LyricsText.maskCommentsAndCdata(inner)
         var bgAttrs: String? = null
         var bgContentStart = -1
@@ -452,7 +307,7 @@ object LyricsVoiceEdit {
                 }
             } else if (local == "span" && self.isEmpty()) {
                 if (depth > 0) depth++
-                else if (attrVal(ROLE.find(attrs)) == "x-bg") {
+                else if (role(attrs) == "x-bg") {
                     bgAttrs = attrs
                     bgContentStart = m.range.last + 1
                     depth = 1
@@ -549,7 +404,7 @@ object LyricsVoiceEdit {
     }
 
     /** Remove o invólucro `<span ttm:role="x-bg">...</span>`, preservando os `<span>` internos. */
-    private fun unwrapBg(inner: String): String {
+    private fun LyricsVoice.Markup.unwrapBg(inner: String): String {
         val scan = LyricsText.maskCommentsAndCdata(inner)
         val sb = StringBuilder(inner.length)
         var last = 0
@@ -564,7 +419,7 @@ object LyricsVoiceEdit {
                 val drop = if (local == "span" && stack.isNotEmpty()) stack.removeLast() else false
                 if (!drop) sb.append(orig)
             } else if (local == "span" && self.isEmpty()) {
-                val isBg = attrVal(ROLE.find(attrs)) == "x-bg"
+                val isBg = role(attrs) == "x-bg"
                 stack.addLast(isBg)
                 if (!isBg) sb.append(orig)
             } else {
@@ -576,7 +431,7 @@ object LyricsVoiceEdit {
     }
 
     /** Verifica se todo o conteúdo vocal de [inner] já está dentro de `ttm:role="x-bg"`. */
-    private fun isWholeBg(inner: String): Boolean {
+    private fun LyricsVoice.Markup.isWholeBg(inner: String): Boolean {
         val scan = LyricsText.maskCommentsAndCdata(inner)
         var sawBg = false
         var sawMain = false
@@ -594,7 +449,7 @@ object LyricsVoiceEdit {
             if (closing.isNotEmpty()) {
                 if (stack.size > 1) stack.removeLast()
             } else if (self.isEmpty()) {
-                val role = attrVal(ROLE.find(attrs))
+                val role = role(attrs)
                 stack.addLast((bg || role == "x-bg") to (extra || role == "x-translation" || role == "x-roman"))
             }
         }
@@ -603,7 +458,7 @@ object LyricsVoiceEdit {
     }
 
     /** Separa conteúdo vocal de eventuais `<span ttm:role="x-translation|x-roman">...</span>`. */
-    private fun splitExtras(inner: String): Pair<String, String> {
+    private fun LyricsVoice.Markup.splitExtras(inner: String): Pair<String, String> {
         val scan = LyricsText.maskCommentsAndCdata(inner)
         val vocal = StringBuilder()
         val extras = StringBuilder()
@@ -623,7 +478,7 @@ object LyricsVoiceEdit {
                     vocal.append(orig)
                 }
             } else if (self.isEmpty()) {
-                val role = attrVal(ROLE.find(attrs))
+                val role = role(attrs)
                 val isExtra = role == "x-translation" || role == "x-roman"
                 if (extraDepth > 0 || isExtra) {
                     extraDepth++
@@ -646,7 +501,7 @@ object LyricsVoiceEdit {
      * Extrai os blocos `<span ttm:role="x-bg">...</span>` de [inner], devolvendo o [inner] sem
      * eles e os trechos extraídos (com os atributos do próprio `x-bg` e os `<span>` internos).
      */
-    private fun extractBgSpans(inner: String): Pair<String, List<BgChunk>> {
+    private fun LyricsVoice.Markup.extractBgSpans(inner: String): Pair<String, List<BgChunk>> {
         val scan = LyricsText.maskCommentsAndCdata(inner)
         val rest = StringBuilder(inner.length)
         val extracted = mutableListOf<BgChunk>()
@@ -677,7 +532,7 @@ object LyricsVoiceEdit {
                     rest.append(orig)
                 }
             } else if (local == "span" && self.isEmpty()) {
-                val isBg = attrVal(ROLE.find(attrs)) == "x-bg"
+                val isBg = role(attrs) == "x-bg"
                 if (currentBg != null) {
                     bgDepth++
                     currentBg.append(orig)
@@ -743,23 +598,6 @@ object LyricsVoiceEdit {
 
     // ---------------------------------------------------------------- LRC
 
-    private fun lrcTag(voice: String?): VoiceTag = when (voice) {
-        null -> VoiceTag.NONE
-        "D" -> VoiceTag.GP
-        "v1", "M" -> VoiceTag.V1
-        "v2", "F" -> VoiceTag.V2
-        "v3" -> VoiceTag.V3
-        "v4" -> VoiceTag.V4
-        "v5" -> VoiceTag.V5
-        else -> if ((voice.drop(1).toIntOrNull() ?: 1) % 2 == 0) VoiceTag.V2 else VoiceTag.V1
-    }
-
-    private fun voiceOf(tag: VoiceTag): String? = when (tag) {
-        VoiceTag.V1, VoiceTag.V2, VoiceTag.V3, VoiceTag.V4, VoiceTag.V5 -> tag.name.lowercase()
-        VoiceTag.GP -> "D"
-        VoiceTag.NONE, VoiceTag.BG -> null
-    }
-
     // Validar na ordem física preserva inclusive a identidade de ocorrências empatadas.
     private data class Vocal(val text: String, val words: List<Word>)
     private data class Occurrence(
@@ -800,9 +638,13 @@ object LyricsVoiceEdit {
         return doc.source
     }
 
+    /** A mesclagem pode atribuir vozes diferentes às repetições da mesma linha física. */
+    internal fun separate(doc: LrcDocument, rows: Set<Int>) =
+        edit(doc, emptyMap(), emptyMap(), 0L, null, rows)
+
     private fun edit(
         doc: LrcDocument, edits: Map<Int, VoiceTag>, bgEdits: Map<Int, VoiceTag>,
-        shiftMs: Long, approvedOffset: Long?,
+        shiftMs: Long, approvedOffset: Long?, separateRows: Set<Int> = emptySet(),
     ): LrcDocument {
         val timing = LrcTiming.plan(doc, shiftMs, approvedOffset)
         val mainTags = mutableMapOf<LrcEntry, VoiceTag>()
@@ -826,7 +668,7 @@ object LyricsVoiceEdit {
                 parent = entry
             }
         }
-        if (mainTags.isEmpty() && promotions.isEmpty() && shiftMs == 0L) return doc
+        if (mainTags.isEmpty() && promotions.isEmpty() && shiftMs == 0L && separateRows.isEmpty()) return doc
 
         val expected = mutableListOf<Occurrence>()
         val output = mutableListOf<String>()
@@ -852,7 +694,7 @@ object LyricsVoiceEdit {
                 val stamp = if (first == null || firstMs == parentMs) LyricsShift.moveMarks(parentStamp, 10L)
                     else "[" + first.value.drop(1).dropLast(1) + "]"
                 val start = if (firstMs == null || firstMs == parentMs) parentMs + 10L else firstMs
-                val voice = voiceOf(tag)
+                val voice = LyricsVoice.prefix(tag)
                 output += stamp + Lrc.withVoice(voice, inner)
                 expected += Occurrence(Lrc.audible(start, doc.offset), voice,
                     Vocal(bg.text, bg.words.map { it.copy(background = false) }), null, emptyList())
@@ -868,19 +710,19 @@ object LyricsVoiceEdit {
             }
             val uniform = mainTags[group.first()]
             // Se o limite em zero altera as distâncias, separar antes de mover as palavras.
-            val split = timing.needsSplit(group) || group.any { it in promotions || it in attached ||
+            val split = row in separateRows || timing.needsSplit(group) || group.any { it in promotions || it in attached ||
                 mainTags[it] == VoiceTag.BG || mainTags[it] != uniform }
             if (!split) {
                 // Mantém os timestamps agrupados quando todas as ocorrências têm a mesma edição.
                 if (uniform == null) output += raw
                 else {
                     val stamps = group.joinToString("") { it.stamp.orEmpty() }
-                    val voice = voiceOf(uniform)
+                    val voice = LyricsVoice.prefix(uniform)
                     output += Lrc.formatRow(raw, stamps, Lrc.withVoice(voice, group.first().body))
                 }
                 for (e in group) if (!e.isTranslation) {
                     val old = e.original()
-                    expected += if (uniform == null) old else old.copy(voice = voiceOf(uniform))
+                    expected += if (uniform == null) old else old.copy(voice = LyricsVoice.prefix(uniform))
                 }
                 return
             }
@@ -890,7 +732,7 @@ object LyricsVoiceEdit {
             for (e in group) {
                 val tag = mainTags[e]
                 if (tag != VoiceTag.BG) {
-                    val voice = if (tag == null) e.voice else voiceOf(tag)
+                    val voice = if (tag == null) e.voice else LyricsVoice.prefix(tag)
                     val body = LyricsShift.moveMarks(e.body, e.deltaMs)
                     val content = if (tag == null) e.voicePrefix + body else Lrc.withVoice(voice, body)
                     output += Lrc.formatRow(raw, e.stamp.orEmpty(), content)

@@ -20,8 +20,6 @@ class TtmlInfo(
 
     companion object {
         private val BEGIN = Regex("""\bbegin="([^"]+)"""")
-        private val AGENT = Regex("""\bttm:agent="([^"]+)"""")
-        private val ROLE = Regex("""\bttm:role="([^"]+)"""")
         private val TIMING = Regex("""\b(?:lrc|itunes):timing="(\w+)"""")
         private val P_BLOCK = Regex("""<p\b[^>]*?(?<!/)>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
 
@@ -29,6 +27,8 @@ class TtmlInfo(
             val isAbsolute = TtmlStandard.layout(text) == TtmlStandard.Layout.ABSOLUTE
             var sync = Sync.NONE
             val voices = mutableSetOf<String>()
+            val markup = LyricsVoice.markup(text)
+            var hasBg = false
             var lines = 0
             val starts = mutableListOf<Pair<String, Double>>()
             // Pilha com o início absoluto de cada elemento aberto e se está em tradução/romanização ou x-bg.
@@ -59,13 +59,14 @@ class TtmlInfo(
                 val parent = top.abs
                 val b = BEGIN.find(attrs)?.let { TtmlStandard.secs(it.groupValues[1]) }
                 val abs = if (b != null) (if (isAbsolute) b else parent + b) else parent
-                val role = ROLE.find(attrs)?.groupValues?.get(1)
+                val role = markup.role(attrs)
                 val extra = top.extra || role in setOf("x-translation", "x-roman")
                 val bg = top.bg || role == "x-bg"
+                if (bg) hasBg = true
                 when (local) {
                     "p" -> {
                         lines++
-                        AGENT.find(attrs)?.let { voices += it.groupValues[1] }
+                        markup.agent(attrs)?.let { voices += LyricsVoice.ids(it) }
                         if (b != null && sync == Sync.NONE) sync = Sync.LINE
                         if (self.isEmpty()) {
                             inP = true; pStart = abs; pHasTime = b != null; pFirstWord = null; pText.setLength(0)
@@ -85,15 +86,17 @@ class TtmlInfo(
                 "Line" -> if (sync == Sync.WORD) sync = Sync.LINE
             }
             return TtmlInfo(
-                sync, voices, text.contains("ttm:role=\"x-bg\""), lines,
+                sync, voices, hasBg, lines,
                 Censor.count(P_BLOCK.scan(text)
-                    .joinToString(" ") { textOf(it.groupValues[1]) }),
+                    .joinToString(" ") { textOf(it.groupValues[1], markup) }),
                 starts,
             )
         }
 
         /** Texto de um trecho de XML, sem as tags e sem as traduções/romanizações. */
-        fun textOf(xml: String): String {
+        fun textOf(xml: String) = textOf(xml, LyricsVoice.markup(xml))
+
+        private fun textOf(xml: String, markup: LyricsVoice.Markup): String {
             val sb = StringBuilder(xml.length)
             var extraDepth = 0
             var last = 0
@@ -108,7 +111,7 @@ class TtmlInfo(
                         if (extraDepth == 0) sb.append(' ')
                     }
                 } else if (local == "span" && self.isEmpty()) {
-                    val isExtra = ROLE.find(attrs)?.groupValues?.get(1) in setOf("x-translation", "x-roman")
+                    val isExtra = markup.role(attrs) in setOf("x-translation", "x-roman")
                     if (extraDepth > 0 || isExtra) extraDepth++
                 } else if (local == "br" && extraDepth == 0) {
                     sb.append(' ')
