@@ -62,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -70,7 +71,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -93,7 +93,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,6 +104,7 @@ import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.Job
 import com.vidal.ttmldownloader.info.TrackInfoReader
 import com.vidal.ttmldownloader.lyrics.AppMark
+import com.vidal.ttmldownloader.lyrics.KaraokeTimeline
 import com.vidal.ttmldownloader.lyrics.OffsetConfirmation
 import com.vidal.ttmldownloader.lyrics.LyricsFormat
 import com.vidal.ttmldownloader.lyrics.LyricsShift
@@ -150,7 +150,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
@@ -223,9 +222,10 @@ class LyricsPreviewActivity : ComponentActivity() {
     /** Linha do momento (−1 antes da primeira; −2 = ainda não calculada). */
     private var current by mutableIntStateOf(-2)
     /** Todas as linhas ativas no instante atual (inclui sobrepostas de duetos, grupos e backing vocals). */
-    private var activeLines by mutableStateOf<Set<Int>>(emptySet())
-    /** Com a animação: quanto de cada palavra de cada linha ativa já foi cantado (0 a 1). Lido só no desenho. */
-    private var fills by mutableStateOf<Map<Int, FloatArray>>(emptyMap())
+    private var activeLines by mutableStateOf(IntArray(0))
+    private var karaoke = KaraokeTimeline(emptyList(), false)
+    // A leitura fica no desenho. Os buffers são reutilizados, então a referência não indica mudança.
+    private var karaokeFrame by mutableStateOf(karaoke, neverEqualPolicy())
     private var playing by mutableStateOf(false)
     private var dragging by mutableStateOf(false)
     /** Posição do slider enquanto ele é arrastado. */
@@ -592,8 +592,9 @@ class LyricsPreviewActivity : ComponentActivity() {
         models = buildModels(l)
         current = -2
         scrollLine = -2
-        activeLines = emptySet()
-        fills = emptyMap()
+        karaoke = KaraokeTimeline(l, shiftName == "x.lrc")
+        activeLines = karaoke.activeLines
+        karaokeFrame = karaoke
     }
 
     private fun effectiveTag(i: Int): LyricsVoiceEdit.VoiceTag =
@@ -729,14 +730,6 @@ class LyricsPreviewActivity : ComponentActivity() {
         else finish()
     }
 
-    private fun effectiveEndMs(l: LyricsTimeline.Line): Long? {
-        val wEnd = l.words.maxOfOrNull { it.endMs ?: it.startMs }
-        return when {
-            l.endMs != null && wEnd != null -> maxOf(l.endMs, wEnd)
-            else -> l.endMs ?: wEnd
-        }
-    }
-
     // ---------------------------------------------------------------- posição e destaque
 
     /** Destaca a linha e as palavras do momento (com o ajuste de tempo); a tela rola até ela. */
@@ -745,6 +738,9 @@ class LyricsPreviewActivity : ComponentActivity() {
         val pb = playback ?: return
         // Arrastando o slider, a letra segue a posição dele, e não a da música
         val real = if (dragging) dragPos else pb.position()
+        // Ao iniciar ou saltar, o player local pode segurar a mesma posição por vários
+        // frames. Mantém a cadência de desenho sem avançar a letra nem refazer os tempos.
+        val waitingForAudio = playing && !follow && !dragging && real == sliderPos
         // O player de outro app pode tocar e pausar sozinho: o botão acompanha
         if (follow && SystemClock.uptimeMillis() >= toggleGraceUntil) {
             val now = pb.isPlaying()
@@ -762,63 +758,10 @@ class LyricsPreviewActivity : ComponentActivity() {
             val sec = real / 1000
             if (sec != lastSec || durChanged) { lastSec = sec; timeText = fmt(real) + " / " + fmt(duration) }
         }
-        // Com o ajuste, a letra anda junto: compara os tempos dela com a posição menos o ajuste
-        val pos = real - offsetMs
-        val idx = LyricsTimeline.currentLine(lines, pos)
-        // Linhas que se cruzam (a seguinte começa antes de a de cima acabar, comum em duetos,
-        // group vocals e background vocals): todas continuam animando juntas e a tela só rola
-        // quando a de cima termina
-        var top = idx
-        val overlapping = LinkedHashSet<Int>()
-        var j = idx - 1
-        val lrc = shiftName == "x.lrc"
-        val currentStart = lines.getOrNull(idx)?.startMs
-        val togetherAtZero = currentStart != null && currentStart + offsetMs <= 0
-        while (j >= 0) {
-            val l = lines[j]
-            val s = l.startMs
-            val simultaneous = lrc && (togetherAtZero || s == currentStart)
-            if (!simultaneous && idx - j > 6) break
-            val e = effectiveEndMs(l)
-            if (!l.isGap && s != null && s <= pos && (simultaneous || (e != null && pos < e))) {
-                overlapping.add(j)
-                top = j
-            }
-            j--
-        }
-        if (top != scrollLine) scrollLine = top
-        val nextActive: Set<Int> = if (idx < 0) emptySet() else buildSet {
-            addAll(overlapping)
-            if (lines.getOrNull(idx)?.isGap != true) add(idx)
-        }
-        if (idx != current) current = idx
-        if (nextActive != activeLines) activeLines = nextActive
-        if (nextActive.isEmpty()) {
-            if (fills.isNotEmpty()) fills = emptyMap()
-            return
-        }
-        if (animate) {
-            fills = buildMap(nextActive.size) {
-                for (k in nextActive) {
-                    val line = lines.getOrNull(k) ?: continue
-                    if (line.words.isNotEmpty()) put(k, fillsOf(line, pos))
-                }
-            }
-        }
-    }
-
-    /**
-     * Com a animação: quanto de cada palavra já foi cantado (0 a 1), do começo ao fim dela. Fim da
-     * palavra: o dela; sem ele, o começo da próxima, o fim da linha ou 300 ms.
-     */
-    private fun fillsOf(line: LyricsTimeline.Line, pos: Long): FloatArray = FloatArray(line.words.size) { i ->
-        val w = line.words[i]
-        val start = if (shiftName == "x.lrc") maxOf(w.startMs, -offsetMs) else w.startMs
-        if (pos <= start) 0f else {
-            val nextSameBg = line.words.drop(i + 1).firstOrNull { it.background == w.background }?.startMs
-            val end = w.endMs ?: nextSameBg ?: line.endMs ?: (start + 300)
-            if (pos >= end) 1f else (pos - start).toFloat() / maxOf(1L, end - start)
-        }
+        if (karaoke.update(real, offsetMs) || waitingForAudio) karaokeFrame = karaoke
+        activeLines = karaoke.activeLines
+        current = karaoke.current
+        scrollLine = karaoke.scrollLine
     }
 
     private fun fmt(ms: Long): String {
@@ -2308,62 +2251,26 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun KaraokeText(lineIndex: Int, part: Part, style: TextStyle, base: Color, fill: Color?, dim: Boolean, fillWidth: Boolean = true) {
         val fade = if (dim) 0.6f else 1f
         var layout by remember(part.text) { mutableStateOf<TextLayoutResult?>(null) }
+        val highlight = if (fill == null) Modifier else remember(lineIndex, part, fill, fade) {
+            Modifier.drawWithCache {
+                val geometry = layout?.takeIf { part.text.isNotEmpty() && it.layoutInput.text.text == part.text }
+                    ?.let { KaraokeGeometry(it, part.ranges) }
+                val color = fill.copy(alpha = fill.alpha * fade)
+                onDrawWithContent {
+                    drawContent()
+                    val fractions = karaokeFrame.fills(lineIndex) ?: return@onDrawWithContent
+                    geometry?.draw(this, fractions, color)
+                }
+            }
+        }
         Text(
             part.text,
             style = style,
             color = base.copy(alpha = base.alpha * fade),
             textAlign = part.side.align(),
             onTextLayout = { layout = it },
-            modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier).then(if (fill == null) Modifier else Modifier.drawWithContent {
-                drawContent()
-                val tl = layout ?: return@drawWithContent
-                val tlLen = tl.layoutInput.text.length
-                if (tlLen == 0 || tl.layoutInput.text.text != part.text) return@drawWithContent
-                val f = fills[lineIndex] ?: return@drawWithContent
-                val n = minOf(part.text.length, tlLen)
-                for ((k, r) in part.ranges) {
-                    val frac = f.getOrNull(k) ?: continue
-                    if (frac <= 0f) continue
-                    val s = r[0].toFloat()
-                    val e = r[0] + (r[1] - r[0]) * frac
-                    val si = s.toInt().coerceIn(0, n)
-                    val ei = ceil(e.toDouble()).toInt().coerceIn(0, n)
-                    if (ei <= si || si >= tlLen) continue
-                    val l0 = tl.getLineForOffset(si)
-                    val l1 = tl.getLineForOffset(maxOf(si, ei - 1))
-                    val isRtl = tl.getBidiRunDirection(si.coerceIn(0, maxOf(0, tlLen - 1))) ==
-                        androidx.compose.ui.text.style.ResolvedTextDirection.Rtl
-                    for (line in l0..l1) {
-                        val lineStartEdge = if (isRtl) tl.getLineRight(line) else tl.getLineLeft(line)
-                        val lineEndEdge = if (isRtl) tl.getLineLeft(line) else tl.getLineRight(line)
-                        val a = if (line == l0) xOf(tl, line, s) else lineStartEdge
-                        val b = if (line == l1) xOf(tl, line, e) else lineEndEdge
-                        val left = minOf(a, b)
-                        val right = maxOf(a, b)
-                        if (right <= left) continue
-                        clipRect(left, tl.getLineTop(line), right, tl.getLineBottom(line)) {
-                            drawText(tl, color = fill.copy(alpha = fill.alpha * fade))
-                        }
-                    }
-                }
-            }),
+            modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier).then(highlight),
         )
-    }
-
-    /** Posição horizontal de [pos] (com fração) na linha [line]: entre esta letra e a próxima. */
-    private fun xOf(l: TextLayoutResult, line: Int, pos: Float): Float {
-        if (line < 0 || line >= l.lineCount) return 0f
-        val maxLen = l.layoutInput.text.length
-        val i = pos.toInt().coerceIn(0, maxLen)
-        val frac = (pos - i).coerceIn(0f, 1f)
-        val end = l.getLineEnd(line)
-        fun endEdge(idx: Int): Float =
-            if (l.getBidiRunDirection(idx.coerceIn(0, maxOf(0, maxLen - 1))) == androidx.compose.ui.text.style.ResolvedTextDirection.Rtl) l.getLineLeft(line)
-            else l.getLineRight(line)
-        if (i >= end) return endEdge(end - 1)
-        val x0 = l.getHorizontalPosition(i, usePrimaryDirection = true)
-        val x1 = if (i + 1 < end) l.getHorizontalPosition(i + 1, usePrimaryDirection = true) else endEdge(i)
-        return x0 + (x1 - x0) * frac
     }
 
     private enum class BottomSlot { NONE, TIMING, DOWNLOAD, REPORT }

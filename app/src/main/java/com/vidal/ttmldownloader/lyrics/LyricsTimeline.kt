@@ -66,12 +66,15 @@ object LyricsTimeline {
 
     /** Índice da linha tocando em [posMs]: a última que já começou. -1 antes da primeira. */
     fun currentLine(lines: List<Line>, posMs: Long): Int {
-        var idx = -1
-        for ((i, l) in lines.withIndex()) {
-            val s = l.startMs ?: break
-            if (s <= posMs) idx = i else break
+        // Todas as origens ordenam as linhas por início, deixando as sem tempo no fim.
+        var low = 0
+        var high = lines.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            val start = lines[mid].startMs
+            if (start != null && start <= posMs) low = mid + 1 else high = mid
         }
-        return idx
+        return low - 1
     }
 
     // ---------------------------------------------------------------- TTML
