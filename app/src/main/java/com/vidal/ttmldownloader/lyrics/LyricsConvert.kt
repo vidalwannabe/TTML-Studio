@@ -89,21 +89,24 @@ object LyricsConvert {
     /** Segundos de um tempo do padrão (hh:mm:ss.fff) ou parecido (mm:ss.fff, ss.fff, 1500ms). */
     private fun secs(t: String): Double = runCatching { TtmlStandard.secs(t) }.getOrDefault(0.0)
 
-    /** LRC por palavra → por linha: só os tempos de cada palavra (<mm:ss.xx>) saem. */
-    fun lrcToLine(lrc: String): String = lrc.lines().joinToString("\n") { line ->
-        if (!LyricsText.LRC_WORD.containsMatchIn(line)) line else line.replace(LyricsText.LRC_WORD, "").replace(SPACES, " ").trimEnd()
+    /** Retira apenas a sincronização das palavras, mantendo repetições e metadados. */
+    fun lrcToLine(lrc: String): String = Lrc.parse(lrc).rewrite { _, line ->
+        listOf(Lrc.mapTimed(line) { body, marks ->
+            if (marks.containsMatchIn(body)) body.replace(marks, "").replace(SPACES, " ").trimEnd() else body
+        })
     }
 
     /** LRC → letra sem tempos: tira os tempos e as etiquetas ([ar:], [offset:]…); mantém as estrofes e [bg:]. */
     fun lrcToPlain(lrc: String): String {
-        val out = lrc.removePrefix("\uFEFF").lines().mapNotNull { raw ->
+        val doc = Lrc.parse(lrc)
+        val out = doc.rows.mapIndexedNotNull { row, raw ->
+            val entry = doc.byRow[row]?.first()
             val line = raw.trim()
+            if (entry?.rawMs != null) return@mapIndexedNotNull entry.text
             val bg = LyricsText.LRC_BG.find(line)
-            if (bg != null) {
-                return@mapNotNull bg.groupValues[1].replace(LyricsText.LRC_STAMP, "").replace(LyricsText.LRC_WORD, "").replace(SPACES, " ").trim()
-            }
-            if (LyricsText.LRC_HEADER.matches(line) && !LyricsText.LRC_STAMP.containsMatchIn(line)) return@mapNotNull null
-            line.replace(LyricsText.LRC_STAMP, "").replace(LyricsText.LRC_WORD, "").replaceFirst(LyricsText.LRC_VOICE, "").replace(SPACES, " ").trim()
+            if (entry == null && bg == null && line.isNotBlank()) return@mapIndexedNotNull null
+            val body = bg?.groupValues?.get(1) ?: line.replaceFirst(LyricsText.LRC_VOICE, "")
+            body.replace(LyricsText.LRC_STAMP, "").replace(LyricsText.LRC_WORD, "").replace(SPACES, " ").trim()
         }.joinToString("\n")
         return out.replace(BLANKS, "\n\n").trim() + "\n"
     }
@@ -232,7 +235,7 @@ object LyricsConvert {
             var nextStart: Long? = null
             for (j in i + 1 until lines.size) {
                 val ns = lines[j].startMs
-                if (ns != null) { nextStart = ns; break }
+                if (ns != null && ns > l.startMs) { nextStart = ns; break }
             }
             // A linha vai pelo menos até a última palavra (principal ou de fundo)
             val wordsEnd = l.words.maxOfOrNull { maxOf(it.startMs, it.endMs ?: it.startMs) } ?: 0L

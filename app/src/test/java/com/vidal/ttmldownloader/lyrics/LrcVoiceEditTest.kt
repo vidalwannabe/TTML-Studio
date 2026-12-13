@@ -28,13 +28,14 @@ class LrcVoiceEditTest {
         assertEquals(listOf("Hello world", "Hello world"), lines(out).map { it.translation })
     }
 
-    @Test fun offsetMergesAtZeroInBothReaders() {
+    @Test fun offsetKeepsDistinctRowsAtZeroInBothReaders() {
         val src = "[offset:+500]\n[00:00.10]A\n[00:00.20]B\n[00:10.00][00:40.00]C"
-        assertEquals(3, lines(src).size)
+        assertEquals(4, lines(src).size)
         assertEquals(lines(src).size, tags(src).size)
         val out = LyricsVoiceEdit.editLrc(src, mapOf(1 to V4))
-        assertEquals("B", lines(out).first().translation)
-        assertEquals(listOf(NONE, V4, NONE), tags(out))
+        assertNull(lines(out).first().translation)
+        assertEquals(listOf(NONE, V4, NONE, NONE), tags(out))
+        assertEquals("B", lines(src.replace("00:00.20", "00:00.10")).first().translation)
     }
 
     @Test fun partialPromotionKeepsMainWords() {

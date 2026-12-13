@@ -33,12 +33,10 @@ object LyricsMerge {
     private val HEAD_EMPTY = Regex("""<head\b[^>]*/>""")
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")
-    private val LRC_LINE = Regex("""^((?:\[${LyricsText.LRC_T}\])+)(.*)$""")
-    private val LRC_MARKS = Regex("""<[^>]*>|\[[^\]]*\]""")
     private val NOT_WORD = Regex("[^\\p{L}\\p{N}*]")
 
-    /** Linha da letra nova: o texto principal, onde ela está no arquivo e, no LRC, se já tem uma segunda linha no mesmo tempo. */
-    private class NewLine(val text: String, val index: Int, var paired: Boolean = false)
+    /** Linha da letra nova: o texto principal, onde ela está no arquivo. */
+    private class NewLine(val text: String, val index: Int)
 
     /** Uma letra atual ([oldName], [old]); veja [mergeAll]. */
     fun merge(new: String, newTtml: Boolean, oldName: String, old: String): Result =
@@ -194,66 +192,60 @@ object LyricsMerge {
 
     // ---------------------------------------------------------------- LRC
 
-    private fun lrcFirstMs(times: String): Long? = LyricsText.LRC_STAMP.find(times)?.let { LyricsText.parseLrcMs(it) }
-
     private fun intoLrc(lrc: String, old: List<LyricsTimeline.Line>, added: MutableCollection<String>): String {
-        val crlf = lrc.contains("\r\n")
-        val rows = lrc.split("\n").map { it.trimEnd('\r') }.toMutableList()
-        // Linhas com tempo e texto (a tradução, no mesmo tempo da linha de cima, não conta)
-        val lines = mutableListOf<NewLine>()
-        var prevMs: Long? = null
-        var transLines = 0; var hasVoices = false; var hasBg = false
-        for ((i, row) in rows.withIndex()) {
-            val r = row.trim().removePrefix("\uFEFF")
-            if (LyricsText.LRC_BG.containsMatchIn(r)) { hasBg = true; continue }
-            val m = LRC_LINE.find(r) ?: continue
-            val body = m.groupValues[2]
-            if (LyricsText.LRC_VOICE.containsMatchIn(body)) hasVoices = true
-            val text = body.replaceFirst(LyricsText.LRC_VOICE, "").replace(LRC_MARKS, " ").replace(LyricsText.WS, " ").trim()
-            if (text.isEmpty()) { prevMs = null; continue }
-            val curMs = lrcFirstMs(m.groupValues[1])
-            if (curMs != null && curMs == prevMs) { transLines++; lines.lastOrNull()?.paired = true; continue }
-            prevMs = curMs
-            lines += NewLine(text, i)
-        }
-        val pairs = align(lines.map { it.text }, old.map { it.text })
-        if (pairs.isEmpty()) return lrc
-        val matched = pairs.map { old[it.second] }
-        // Já tem tradução: uma boa parte das linhas com uma segunda linha no mesmo tempo (uma ou
-        // duas assim são linhas cantadas juntas, não tradução)
-        val hasTrans = transLines >= maxOf(2, lines.size / 4)
-        val addSides = !hasVoices && matched.any { it.side != LyricsTimeline.Side.LEFT }
-        val addBg = !hasBg && matched.any { it.bgText.isNotBlank() }
-        val addTrans = !hasTrans && matched.any { !it.translation.isNullOrBlank() }
-        if (!addSides && !addBg && !addTrans) return lrc
-        var insertedBg = false
-        var insertedTrans = false
-        // Do fim para o começo, para os índices das linhas não andarem
-        for ((ni, oi) in pairs.sortedByDescending { it.first }) {
-            val i = lines[ni].index
-            val o = old[oi]
-            val paired = lines[ni].paired
-            val bom = if (rows[i].startsWith("\uFEFF")) "\uFEFF" else ""
-            val m = LRC_LINE.find(rows[i].trim().removePrefix("\uFEFF")) ?: continue
-            val times = m.groupValues[1]
-            val after = mutableListOf<String>()
-            // Fundo logo abaixo da linha e, depois dele, a tradução (no mesmo tempo da linha)
-            if (addBg && o.bgText.isNotBlank()) { after += "[bg: ${o.bgText}]"; insertedBg = true }
-            // Linha que já tem uma segunda linha no mesmo tempo: uma terceira não seria lida como tradução
-            if (addTrans && !paired && !o.translation.isNullOrBlank()) { after += times + o.translation; insertedTrans = true }
-            if (addSides) {
-                val v = when (o.side) { LyricsTimeline.Side.LEFT -> "v1"; LyricsTimeline.Side.RIGHT -> "v2"; LyricsTimeline.Side.CENTER -> "D" }
-                rows[i] = bom + times + v + ": " + m.groupValues[2].replaceFirst(LyricsText.LRC_VOICE, "").trimStart()
+        val doc = Lrc.parse(lrc)
+        val lines = doc.timeline.filter { it.rawMs != null && it.text.isNotEmpty() }
+        val matched = align(lines.map { it.text }, old.map { it.text }).associate { lines[it.first] to old[it.second] }
+        if (matched.isEmpty()) return lrc
+        val counts = doc.entries.groupingBy { it.rawMs }.eachCount()
+        val addSides = doc.entries.none { it.voice != null } && matched.values.any { it.side != LyricsTimeline.Side.LEFT }
+        val addBg = doc.entries.none { it.backing.isNotEmpty() }
+        val addTrans = lines.count { it.translation != null } < maxOf(2, lines.size / 4)
+        val changes = mutableSetOf<String>()
+        val after = mutableMapOf<Int, MutableList<String>>()
+        val voices = mutableMapOf<Int, String>()
+        for ((row, group) in doc.byRow) {
+            // Uma linha física pode representar vários refrões. Só herda o que vale para todos.
+            val sources = group.mapNotNull { matched[it] }
+            if (sources.size != group.size) continue
+            val stamp = group.joinToString("") { it.stamp.orEmpty() }
+            if (addSides) sources.map { it.side }.distinct().singleOrNull()?.let { side ->
+                voices[row] = when (side) {
+                    LyricsTimeline.Side.LEFT -> "v1"
+                    LyricsTimeline.Side.RIGHT -> "v2"
+                    LyricsTimeline.Side.CENTER -> "D"
+                }
+                changes += "singers"
             }
-            // Depois do fundo que a linha já tem: a tradução vem depois dele, senão o fundo iria para ela
-            var at = i + 1
-            while (at < rows.size && LyricsText.LRC_BG.containsMatchIn(rows[at].trim())) at++
-            rows.addAll(at, after)
+            val last = group.first().backing.lastOrNull()?.row ?: row
+            if (addBg) sources.map { it.bgText }.distinct().singleOrNull()?.takeIf { it.isNotBlank() }?.let {
+                after.getOrPut(last) { mutableListOf() } += "[bg: $it]"
+                changes += "background vocals"
+            }
+            if (addTrans && group.all { counts[it.rawMs] == 1 }) {
+                val trans = sources.map { it.translation }.distinct().singleOrNull()
+                if (!trans.isNullOrBlank() && trans != group.first().text) {
+                    after.getOrPut(last) { mutableListOf() } += stamp + trans
+                    changes += "translations"
+                }
+            }
         }
-        if (addSides) added += "singers"
-        if (insertedBg) added += "background vocals"
-        if (insertedTrans) added += "translations"
-        return rows.joinToString(if (crlf) "\r\n" else "\n")
+        if (changes.isEmpty()) return lrc
+        val out = doc.rewrite { row, raw ->
+            val voice = voices[row]
+            val line = if (voice == null) raw else Lrc.mapTimed(raw) { body, _ -> Lrc.withVoice(voice, body) }
+            listOf(line) + after[row].orEmpty()
+        }
+        // Um texto importado parecido com uma marca de voz ou de tempo não pode virar outra linha.
+        val reopened = Lrc.parse(out).timeline
+        if (reopened.size != doc.timeline.size || reopened.indices.any { i ->
+            val original = doc.timeline[i]
+            val current = reopened[i]
+            current.rawMs != original.rawMs || current.text != original.text ||
+                (original.translation != null && original.translation != current.translation)
+        }) return lrc
+        added += changes
+        return out
     }
 
     // ---------------------------------------------------------------- alinhamento

@@ -86,7 +86,7 @@ object LyricsText {
     val LRC_WORD = Regex("""<(\d{1,3}):(\d{2})(?::(\d{2}))?(?:([.:])(\d{1,3}))?>""")
     val LRC_HEADER = Regex("""^\[[A-Za-z#][\w#]*:.*\]$""")
     val LRC_BG = Regex("""^\[bg:\s*(.*)\]$""", RegexOption.IGNORE_CASE)
-    val LRC_OFFSET = Regex("""^\s*\[offset:\s*([+-]?\d+)\s*\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+    val LRC_OFFSET = Regex("""^\s*\[offset\s*:\s*([+-]?\d+)\s*\]\s*$""", RegexOption.IGNORE_CASE)
     val LRC_VOICE = Regex("""^\s*(v\d+|M|F|D)\s*:\s*""")
 
     /** Mascara comentários e marcadores CDATA preservando exatamente os índices do texto original. */
@@ -139,23 +139,40 @@ object LyricsText {
         else -> "\n"
     }
 
-    fun decode(b: ByteArray, keepUtf8Bom: Boolean = false): String {
-        if (b.size >= 3 && b[0] == 0xEF.toByte() && b[1] == 0xBB.toByte() && b[2] == 0xBF.toByte()) {
-            val start = if (keepUtf8Bom) 0 else 3
-            return String(b, start, b.size - start, Charsets.UTF_8)
+    internal class Encoding(private val charset: Charset, private val bom: Boolean = false) {
+        private fun bytes(text: String) = (if (bom) "\uFEFF$text" else text).toByteArray(charset)
+
+        fun encode(text: String): ByteArray {
+            val encoded = bytes(text)
+            check(decode(encoded, keepUtf8Bom = true) == text) { "The original character encoding would change the lyrics." }
+            return encoded
         }
-        if (b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16LE).removePrefix("\uFEFF")
-        if (b.size >= 2 && b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte()) return String(b, 2, b.size - 2, Charsets.UTF_16BE).removePrefix("\uFEFF")
-        utf16WithoutBom(b)?.let { return it }
-        strict(b, Charsets.UTF_8)?.let { return it.removePrefix("\uFEFF") }
+
+        fun matches(text: String, original: ByteArray) = bytes(text).contentEquals(original)
+    }
+
+    internal class Decoded(val text: String, val encoding: Encoding)
+
+    fun decode(b: ByteArray, keepUtf8Bom: Boolean = false) = read(b, keepUtf8Bom).text
+
+    internal fun read(b: ByteArray, keepUtf8Bom: Boolean = true): Decoded {
+        fun decoded(cs: Charset, skip: Int = 0) =
+            Decoded(String(b, skip, b.size - skip, cs), Encoding(cs, skip != 0))
+        if (b.size >= 3 && b[0] == 0xEF.toByte() && b[1] == 0xBB.toByte() && b[2] == 0xBF.toByte())
+            return decoded(Charsets.UTF_8, if (keepUtf8Bom) 0 else 3)
+        if (b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte()) return decoded(Charsets.UTF_16LE, 2)
+        if (b.size >= 2 && b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte()) return decoded(Charsets.UTF_16BE, 2)
+        utf16WithoutBom(b)?.let { cs -> strict(b, cs)?.let { return Decoded(it, Encoding(cs)) } }
+        strict(b, Charsets.UTF_8)?.let { return Decoded(it, Encoding(Charsets.UTF_8)) }
         // Não é UTF-8: GBK quando o resultado tem cara de chinês; senão, Windows-1252
-        val gbk = runCatching { Charset.forName("GBK") }.getOrNull()?.let { strict(b, it) }
+        val gbkCharset = runCatching { Charset.forName("GBK") }.getOrNull()
+        val gbk = gbkCharset?.let { strict(b, it) }
         if (gbk != null) {
             val nonAscii = gbk.count { it.code > 127 }
             val cjk = gbk.count { it in '\u4E00'..'\u9FFF' || it in '\u3040'..'\u30FF' || it in '\u3000'..'\u303F' || it in '\uFF00'..'\uFFEF' }
-            if (nonAscii > 0 && cjk * 10 >= nonAscii * 8) return gbk
+            if (nonAscii > 0 && cjk * 10 >= nonAscii * 8) return Decoded(gbk, Encoding(gbkCharset))
         }
-        return String(b, runCatching { Charset.forName("windows-1252") }.getOrDefault(Charsets.ISO_8859_1))
+        return decoded(runCatching { Charset.forName("windows-1252") }.getOrDefault(Charsets.ISO_8859_1))
     }
 
     private fun strict(b: ByteArray, cs: Charset): String? = try {
@@ -164,7 +181,7 @@ object LyricsText {
     } catch (_: CharacterCodingException) { null }
 
     /** UTF-16 sem BOM: texto quase todo ASCII tem um byte zero em cada par (no começo = BE, no fim = LE). */
-    private fun utf16WithoutBom(b: ByteArray): String? {
+    private fun utf16WithoutBom(b: ByteArray): Charset? {
         if (b.size < 8) return null
         val n = minOf(b.size / 2, 2000)
         var evenZero = 0; var oddZero = 0
@@ -173,8 +190,8 @@ object LyricsText {
             if (b[2 * i + 1] == 0.toByte()) oddZero++
         }
         return when {
-            oddZero * 10 >= n * 7 && evenZero * 10 < n -> strict(b, Charsets.UTF_16LE)
-            evenZero * 10 >= n * 7 && oddZero * 10 < n -> strict(b, Charsets.UTF_16BE)
+            oddZero * 10 >= n * 7 && evenZero * 10 < n -> Charsets.UTF_16LE
+            evenZero * 10 >= n * 7 && oddZero * 10 < n -> Charsets.UTF_16BE
             else -> null
         }
     }

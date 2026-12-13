@@ -195,21 +195,21 @@ object LyricsShift {
 
     // ---------------------------------------------------------------- LRC
 
-    /**
-     * LRC: desloca os tempos de linha ([01:23.45], inclusive com horas e inline) e de palavra
-     * (<01:23.45>). Cabeçalhos como [ar:…], [ti:…] e [offset:…] não mudam, e BOM na linha 1 fica.
-     */
-    fun shiftLrc(text: String, ms: Long, playbackOffset: Long = 0L): String {
-        if (ms == 0L) return text
-        // A prévia limita em zero antes de aplicar o ajuste. Ao atrasar uma palavra que
-        // já estava em zero por causa de [offset:+...], parte desse mesmo zero audível.
-        fun delta(m: MatchResult): Long = if (ms > 0 && playbackOffset < 0)
-            ms + (-playbackOffset - LyricsText.parseLrcMs(m)).coerceAtLeast(0L) else ms
-        val lines = LyricsText.LRC_STAMP.replaceEach(text) { stamp(it, '[', ']', delta(it)) }
-        return LyricsText.LRC_WORD.replaceEach(lines) { stamp(it, '<', '>', delta(it)) }
+    fun shiftLrc(text: String, ms: Long) = LyricsVoiceEdit.editLrc(text, emptyMap(), shiftMs = ms)
+
+    /** Deslocamento local ao separar uma repetição. Nunca interpreta o trecho como um arquivo. */
+    internal fun moveMarks(text: String, ms: Long, regex: Regex = Lrc.wordMarks(text)): String =
+        if (ms == 0L) text else mapMarks(text, regex) { (it + ms).coerceAtLeast(0L) }
+
+    internal fun mapMarks(text: String, regex: Regex, time: (Long) -> Long) = regex.replaceEach(text) { m ->
+        val raw = LyricsText.parseLrcMs(m)
+        val total = time(raw)
+        if (total == raw) m.value else stamp(m, total, total - raw)
     }
 
-    private fun stamp(m: MatchResult, open: Char, close: Char, shiftMs: Long): String {
+    private fun stamp(m: MatchResult, total: Long, shiftMs: Long): String {
+        val open = m.value.first()
+        val close = m.value.last()
         val a = m.groupValues[1]; val c = m.groupValues[3]
         val sep = m.groupValues[4]; val frac = m.groupValues[5]
         val hasHours = c.isNotEmpty() && frac.isNotEmpty()
@@ -219,8 +219,6 @@ object LyricsShift {
             else -> sep
         }
         val origFracLen = if (c.isNotEmpty() && frac.isEmpty()) c.length else frac.length
-        val origMs = LyricsText.parseLrcMs(m)
-        val total = maxOf(0L, origMs + shiftMs)
         val d = minOf(3, maxOf(origFracLen, needed(shiftMs)))
         val scale = pow10(d)
         val u = Math.round(total * scale / 1000.0)

@@ -14,53 +14,43 @@ object UncensorLrc {
      * com outra palavra no lugar do palavrão (versão clean) é descartada inteira
      * ([Uncensor.Result.cleanSource]); num trecho curto, as palavras que faltavam entram junto.
      */
-    fun applyLrc(lrc: String, source: String): Uncensor.Result = Uncensor.fix(lrc, lrcWords(lrc), source, lrc = true)
+    fun applyLrc(lrc: String, source: String): Uncensor.Result {
+        val doc = Lrc.parse(lrc)
+        val result = Uncensor.fix(lrc, lrcWords(doc), source, lrc = true)
+        if (result.text == lrc) return result
+        // O texto novo pode coincidir com uma tradução ou parecer um prefixo de voz.
+        val after = Lrc.parse(result.text)
+        if (doc.entries.size == after.entries.size && doc.entries.indices.all { i ->
+            val a = doc.entries[i]
+            val b = after.entries[i]
+            a.row == b.row && a.rawMs == b.rawMs && a.voice == b.voice &&
+                a.isTranslation == b.isTranslation && a.translation == b.translation
+        }) return result
+        return Uncensor.Result(lrc, result.censored, 0, result.similarity, emptyList())
+    }
 
     /**
      * Palavras do .lrc com posições editáveis. Uma palavra censurada partida por tempos (um tempo
      * por letra, "<00:40.50>*<00:40.59>*") é editável: a palavra nova fica num tempo só, o do
      * primeiro asterisco. Outra palavra partida por tempos entra no alinhamento, mas não é
-     * editável. Uma linha com os mesmos tempos da anterior é tradução e fica de fora.
+     * editável. As traduções identificadas pelo leitor comum ficam de fora.
      */
-    private fun lrcWords(lrc: String): List<Uncensor.Word> {
+    private fun lrcWords(doc: LrcDocument): List<Uncensor.Word> {
         val words = mutableListOf<Uncensor.Word>()
-        var prevStamps = ""
-        var lineStart = 0
-        while (lineStart <= lrc.length) {
-            val nl = lrc.indexOf('\n', lineStart).let { if (it < 0) lrc.length else it }
-            var lineEnd = nl
-            if (lineEnd > lineStart && lrc[lineEnd - 1] == '\r') lineEnd--
-            val line = lrc.substring(lineStart, lineEnd)
-            val lead = line.length - line.trimStart().length
-            val trimmed = line.trim()
-            val bg = LyricsText.LRC_BG.find(trimmed)
-            when {
-                trimmed.isEmpty() -> Unit
-                bg != null -> {
-                    val inner = bg.groups[1]!!.range
-                    words += regionWords(lrc, lineStart + lead + inner.first, lineStart + lead + inner.last + 1)
-                }
-                LyricsText.LRC_HEADER.matches(trimmed) -> Unit
-                else -> {
-                    // Tempos no começo da linha
-                    var pos = lead
-                    while (true) {
-                        val m = LyricsText.LRC_STAMP.find(line, pos) ?: break
-                        if (m.range.first != pos) break
-                        pos = m.range.last + 1
-                        while (pos < line.length && line[pos].isWhitespace()) pos++
-                    }
-                    val stamps = line.substring(lead, pos).trim()
-                    if (stamps.isNotEmpty() && stamps == prevStamps) {
-                        // Tradução: mesmos tempos da linha anterior
-                    } else {
-                        if (stamps.isNotEmpty()) prevStamps = stamps
-                        LyricsText.LRC_VOICE.find(line.substring(pos))?.let { pos += it.range.last + 1 }
-                        words += regionWords(lrc, lineStart + pos, lineEnd)
-                    }
-                }
+        for ((i, line) in doc.rows.withIndex()) {
+            val start = doc.starts[i]
+            val raw = line.trim()
+            val bg = LyricsText.LRC_BG.find(raw)
+            if (bg != null) {
+                val inner = bg.groups[1]!!.range
+                val base = start + line.indexOf(raw)
+                words += regionWords(doc.source, base + inner.first, base + inner.last + 1)
+                continue
             }
-            lineStart = nl + 1
+            val group = doc.byRow[i] ?: continue
+            if (group.any { it.isTranslation }) continue
+            val end = start + line.trimEnd().length
+            words += regionWords(doc.source, end - group.first().body.length, end)
         }
         return words
     }

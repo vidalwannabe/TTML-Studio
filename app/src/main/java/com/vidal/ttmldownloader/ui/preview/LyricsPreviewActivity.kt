@@ -105,6 +105,7 @@ import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.Job
 import com.vidal.ttmldownloader.info.TrackInfoReader
 import com.vidal.ttmldownloader.lyrics.AppMark
+import com.vidal.ttmldownloader.lyrics.OffsetConfirmation
 import com.vidal.ttmldownloader.lyrics.LyricsFormat
 import com.vidal.ttmldownloader.lyrics.LyricsShift
 import com.vidal.ttmldownloader.lyrics.LyricsText
@@ -243,6 +244,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         val bgVoiceEdits: Map<Int, LyricsVoiceEdit.VoiceTag>,
     )
     private var offsetMs by mutableLongStateOf(0L)
+    private data class OffsetRequest(val value: Long, val file: String, val edits: EditSnapshot)
+    private var offsetRequest by mutableStateOf<OffsetRequest?>(null)
     private var saving by mutableStateOf(false)
     private var deleting by mutableStateOf(false)
     private var saveProgress by mutableFloatStateOf(0f)
@@ -512,6 +515,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val rawText: String? = text,
         val shiftName: String? = null,
         val animate: Boolean = false,
+        val encoding: LyricsText.Encoding? = null,
     )
 
     /**
@@ -523,12 +527,17 @@ class LyricsPreviewActivity : ComponentActivity() {
         var unreadable = false
         var parseName = fileLyricsName
         val decoded: String?
+        var encoding: LyricsText.Encoding? = null
         if (hasFile) {
             val bytes = try {
                 contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, fileLyricsId))?.use { it.readBytes() }
             } catch (_: Exception) { null }
-            decoded = bytes?.let { LyricsText.decode(it, keepUtf8Bom = fileLyricsName.endsWith(".lrc", true) ||
-                fileLyricsName.endsWith(".elrc", true)) }
+            val editable = fileLyricsName.substringAfterLast('.').lowercase() in setOf("lrc", "elrc", "txt")
+            decoded = bytes?.let {
+                val file = LyricsText.read(it, keepUtf8Bom = editable)
+                if (editable && file.encoding.matches(file.text, it)) encoding = file.encoding
+                file.text
+            }
             unreadable = bytes == null
         } else {
             decoded = try {
@@ -563,7 +572,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             else -> "Plain"
         }
         val format = if (!hasFile) "Embedded" else when (ext) { "ttml", "xml" -> "TTML"; "lrc" -> "LRC"; else -> ext.uppercase() }
-        return Loaded(hasFile, decoded, isTtml, synced, words, unreadable, kind, format, parsed, decoded, computedShift, computedAnimate)
+        return Loaded(hasFile, decoded, isTtml, synced, words, unreadable, kind, format, parsed, decoded, computedShift, computedAnimate, encoding)
     }
 
     /** Troca as linhas da tela e volta o destaque ao começo (depois de salvar o ajuste ou com a letra nova). */
@@ -767,11 +776,16 @@ class LyricsPreviewActivity : ComponentActivity() {
         var top = idx
         val overlapping = LinkedHashSet<Int>()
         var j = idx - 1
-        while (j >= 0 && idx - j <= 6) {
+        val lrc = shiftName == "x.lrc"
+        val currentStart = lines.getOrNull(idx)?.startMs
+        val togetherAtZero = currentStart != null && currentStart + offsetMs <= 0
+        while (j >= 0) {
             val l = lines[j]
             val s = l.startMs
+            val simultaneous = lrc && (togetherAtZero || s == currentStart)
+            if (!simultaneous && idx - j > 6) break
             val e = effectiveEndMs(l)
-            if (!l.isGap && s != null && e != null && s <= pos && pos < e) {
+            if (!l.isGap && s != null && s <= pos && (simultaneous || (e != null && pos < e))) {
                 overlapping.add(j)
                 top = j
             }
@@ -804,10 +818,11 @@ class LyricsPreviewActivity : ComponentActivity() {
      */
     private fun fillsOf(line: LyricsTimeline.Line, pos: Long): FloatArray = FloatArray(line.words.size) { i ->
         val w = line.words[i]
-        if (pos <= w.startMs) 0f else {
+        val start = if (shiftName == "x.lrc") maxOf(w.startMs, -offsetMs) else w.startMs
+        if (pos <= start) 0f else {
             val nextSameBg = line.words.drop(i + 1).firstOrNull { it.background == w.background }?.startMs
-            val end = w.endMs ?: nextSameBg ?: line.endMs ?: (w.startMs + 300)
-            if (pos >= end) 1f else (pos - w.startMs).toFloat() / maxOf(1L, end - w.startMs)
+            val end = w.endMs ?: nextSameBg ?: line.endMs ?: (start + 300)
+            if (pos >= end) 1f else (pos - start).toFloat() / maxOf(1L, end - start)
         }
     }
 
@@ -857,7 +872,7 @@ class LyricsPreviewActivity : ComponentActivity() {
      * Grava as alterações pendentes (edição de vozes e/ou ajuste de tempo) no arquivo aberto,
      * gravando em ".part" e renomeando por cima ([SafeWrite]).
      */
-    private fun saveChanges() {
+    private fun saveChanges(approvedOffset: Long? = null) {
         val ms = offsetMs
         val edits = voiceEdits
         val bgEdits = bgVoiceEdits
@@ -866,6 +881,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val format = shiftName
         val fileName = lyricsName
         val curLyricsId = lyricsId
+        val encoding = loaded?.encoding
         if ((ms == 0L && edits.isEmpty() && bgEdits.isEmpty()) || saving || deleting) return
         if (!hasFileNow) { toast("Can't save embedded lyrics."); return }
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
@@ -880,10 +896,11 @@ class LyricsPreviewActivity : ComponentActivity() {
             var parsed: List<LyricsTimeline.Line>? = null
             var newId: String? = null
             var error: String? = null
+            var request: OffsetRequest? = null
             try {
                 val voicesChanged = edits.isNotEmpty() || bgEdits.isNotEmpty()
                 val lrc = format == "x.lrc" && !LyricsTimeline.looksTtml(text)
-                var out = if (lrc) LyricsVoiceEdit.editLrc(text, edits, bgEdits, ms)
+                var out = if (lrc) LyricsVoiceEdit.editLrc(text, edits, bgEdits, ms, approvedOffset)
                     else LyricsVoiceEdit.apply(format, text, edits, bgEdits)
                 if (voicesChanged) {
                     out = if (format == "x.ttml") AppMark.markVoicesEditedTtml(out) else AppMark.markVoicesEditedLrc(out)
@@ -900,8 +917,13 @@ class LyricsPreviewActivity : ComponentActivity() {
                 // Reabre em memória antes de substituir o original, fora da thread da interface.
                 parsed = LyricsTimeline.parseText(fileName, out)
                 handler.post { if (!isDestroyed) saveProgress = 0.55f }
-                newId = SafeWrite.write(appResolver, tree, dir, fileName, out.toByteArray(Charsets.UTF_8), curLyricsId)
+                val bytes = if (lrc) checkNotNull(encoding) {
+                    "Could not preserve the original character encoding."
+                }.encode(out) else out.toByteArray(Charsets.UTF_8)
+                newId = SafeWrite.write(appResolver, tree, dir, fileName, bytes, curLyricsId)
                 saved = out
+            } catch (e: OffsetConfirmation) {
+                request = OffsetRequest(e.value, curLyricsId, EditSnapshot(ms, edits, bgEdits))
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName
             }
@@ -912,7 +934,9 @@ class LyricsPreviewActivity : ComponentActivity() {
                 if (out == null || id == null || newLines == null) {
                     saving = false
                     saveWaving = false
-                    appCtx.toast("Not saved: $error")
+                    if (request != null) {
+                        if (!isDestroyed && lyricsId == curLyricsId) offsetRequest = request
+                    } else appCtx.toast("Not saved: $error")
                     return@post
                 }
                 // Atualiza a lista mesmo se o usuário já tiver voltado para a home
@@ -1243,6 +1267,20 @@ class LyricsPreviewActivity : ComponentActivity() {
                 Lyrics(Modifier.weight(1f), p, controlsRootTop)
             }
             Controls(Modifier.align(Alignment.BottomCenter), p) { controlsRootTop = it }
+        }
+        offsetRequest?.let { request ->
+            ConfirmDialog(
+                title = "Add a timing offset?",
+                text = "This adjustment would give separate lines the same timestamp. " +
+                    "Adding [offset:+${request.value}] keeps them separate. " +
+                    "Players that ignore this tag will play the original timing.",
+                confirm = "Add and save",
+                onConfirm = {
+                    if (lyricsId == request.file && request.edits == EditSnapshot(offsetMs, voiceEdits, bgVoiceEdits))
+                        saveChanges(request.value)
+                },
+                onDismiss = { offsetRequest = null },
+            )
         }
         if (askDelete) ConfirmDialog(
             title = "Delete lyrics?",

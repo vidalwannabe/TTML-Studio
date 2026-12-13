@@ -1,6 +1,5 @@
 package com.vidal.ttmldownloader.lyrics
 
-import com.vidal.ttmldownloader.lyrics.LyricsTimeline.LrcEntry
 import com.vidal.ttmldownloader.lyrics.LyricsTimeline.Word
 import com.vidal.ttmldownloader.util.replaceEach
 import com.vidal.ttmldownloader.util.scan
@@ -33,7 +32,7 @@ object LyricsVoiceEdit {
         return when {
             ext == "ttml" || ext == "xml" || LyricsTimeline.looksTtml(text) -> readTtmlTags(text)
             lines != null -> lines.map { lrcTag(it.lrcVoice) }
-            else -> LyricsTimeline.parseLrc(text).timeline.map { lrcTag(it.voice) }
+            else -> Lrc.parse(text).timeline.map { lrcTag(it.voice) }
         }
     }
 
@@ -761,17 +760,7 @@ object LyricsVoiceEdit {
         VoiceTag.NONE, VoiceTag.BG -> null
     }
 
-    private fun prefix(voice: String?) = if (voice == null) "" else "$voice: "
-
-    private fun mainBody(body: String, voice: String?): String {
-        // Depois de remover a voz, uma marca de palavra com colchetes encostada na
-        // marca da linha seria lida como outra repetição.
-        return if (voice == null && body.startsWith('[') && LyricsText.LRC_STAMP.find(body)?.range?.first == 0)
-            " $body" else body
-    }
-
-    // A releitura compara tempos e texto de cada parte, inclusive BG, sem depender da posição
-    // física das linhas promovidas. A contagem importa quando duas ocorrências são idênticas.
+    // Validar na ordem física preserva inclusive a identidade de ocorrências empatadas.
     private data class Vocal(val text: String, val words: List<Word>)
     private data class Occurrence(
         val start: Long?, val voice: String?, val main: Vocal, val translation: String?, val backing: List<Vocal>,
@@ -782,14 +771,7 @@ object LyricsVoiceEdit {
 
     /** Converte também o início implícito da primeira palavra, pois [bg:] não tem marca de linha. */
     private fun LrcEntry.asBacking(): String {
-        var inner = LyricsShift.shiftLrc(body.trimStart(), deltaMs)
-        if (!LyricsText.LRC_WORD.containsMatchIn(inner)) {
-            inner = LyricsText.LRC_STAMP.replaceEach(inner) { "<" + it.value.drop(1).dropLast(1) + ">" }
-        }
-        val first = LyricsText.LRC_WORD.find(inner)
-        if (first != null && inner.substring(0, first.range.first).isNotBlank() && stamp != null) {
-            inner = "<" + stamp.drop(1).dropLast(1) + ">" + inner
-        }
+        val inner = Lrc.wordBody(LyricsShift.moveMarks(body.trimStart(), deltaMs), stamp)
         return "[bg: $inner]"
     }
 
@@ -808,9 +790,21 @@ object LyricsVoiceEdit {
         edits: Map<Int, VoiceTag>,
         bgEdits: Map<Int, VoiceTag> = emptyMap(),
         shiftMs: Long = 0L,
+        approvedOffset: Long? = null,
     ): String {
         if (edits.isEmpty() && bgEdits.isEmpty() && shiftMs == 0L) return text
-        val doc = LyricsTimeline.parseLrc(text)
+        var doc = Lrc.parse(text)
+        // Uma promoção pode criar tempos novos. Planejar o ajuste sobre as vozes já validadas.
+        if (edits.isNotEmpty() || bgEdits.isNotEmpty()) doc = edit(doc, edits, bgEdits, 0L, null)
+        if (shiftMs != 0L) doc = edit(doc, emptyMap(), emptyMap(), shiftMs, approvedOffset)
+        return doc.source
+    }
+
+    private fun edit(
+        doc: LrcDocument, edits: Map<Int, VoiceTag>, bgEdits: Map<Int, VoiceTag>,
+        shiftMs: Long, approvedOffset: Long?,
+    ): LrcDocument {
+        val timing = LrcTiming.plan(doc, shiftMs, approvedOffset)
         val mainTags = mutableMapOf<LrcEntry, VoiceTag>()
         val promotions = mutableMapOf<LrcEntry, VoiceTag>()
         val attached = mutableMapOf<LrcEntry, MutableList<LrcEntry>>()
@@ -832,18 +826,16 @@ object LyricsVoiceEdit {
                 parent = entry
             }
         }
-        if (mainTags.isEmpty() && promotions.isEmpty() && shiftMs == 0L) return text
+        if (mainTags.isEmpty() && promotions.isEmpty() && shiftMs == 0L) return doc
 
         val expected = mutableListOf<Occurrence>()
         val output = mutableListOf<String>()
-        val byRow = doc.entries.groupBy { it.row }
         val consumed = mutableSetOf<Int>()
-        val visible = doc.timeline.toHashSet()
 
         fun emitBacking(e: LrcEntry, parts: MutableList<Vocal>) {
             if (e in promotions) return
             for (bg in e.backing) {
-                output += LyricsShift.shiftLrc(doc.rows[bg.row], e.deltaMs)
+                output += LyricsShift.moveMarks(doc.rows[bg.row], e.deltaMs, LyricsText.LRC_WORD)
                 parts += Vocal(bg.text, bg.words)
             }
         }
@@ -851,43 +843,32 @@ object LyricsVoiceEdit {
         fun emitPromotions(e: LrcEntry) {
             val tag = promotions[e] ?: return
             val parentStamp = checkNotNull(e.stamp) { "This background vocal has no line timing." }
-            val parentMs = LyricsText.parseLrcMs(LyricsText.LRC_STAMP.matchEntire(parentStamp)!!)
+            val parentMs = checkNotNull(e.rawMs)
             for (bg in e.backing) {
-                val inner = LyricsShift.shiftLrc(bg.body, e.deltaMs)
+                val inner = LyricsShift.moveMarks(bg.body, e.deltaMs, LyricsText.LRC_WORD)
                 val first = LyricsText.LRC_WORD.find(inner)
                 val firstMs = first?.let { LyricsText.parseLrcMs(it) }
                 // Mantém o avanço de 10 ms quando não há tempo próprio ou coincide com o pai.
-                val stamp = if (first == null || firstMs == parentMs) LyricsShift.shiftLrc(parentStamp, 10L)
+                val stamp = if (first == null || firstMs == parentMs) LyricsShift.moveMarks(parentStamp, 10L)
                     else "[" + first.value.drop(1).dropLast(1) + "]"
                 val start = if (firstMs == null || firstMs == parentMs) parentMs + 10L else firstMs
                 val voice = voiceOf(tag)
-                output += stamp + prefix(voice) + inner
-                expected += Occurrence((start + doc.offset).coerceAtLeast(0L), voice,
+                output += stamp + Lrc.withVoice(voice, inner)
+                expected += Occurrence(Lrc.audible(start, doc.offset), voice,
                     Vocal(bg.text, bg.words.map { it.copy(background = false) }), null, emptyList())
             }
         }
 
-        fun clips(t: Long): Boolean = when {
-            shiftMs < 0 -> t - doc.offset < -shiftMs
-            shiftMs > 0 -> t == 0L && doc.offset < 0
-            else -> false
-        }
-        fun clipsWord(w: Word) = clips(w.startMs) || w.endMs?.let(::clips) == true
-
-        for ((row, raw) in doc.rows.withIndex()) {
-            if (row in consumed) continue
-            val group = byRow[row]
+        fun emit(row: Int, raw: String) {
+            if (row in consumed) return
+            val group = doc.byRow[row]
             if (group == null) {
                 output += raw
-                continue
+                return
             }
             val uniform = mainTags[group.first()]
-            // Se uma repetição travar em zero, a distância entre as marcas mudará.
-            // Separa antes do ajuste para não deslocar junto as palavras das demais.
-            val clip = shiftMs != 0L && group.size > 1 && group.any {
-                clips(it.start ?: 0L) || it.words.any(::clipsWord) || it.backing.any { bg -> bg.words.any(::clipsWord) }
-            }
-            val split = clip || group.any { it in promotions || it in attached ||
+            // Se o limite em zero altera as distâncias, separar antes de mover as palavras.
+            val split = timing.needsSplit(group) || group.any { it in promotions || it in attached ||
                 mainTags[it] == VoiceTag.BG || mainTags[it] != uniform }
             if (!split) {
                 // Mantém os timestamps agrupados quando todas as ocorrências têm a mesma edição.
@@ -895,13 +876,13 @@ object LyricsVoiceEdit {
                 else {
                     val stamps = group.joinToString("") { it.stamp.orEmpty() }
                     val voice = voiceOf(uniform)
-                    output += stamps + prefix(voice) + mainBody(group.first().body.trimStart(), voice)
+                    output += Lrc.formatRow(raw, stamps, Lrc.withVoice(voice, group.first().body))
                 }
-                for (e in group) if (e in visible) {
+                for (e in group) if (!e.isTranslation) {
                     val old = e.original()
                     expected += if (uniform == null) old else old.copy(voice = voiceOf(uniform))
                 }
-                continue
+                return
             }
 
             // As linhas BG compartilhadas são emitidas junto de cada ocorrência, não ao fim do grupo.
@@ -910,9 +891,9 @@ object LyricsVoiceEdit {
                 val tag = mainTags[e]
                 if (tag != VoiceTag.BG) {
                     val voice = if (tag == null) e.voice else voiceOf(tag)
-                    val body = LyricsShift.shiftLrc(e.body, e.deltaMs)
-                    val content = if (tag == null) body else mainBody(body.trimStart(), voice)
-                    output += e.stamp.orEmpty() + prefix(voice) + content
+                    val body = LyricsShift.moveMarks(e.body, e.deltaMs)
+                    val content = if (tag == null) e.voicePrefix + body else Lrc.withVoice(voice, body)
+                    output += Lrc.formatRow(raw, e.stamp.orEmpty(), content)
                     val parts = mutableListOf<Vocal>()
                     emitBacking(e, parts)
                     for (child in attached[e].orEmpty()) {
@@ -920,18 +901,21 @@ object LyricsVoiceEdit {
                         parts += Vocal(child.text, child.words.map { it.copy(background = true) })
                         emitBacking(child, parts)
                     }
-                    if (e in visible) expected += Occurrence(e.start, voice, Vocal(e.text, e.words), e.translation, parts)
+                    if (!e.isTranslation) expected += Occurrence(e.start, voice, Vocal(e.text, e.words), e.translation, parts)
                 }
                 emitPromotions(e)
             }
         }
 
-        val bom = if (text.startsWith('\uFEFF')) "\uFEFF" else ""
-        val result = LyricsShift.shiftLrc(bom + output.joinToString(LyricsText.lineEnding(text)), shiftMs, doc.offset)
-        val actual = LyricsTimeline.parseLrc(result).timeline
-        check(actual.groupingBy { it.original() }.eachCount() == expected.groupingBy { it.shifted(shiftMs) }.eachCount()) {
+        val result = doc.rewrite(timing.insert) { row, raw ->
+            output.clear()
+            emit(row, raw)
+            output.map { timing.render(row, it) }
+        }
+        val actual = Lrc.parse(result)
+        check(actual.entries.filterNot { it.isTranslation }.map { it.original() } == expected.map { it.shifted(shiftMs) }) {
             "This LRC edit would change lyrics or timing. The original file was kept."
         }
-        return result
+        return actual
     }
 }
