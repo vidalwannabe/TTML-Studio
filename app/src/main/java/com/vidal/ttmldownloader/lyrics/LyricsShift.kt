@@ -199,10 +199,14 @@ object LyricsShift {
      * LRC: desloca os tempos de linha ([01:23.45], inclusive com horas e inline) e de palavra
      * (<01:23.45>). Cabeçalhos como [ar:…], [ti:…] e [offset:…] não mudam, e BOM na linha 1 fica.
      */
-    fun shiftLrc(text: String, ms: Long): String {
+    fun shiftLrc(text: String, ms: Long, playbackOffset: Long = 0L): String {
         if (ms == 0L) return text
-        val lines = LyricsText.LRC_STAMP.replaceEach(text) { stamp(it, '[', ']', ms) }
-        return LyricsText.LRC_WORD.replaceEach(lines) { stamp(it, '<', '>', ms) }
+        // A prévia limita em zero antes de aplicar o ajuste. Ao atrasar uma palavra que
+        // já estava em zero por causa de [offset:+...], parte desse mesmo zero audível.
+        fun delta(m: MatchResult): Long = if (ms > 0 && playbackOffset < 0)
+            ms + (-playbackOffset - LyricsText.parseLrcMs(m)).coerceAtLeast(0L) else ms
+        val lines = LyricsText.LRC_STAMP.replaceEach(text) { stamp(it, '[', ']', delta(it)) }
+        return LyricsText.LRC_WORD.replaceEach(lines) { stamp(it, '<', '>', delta(it)) }
     }
 
     private fun stamp(m: MatchResult, open: Char, close: Char, shiftMs: Long): String {

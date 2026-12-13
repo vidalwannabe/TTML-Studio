@@ -527,7 +527,8 @@ class LyricsPreviewActivity : ComponentActivity() {
             val bytes = try {
                 contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, fileLyricsId))?.use { it.readBytes() }
             } catch (_: Exception) { null }
-            decoded = bytes?.let { LyricsText.decode(it) }
+            decoded = bytes?.let { LyricsText.decode(it, keepUtf8Bom = fileLyricsName.endsWith(".lrc", true) ||
+                fileLyricsName.endsWith(".elrc", true)) }
             unreadable = bytes == null
         } else {
             decoded = try {
@@ -571,7 +572,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         lines = l
         val tagReadName = shiftName ?: ""
         origTags = if (rawText != null && tagReadName.isNotEmpty()) {
-            try { LyricsVoiceEdit.readTags(tagReadName, rawText!!) } catch (_: Exception) { emptyList() }
+            try { LyricsVoiceEdit.readTags(tagReadName, rawText!!, l) } catch (_: Exception) { emptyList() }
         } else emptyList()
         voiceEdits = emptyMap()
         bgVoiceEdits = emptyMap()
@@ -876,22 +877,28 @@ class LyricsPreviewActivity : ComponentActivity() {
         saveWaving = true
         Thread {
             var saved: String? = null
+            var parsed: List<LyricsTimeline.Line>? = null
             var newId: String? = null
             var error: String? = null
             try {
-                var out = text
-                if (edits.isNotEmpty() || bgEdits.isNotEmpty()) {
-                    out = LyricsVoiceEdit.apply(format, out, edits, bgEdits)
+                val voicesChanged = edits.isNotEmpty() || bgEdits.isNotEmpty()
+                val lrc = format == "x.lrc" && !LyricsTimeline.looksTtml(text)
+                var out = if (lrc) LyricsVoiceEdit.editLrc(text, edits, bgEdits, ms)
+                    else LyricsVoiceEdit.apply(format, text, edits, bgEdits)
+                if (voicesChanged) {
                     out = if (format == "x.ttml") AppMark.markVoicesEditedTtml(out) else AppMark.markVoicesEditedLrc(out)
                 }
                 if (ms != 0L) {
-                    // TTML com tempos que o deslocamento não lê (quadros, ticks, SMPTE): desloca a versão
-                    // ajeitada pelo TtmlPrep (o arquivo passa a ter os tempos em hh:mm:ss.fff)
-                    out = try { LyricsShift.shift(format, out, ms) } catch (e: Exception) {
-                        if (format == "x.ttml") LyricsShift.shift(format, com.vidal.ttmldownloader.lyrics.TtmlPrep.prepare(out), ms) else throw e
+                    if (!lrc) {
+                        // Quadros, ticks e SMPTE precisam da normalização antes do deslocamento.
+                        out = try { LyricsShift.shift(format, out, ms) } catch (e: Exception) {
+                            if (format == "x.ttml") LyricsShift.shift(format, com.vidal.ttmldownloader.lyrics.TtmlPrep.prepare(out), ms) else throw e
+                        }
                     }
                     out = if (format == "x.ttml") AppMark.markTimingEditedTtml(out) else AppMark.markTimingEditedLrc(out)
                 }
+                // Reabre em memória antes de substituir o original, fora da thread da interface.
+                parsed = LyricsTimeline.parseText(fileName, out)
                 handler.post { if (!isDestroyed) saveProgress = 0.55f }
                 newId = SafeWrite.write(appResolver, tree, dir, fileName, out.toByteArray(Charsets.UTF_8), curLyricsId)
                 saved = out
@@ -901,7 +908,8 @@ class LyricsPreviewActivity : ComponentActivity() {
             handler.post {
                 val out = saved
                 val id = newId
-                if (out == null || id == null) {
+                val newLines = parsed
+                if (out == null || id == null || newLines == null) {
                     saving = false
                     saveWaving = false
                     appCtx.toast("Not saved: $error")
@@ -919,7 +927,6 @@ class LyricsPreviewActivity : ComponentActivity() {
                 saveWaving = false
                 lyricsId = id
                 rawText = out
-                val newLines = try { LyricsTimeline.parseText(fileName, out) } catch (_: Exception) { lines }
                 loaded?.let { cur ->
                     loaded = cur.copy(text = out, lines = newLines, rawText = out)
                 }

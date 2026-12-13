@@ -23,7 +23,7 @@ object LyricsTimeline {
      * Palavra (ou sílaba) com o tempo dela. [spaceAfter]: o arquivo tem um espaço depois dela; sílabas da
      * mesma palavra vêm coladas, sem espaço.
      */
-    class Word(val text: String, val startMs: Long, val endMs: Long?, val background: Boolean, val spaceAfter: Boolean = true)
+    data class Word(val text: String, val startMs: Long, val endMs: Long?, val background: Boolean, val spaceAfter: Boolean = true)
 
     /**
      * Linha da letra. [text] é o vocal principal; [bgText], o vocal de fundo (mostrado embaixo,
@@ -32,6 +32,7 @@ object LyricsTimeline {
     class Line(
         val text: String, val startMs: Long?, val endMs: Long?, val words: List<Word>,
         val side: Side = Side.LEFT, val bgText: String = "", val translation: String? = null, val roman: String? = null,
+        internal val lrcVoice: String? = null,
     ) {
         val isGap get() = text.isEmpty() && bgText.isEmpty()
     }
@@ -54,7 +55,7 @@ object LyricsTimeline {
         }
     }
 
-    private fun looksTtml(text: String) = text.contains("<tt") && text.contains("</")
+    internal fun looksTtml(text: String) = text.contains("<tt") && text.contains("</")
 
     /** Como a letra está sincronizada (para as etiquetas da lista). */
     fun syncOf(lines: List<Line>): Sync = when {
@@ -222,7 +223,7 @@ object LyricsTimeline {
 
     // ---------------------------------------------------------------- LRC
 
-    private val LRC_LINE = Regex("""^((?:\[${LyricsText.LRC_T}\])+)(.*)$""")
+    private val LRC_LINE = Regex("""^((?:\[${LyricsText.LRC_T}\])++)(.*)$""")
     private val LRC_ANY = Regex("""^\[${LyricsText.LRC_T}\]""", RegexOption.MULTILINE)
 
     private fun sideOfVoice(v: String?): Side = when {
@@ -251,63 +252,84 @@ object LyricsTimeline {
 
     private fun Word.withSpace() = Word(text, startMs, endMs, background, true)
 
-    /** Linha em montagem (o vocal de fundo da linha seguinte `[bg: …]` entra nela). */
-    private class LB(val text: String, val start: Long?, val words: MutableList<Word>, val side: Side, val hasVoice: Boolean = false, var bg: String = "", var translation: String? = null)
+    // A prévia e o editor usam as mesmas ocorrências, inclusive a ordem das linhas empatadas,
+    // as traduções ocultas e os tempos que o offset trouxe para zero.
+    internal class LrcEntry(
+        val row: Int, val stamp: String?, val deltaMs: Long, val voice: String?, val body: String,
+        val text: String, val start: Long?, val words: List<Word>,
+    ) {
+        val backing = mutableListOf<LrcBacking>()
+        var translation: String? = null
+        val bg get() = if (backing.isEmpty()) "" else backing.map { it.text }.filter { it.isNotEmpty() }.joinToString(" ")
+    }
 
-    /** LRC: cada [mm:ss.xx] vira uma linha; os <mm:ss.xx> dentro dela viram as palavras. */
+    internal class LrcBacking(val row: Int, val body: String, val text: String, val words: List<Word>)
+    internal class LrcDocument(
+        val rows: List<String>, val entries: List<LrcEntry>, val timeline: List<LrcEntry>, val offset: Long,
+    )
+
     fun fromLrc(input: String): List<Line> {
-        val text = input.removePrefix("﻿")
-        // [offset:+500]: a letra aparece 500 ms antes (o padrão do LRC)
+        val timeline = parseLrc(input).timeline
+        return timeline.mapIndexed { i, l ->
+            val words = if (l.backing.isEmpty()) l.words else l.words + l.backing.flatMap { it.words }
+            Line(l.text, l.start, timeline.getOrNull(i + 1)?.start, words, sideOfVoice(l.voice), l.bg, l.translation, lrcVoice = l.voice)
+        }
+    }
+
+    internal fun parseLrc(input: String): LrcDocument {
+        val text = input.removePrefix("\uFEFF")
         val offset = -(LyricsText.LRC_OFFSET.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0L)
-        val out = mutableListOf<LB>()
-        var previous: List<LB> = emptyList()
-        for (rawLine in text.lines()) {
-            val raw = rawLine.trim().removePrefix("﻿")
+        val rows = text.lines()
+        val out = mutableListOf<LrcEntry>()
+        var previous: List<LrcEntry> = emptyList()
+        for ((row, rawLine) in rows.withIndex()) {
+            val raw = rawLine.trim().removePrefix("\uFEFF")
             val bgLine = LyricsText.LRC_BG.find(raw)
             if (bgLine != null) {
-                // Vocal de fundo da linha de cima
                 val body = bgLine.groupValues[1]
                 val bgText = body.replace(LyricsText.LRC_WORD, "").replace(LyricsText.WS, " ").trim()
-                for (lb in previous) {
-                    val shift = (lb.start ?: 0L) - (previous.first().start ?: 0L)
-                    lb.words += lrcWords(body, offset + shift, true)
-                    if (bgText.isNotEmpty()) lb.bg = if (lb.bg.isEmpty()) bgText else "${lb.bg} $bgText"
+                for (e in previous) {
+                    e.backing += LrcBacking(row, body, bgText, lrcWords(body, offset + e.deltaMs, true))
                 }
                 continue
             }
             val m = LRC_LINE.find(raw)
             if (m == null) {
-                // Linha sem tempo (letra só texto). Cabeçalhos como [ar:…] ficam de fora; [Chorus] fica
-                if (raw.isNotEmpty() && !LyricsText.LRC_HEADER.matches(raw)) { out += LB(raw, null, mutableListOf(), Side.LEFT); previous = listOf(out.last()) }
+                if (raw.isNotEmpty() && !LyricsText.LRC_HEADER.matches(raw)) {
+                    val entry = LrcEntry(row, null, 0L, null, raw, raw, null, emptyList())
+                    out += entry
+                    previous = listOf(entry)
+                }
                 continue
             }
-            var body = m.groupValues[2]
-            val voice = LyricsText.LRC_VOICE.find(body)?.groupValues?.get(1)
-            if (voice != null) body = body.replaceFirst(LyricsText.LRC_VOICE, "")
-            // Tempos de palavra entre colchetes no meio da linha: como os <mm:ss.xx>
-            if (!LyricsText.LRC_WORD.containsMatchIn(body) && LyricsText.LRC_STAMP.containsMatchIn(body)) body = LyricsText.LRC_STAMP.replaceEach(body) { "<" + it.value.drop(1).dropLast(1) + ">" }
-            val rawTimes = LyricsText.LRC_STAMP.scan(m.groupValues[1]).map { LyricsText.parseLrcMs(it) }.toList()
-            val times = rawTimes.map { (it + offset).coerceAtLeast(0L) }
-            // Texto antes da primeira marca de palavra: a primeira palavra, no tempo da linha
+            val stamps = LyricsText.LRC_STAMP.scan(m.groupValues[1]).toList()
+            val firstMs = LyricsText.parseLrcMs(stamps.first())
+            val voice = LyricsText.LRC_VOICE.find(m.groupValues[2])
+            val original = m.groupValues[2].drop(voice?.value?.length ?: 0)
+            var body = original
+            // Marcas no meio da linha entre colchetes e texto anterior à primeira marca.
+            if (!LyricsText.LRC_WORD.containsMatchIn(body)) {
+                body = LyricsText.LRC_STAMP.replaceEach(body) { "<" + it.value.drop(1).dropLast(1) + ">" }
+            }
             LyricsText.LRC_WORD.find(body)?.let { first ->
-                if (first.range.first > 0 && body.substring(0, first.range.first).isNotBlank()) {
-                    val w = rawTimes.first()
-                    body = String.format(java.util.Locale.ROOT, "<%02d:%02d.%03d>", w / 60000, (w / 1000) % 60, w % 1000) + body
+                if (body.substring(0, first.range.first).isNotBlank()) {
+                    body = "<" + stamps.first().value.drop(1).dropLast(1) + ">" + body
                 }
             }
             val clean = body.replace(LyricsText.LRC_WORD, "").replace(LyricsText.WS, " ").trim()
-            val group = mutableListOf<LB>()
-            for ((idx, t) in times.withIndex()) {
-                // Linha só com o tempo: fim da linha de antes (trecho sem letra)
-                val words = if (clean.isEmpty()) mutableListOf() else lrcWords(body, offset + (rawTimes[idx] - rawTimes.first()), false).toMutableList()
-                group += LB(clean, t, words, sideOfVoice(voice), hasVoice = voice != null)
+            previous = stamps.map { stamp ->
+                val rawMs = LyricsText.parseLrcMs(stamp)
+                // Sempre relativo à primeira marca escrita, antes de aplicar offset e limitar em zero.
+                val delta = rawMs - firstMs
+                val words = if (clean.isEmpty()) emptyList() else lrcWords(body, offset + delta, false)
+                LrcEntry(row, stamp.value, delta, voice?.groupValues?.get(1), original, clean,
+                    (rawMs + offset).coerceAtLeast(0L), words)
             }
-            out += group
-            previous = group
+            out += previous
         }
         // Duas linhas no mesmo tempo (comum em LRC de apps chineses): a segunda é a tradução
-        val timed = out.filter { it.start != null }.sortedBy { it.start }.toMutableList()
-        val merged = mutableListOf<LB>()
+        val timed = out.filter { it.start != null }.sortedBy { it.start }
+        val merged = mutableListOf<LrcEntry>()
         var i = 0
         while (i < timed.size) {
             val prevStart = timed.getOrNull(i - 1)?.start
@@ -316,14 +338,13 @@ object LyricsTimeline {
             val c = timed.getOrNull(i + 2)
             if (prevStart != a.start && b != null && b.start == a.start && c?.start != a.start &&
                 a.text.isNotEmpty() && b.text.isNotEmpty() && a.text != b.text && b.bg.isEmpty() &&
-                !b.hasVoice && b.side == Side.LEFT && b.words.isEmpty()
+                b.voice == null && b.words.isEmpty()
             ) {
                 a.translation = b.text; merged += a; i += 2
             } else { merged += a; i++ }
         }
-        // Fim de cada linha = início da próxima
-        val withEnds = merged.mapIndexed { k, l -> Line(l.text, l.start, merged.getOrNull(k + 1)?.start, l.words.toList(), l.side, l.bg, l.translation) }
-        return withEnds + out.filter { it.start == null }.map { Line(it.text, null, null, emptyList(), it.side, it.bg) }
+        merged += out.filter { it.start == null }
+        return LrcDocument(rows, out, merged, offset)
     }
 
     // ---------------------------------------------------------------- SRT, WebVTT, YRC

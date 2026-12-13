@@ -45,12 +45,13 @@ object AppMark {
         if (hasLrcTag(text, regex)) return text
         val bom = if (text.startsWith("\uFEFF")) "\uFEFF" else ""
         val body = text.removePrefix("\uFEFF")
+        val nl = LyricsText.lineEnding(body)
         val appLine = if (tag != LRC_TAG) LRC_LINE.find(body) else null
         if (appLine != null) {
             val pos = appLine.range.last + 1
-            return bom + body.substring(0, pos) + "\n" + tag + body.substring(pos)
+            return bom + body.substring(0, pos) + nl + tag + body.substring(pos)
         }
-        return "$bom$tag\n$body"
+        return "$bom$tag$nl$body"
     }
 
     fun inTtml(text: String) = text.contains(TTML_COMMENT)
