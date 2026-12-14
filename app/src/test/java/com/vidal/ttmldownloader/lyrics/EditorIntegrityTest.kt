@@ -51,4 +51,41 @@ class EditorIntegrityTest {
         assertEquals(src, LyricsVoiceEdit.editLrc(out, mapOf(1 to NONE)))
         assertEquals("v4: Second", LyricsTimeline.parseText("x.txt", out).last().text)
     }
+
+    @Test fun shiftingFramesDoesNotSerializeTheNormalizedPreview() {
+        val src = tt("<!-- Keep -->\r\n<p begin='300f' end='450f'><![CDATA[one & two]]></p>")
+        val out = LyricsShift.shiftTtml(src, 50)
+        LyricsVoiceEdit.validateTtml(out)
+        assertTrue(out.contains("<!-- Keep -->\r\n"))
+        assertTrue(out.contains("<![CDATA[one & two]]>"))
+        assertEquals(10050L, LyricsTimeline.fromTtml(out).single().startMs)
+    }
+
+    @Test fun rejectsBrokenXmlBeforeReplacingTheFile() {
+        assertThrows(org.xml.sax.SAXException::class.java) {
+            LyricsVoiceEdit.validateTtml(tt("<p><span>Broken</p>"))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            LyricsVoiceEdit.validateTtml("<!DOCTYPE tt>" + tt("<p>Test</p>"))
+        }
+    }
+
+    @Test fun untaggedPromotionKeepsTheExactTimeWithoutCreatingATranslation() {
+        val src = "[00:01.00]Lead\n[bg: Echo]"
+        val out = LyricsVoiceEdit.editLrc(src, emptyMap(), mapOf(0 to NONE))
+        val lines = LyricsTimeline.fromLrc(out)
+        assertEquals(listOf("Lead", "Echo"), lines.map { it.text })
+        assertEquals(listOf(1000L, 1000L), lines.map { it.startMs })
+        assertNull(lines.first().translation)
+    }
+
+    @Test fun standaloneLrcBackingCanBecomeALead() {
+        val src = "[00:01.00]\n[bg: Echo]"
+        assertEquals(listOf(BG), LyricsVoiceEdit.readTags("x.lrc", src))
+        val out = LyricsVoiceEdit.editLrc(src, mapOf(0 to V2))
+        val line = LyricsTimeline.fromLrc(out).single { !it.isGap }
+        assertEquals("Echo", line.text)
+        assertEquals("v2", line.lrcVoice)
+        assertEquals(1000L, line.startMs)
+    }
 }

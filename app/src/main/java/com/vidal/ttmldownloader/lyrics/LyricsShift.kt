@@ -35,7 +35,11 @@ object LyricsShift {
      */
     fun shiftTtml(text: String, ms: Long): String {
         if (ms == 0L) return text
-        val layout = TtmlStandard.layout(text.removePrefix("﻿"))
+        // A normalização serve só para detectar a contagem. Editar o texto preparado
+        // descartaria comentários, CDATA e quebras do arquivo original.
+        val layout = TtmlStandard.layout(TtmlPrep.prepare(text, absolutize = false))
+        val rates = TtmlPrep.ratesOf(text)
+        fun seconds(value: String) = checkNotNull(TtmlPrep.seconds(value, rates)) { "Unreadable time: $value" }
         when (layout) {
             TtmlStandard.Layout.UNTIMED -> error("these lyrics have no timing")
             TtmlStandard.Layout.UNKNOWN -> error("could not tell how the times are counted")
@@ -86,7 +90,7 @@ object LyricsShift {
                 }
                 TtmlStandard.Layout.RELATIVE -> if (rem != 0.0) {
                     if (bVal != null) {
-                        val oldB = TtmlStandard.secs(bVal)
+                        val oldB = seconds(bVal)
                         val newB = maxOf(0.0, oldB + rem)
                         val applied = newB - oldB
                         beginShift = rem
@@ -97,10 +101,10 @@ object LyricsShift {
                     }
                 }
                 else -> if (rem != 0.0) { // SAME
-                    if (bVal != null && container[i] && TtmlStandard.secs(bVal) == 0.0) {
+                    if (bVal != null && container[i] && seconds(bVal) == 0.0) {
                         endShift = rem // começa em zero e tem filhos com tempo: só o fim muda
                     } else if (bVal != null) {
-                        val oldB = TtmlStandard.secs(bVal)
+                        val oldB = seconds(bVal)
                         val newB = maxOf(0.0, oldB + rem)
                         val applied = newB - oldB
                         beginShift = rem
@@ -117,7 +121,12 @@ object LyricsShift {
                     val quote = if (a.groupValues[2].isNotEmpty()) '"' else '\''
                     val s = if (which == "begin") beginShift else endShift
                     if (s == 0.0) a.value
-                    else "$which=$quote${formatLike(v, TtmlStandard.secs(v) + s, Math.round(s * 1000))}$quote"
+                    else {
+                        val time = maxOf(0.0, seconds(v) + s)
+                        val value = if (v.last() in "fthm" || v.count { it == ':' } == 3)
+                            TtmlStandard.fmt(time) else formatLike(v, time, Math.round(s * 1000))
+                        "$which=$quote$value$quote"
+                    }
                 }
                 out.append(if (newAttrs == attrs) origTag else origTag.replaceFirst(attrs, newAttrs))
             } else {

@@ -46,6 +46,7 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -181,7 +182,11 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     /** Toques que começam na barra de navegação não chegam ao app ([NavDeadZone]). */
     private val deadZone = NavDeadZone(this)
-    override fun dispatchTouchEvent(e: MotionEvent): Boolean = !deadZone.swallow(e) && super.dispatchTouchEvent(e)
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        // O Compose pode traduzir CANCEL em um último evento com pressed=false.
+        if (e.actionMasked == MotionEvent.ACTION_CANCEL) selectionDrag = null
+        return !deadZone.swallow(e) && super.dispatchTouchEvent(e)
+    }
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private var playback: Playback? = null
@@ -243,11 +248,9 @@ class LyricsPreviewActivity : ComponentActivity() {
     private val draggingSelect by derivedStateOf { selectionDrag != null }
     private val editorLocked get() = editBusy || draggingSelect
     private fun selected(target: LineTarget) = selectionDrag?.contains(target) ?: (target in selectedTargets)
-    private data class EditSnapshot(
-        val offsetMs: Long,
-        val voiceEdits: Map<Int, LyricsVoiceEdit.VoiceTag>,
-        val bgVoiceEdits: Map<Int, LyricsVoiceEdit.VoiceTag>,
-    )
+    private var restoringDraft = false
+    private var askDiscard by mutableStateOf(false)
+    private fun snapshot() = EditSnapshot(offsetMs, voiceEdits, bgVoiceEdits)
     private var offsetMs by mutableLongStateOf(0L)
     private data class OffsetRequest(val value: Long, val file: String, val edits: EditSnapshot)
     private var offsetRequest by mutableStateOf<OffsetRequest?>(null)
@@ -339,9 +342,15 @@ class LyricsPreviewActivity : ComponentActivity() {
         prepareWindow(this, look)
         tree = Uri.parse(intent.getStringExtra("tree") ?: "")
         audioId = intent.getStringExtra("audio") ?: ""
+        if (!DocumentsContract.isTreeUri(tree) || audioId.isEmpty()) {
+            toast("Couldn't locate this song. Reopen it from the library.")
+            finish()
+            return
+        }
         lyricsId = intent.getStringExtra("lyrics") ?: ""
         dirId = intent.getStringExtra("dir")
         lyricsName = intent.getStringExtra("lyricsName") ?: ""
+        restoringDraft = savedInstanceState?.containsKey("draftV1") == true
         follow = intent.getBooleanExtra("follow", false)
         if (follow) {
             followed = NowPlaying.current
@@ -401,7 +410,10 @@ class LyricsPreviewActivity : ComponentActivity() {
                     return@post
                 }
                 showLines(info)
+                restoreDraft(savedInstanceState, info)
+                restoringDraft = false
                 lyricsReady = true
+                flushPendingPlayerChange()
                 if (!info.hasFile && info.text != null) {
                     Job.tracksSnapshot().firstOrNull { it.tree == tree && it.docId == audioId }?.let { tr ->
                         if (!tr.embeddedChecked || tr.embeddedFacts == null) {
@@ -458,7 +470,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         // frente, por cima do player. A troca fica para quando a tela voltar ([onResume])
         if (!resumedNow) { playerChangedWhileAway = true; return }
         // Com alterações pendentes para salvar (vozes ou timing), segura a troca até salvar ou descartar
-        if (hasPendingEdits) { pendingPlayerChange = np; return }
+        if (hasPendingEdits || saving || restoringDraft) { pendingPlayerChange = np; return }
         pendingPlayerChange = null
         val t = NowPlaying.match(np, Job.tracksSnapshot())
         // Mesmo arquivo (ex.: o player só completou duração/álbum): atualiza a referência sem reabrir
@@ -525,6 +537,8 @@ class LyricsPreviewActivity : ComponentActivity() {
             try { LyricsVoiceEdit.readTags(shiftName, text, lines) } catch (_: Exception) { emptyList() }
         } else emptyList()
         val models = lines.map { LineModel.of(it) }
+        val fingerprint = if (text != null && shiftName != null)
+            java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()) else null
         val selection = EditorSelection(models)
         val karaoke = KaraokeTimeline(lines, shiftName == "x.lrc")
         val embeddedFacts = if (!hasFile && text != null) TrackInfoReader.embeddedFacts(text) else null
@@ -675,7 +689,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     private fun pushUndoSnapshot() {
-        undoStack = undoStack + EditSnapshot(offsetMs, voiceEdits, bgVoiceEdits)
+        undoStack = undoStack.pushEdit(snapshot())
     }
 
     private fun applyVoiceTag(tag: LyricsVoiceEdit.VoiceTag) {
@@ -746,9 +760,10 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     private fun handleBack() {
-        // Fora do editor: volta imediatamente para a home (sem diálogo); dentro do editor: fecha o editor e limpa seleção
         if (dockReportCat != null) dockReportCat = null
         else if (voiceEditorOpen) closeVoiceEditor()
+        else if (saving) toast("Wait for the lyrics to finish saving.")
+        else if (hasPendingEdits) askDiscard = true
         else finish()
     }
 
@@ -868,16 +883,13 @@ class LyricsPreviewActivity : ComponentActivity() {
                     out = if (format == "x.ttml") AppMark.markVoicesEditedTtml(out) else AppMark.markVoicesEditedLrc(out)
                 }
                 if (ms != 0L) {
-                    if (!lrc) {
-                        // Quadros, ticks e SMPTE precisam da normalização antes do deslocamento.
-                        out = try { LyricsShift.shift(format, out, ms) } catch (e: Exception) {
-                            if (format == "x.ttml") LyricsShift.shift(format, com.vidal.ttmldownloader.lyrics.TtmlPrep.prepare(out), ms) else throw e
-                        }
-                    }
+                    if (!lrc) out = LyricsShift.shiftTtml(out, ms)
                     out = if (format == "x.ttml") AppMark.markTimingEditedTtml(out) else AppMark.markTimingEditedLrc(out)
                 }
                 // Reabre em memória antes de substituir o original, fora da thread da interface.
+                if (!lrc) LyricsVoiceEdit.validateTtml(out)
                 val parsed = LyricsTimeline.parseText(fileName, out)
+                check(previous.lines.isEmpty() || parsed.isNotEmpty()) { "The edited lyrics could not be read." }
                 val prepared = Loaded(true, out, previous.isTtml, false, previous.format, parsed, format, encoding)
                 facts = if (previous.isTtml) TrackInfoReader.ttmlFacts(out)
                     else TrackInfoReader.lrcFacts(out, fileName, LyricsTimeline.syncOf(parsed))
@@ -885,6 +897,12 @@ class LyricsPreviewActivity : ComponentActivity() {
                 val bytes = checkNotNull(encoding) {
                     "Could not preserve the original character encoding."
                 }.encode(out)
+                // A edição pode ter ficado aberta enquanto outro aplicativo alterava o arquivo.
+                val uri = DocumentsContract.buildDocumentUriUsingTree(tree, curLyricsId)
+                val original = appResolver.openInputStream(uri)?.use { it.readBytes() }
+                check(original != null && encoding.matches(text, original)) {
+                    "The original file changed or can't be verified. Reopen the lyrics before saving."
+                }
                 newId = SafeWrite.write(appResolver, tree, dir, fileName, bytes, curLyricsId)
                 saved = prepared
             } catch (e: OffsetConfirmation) {
@@ -1144,9 +1162,37 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- ciclo de vida
 
-    /** A tela está na frente; o player trocou de música com ela em segundo plano. */
+    /** O player pode trocar de música enquanto o editor estiver em segundo plano. */
     private var resumedNow = false
     private var playerChangedWhileAway = false
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (!hasPendingEdits && !voiceEditorOpen) return
+        val fingerprint = loaded?.fingerprint ?: return
+        val draft = EditorDraft(snapshot(), undoStack, selectedTargets).encode() ?: return
+        outState.putString("draftId", lyricsId)
+        outState.putByteArray("draftSource", fingerprint)
+        outState.putBoolean("editorOpen", voiceEditorOpen)
+        outState.putIntArray("draftV1", draft)
+    }
+
+    private fun restoreDraft(state: Bundle?, info: Loaded) {
+        val data = state?.getIntArray("draftV1") ?: return
+        if (lyricsId != state.getString("draftId") || info.fingerprint == null ||
+            !info.fingerprint.contentEquals(state.getByteArray("draftSource"))) {
+            toast("The lyrics changed. Previous edits weren't applied.")
+            return
+        }
+        val draft = EditorDraft.decode(data, info.selection) ?: return
+        voiceEditorOpen = state.getBoolean("editorOpen")
+        selectedTargets = draft.selected
+        undoStack = draft.history
+        offsetMs = draft.current.offsetMs
+        voiceEdits = draft.current.voiceEdits
+        bgVoiceEdits = draft.current.bgVoiceEdits
+        models = buildModels()
+    }
 
     override fun onResume() {
         super.onResume()
@@ -1215,25 +1261,40 @@ class LyricsPreviewActivity : ComponentActivity() {
                 }
             }
         }
-        val editProgress by animateFloatAsState(
+        val editProgress = animateFloatAsState(
             targetValue = if (voiceEditorOpen) 1f else 0f,
             animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
             label = "voice editor progress",
         )
-        val p = editProgress.coerceIn(0f, 1f)
-        BackHandler(enabled = dockReportCat != null) { dockReportCat = null }
-        // Fora do editor, o botão Voltar sempre sai direto para a tela inicial (sem diálogo)
-        BackHandler(enabled = voiceEditorOpen) {
-            handleBack()
-        }
-        var controlsRootTop by remember { mutableFloatStateOf(0f) }
-        Box(Modifier.fillMaxSize().background(surfaces.screen)) {
-            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        val p = editProgress.value.coerceIn(0f, 1f)
+        BackHandler(enabled = dockReportCat != null || voiceEditorOpen || hasPendingEdits || saving) { handleBack() }
+        if (askDiscard) ConfirmDialog(
+            title = "Discard changes?",
+            text = "Your voice and timing changes haven't been saved.",
+            confirm = "Discard",
+            onConfirm = { finish() },
+            onDismiss = { askDiscard = false },
+        )
+        // Em paisagem baixa o cartão de edição pode cobrir a lista inteira.
+        // Mantenha a mesma LazyColumn e reserve uma faixa lateral só enquanto o editor estiver aberto.
+        val config = LocalConfiguration.current
+        val split = (voiceEditorOpen || p > 0f) && config.screenWidthDp >= 600 &&
+            config.screenWidthDp > config.screenHeightDp && config.screenHeightDp < 560
+        val controlsRootTop = remember(split) { mutableFloatStateOf(0f) }
+        val insets = if (split) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            else Modifier
+        BoxWithConstraints(Modifier.fillMaxSize().background(surfaces.screen).then(insets)) {
+            val panel = if (split) minOf(maxWidth * 0.48f, 440.dp) else 0.dp
+            val listInsets = if (split) Modifier.padding(end = panel).navigationBarsPadding() else Modifier
+            Column(Modifier.fillMaxSize().then(listInsets).statusBarsPadding()) {
                 TopBar()
-                TitleBlock(p)
-                Lyrics(Modifier.weight(1f), p, controlsRootTop)
+                if (!split || this@BoxWithConstraints.maxHeight >= 350.dp) TitleBlock(p)
+                Lyrics(Modifier.weight(1f), editProgress, controlsRootTop)
             }
-            Controls(Modifier.align(Alignment.BottomCenter), p) { controlsRootTop = it }
+            val controls = if (split) Modifier.align(Alignment.BottomEnd).width(panel)
+                .statusBarsPadding().verticalScroll(rememberScrollState())
+            else Modifier.align(Alignment.BottomCenter)
+            Controls(controls, p) { if (!split) controlsRootTop.floatValue = it }
         }
         offsetRequest?.let { request ->
             ConfirmDialog(
@@ -1680,7 +1741,7 @@ class LyricsPreviewActivity : ComponentActivity() {
      * topo por cima dos controles.
      */
     @Composable
-    private fun Lyrics(modifier: Modifier, editProgress: Float, controlsRootTop: Float) {
+    private fun Lyrics(modifier: Modifier, editProgress: State<Float>, controlsRootTop: State<Float>) {
         val list = rememberLazyListState()
         val density = LocalDensity.current
         val view = LocalView.current
@@ -1694,7 +1755,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
         var listRootTop by remember { mutableFloatStateOf(0f) }
         var listHeight by remember { mutableFloatStateOf(0f) }
-        val curControlsTop by rememberUpdatedState(controlsRootTop)
+        val curControlsTop by controlsRootTop
         val editLocked by rememberUpdatedState(editBusy)
 
         // Detecta rolagem manual do usuário (ignora rolagem automática da letra) para desligar Follow
@@ -1785,7 +1846,7 @@ class LyricsPreviewActivity : ComponentActivity() {
 
         // Multitoque no editor: segurar com o dedo 1 seleciona/arrasta faixa; dedo 2 rola a lista ao mesmo tempo
         val dragSelectMod = if (voiceEditorOpen && !editBusy && order != null) {
-            Modifier.pointerInput(order) {
+            Modifier.pointerInput(order, controlsRootTop) {
                 val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                 val touchSlop = viewConfiguration.touchSlop
                 awaitPointerEventScope {
@@ -1842,10 +1903,14 @@ class LyricsPreviewActivity : ComponentActivity() {
                             var previous = withFrameNanos { it }
                             while (isActive && selectionDrag === range) {
                                 val now = withFrameNanos { it }
+                                if (selectionDrag !== range) break
                                 val dt = ((now - previous) / 1e9f).coerceIn(0f, 0.05f)
                                 previous = now
                                 val scale = density.density
-                                val bottom = (visibleBottom() - listRootTop) / scale
+                                // Com painel lateral a lista termina na barra do sistema.
+                                // Reserve uma faixa interna para não exigir um gesto de navegação.
+                                val inset = if (curControlsTop > 0f) 0f else 32f
+                                val bottom = (visibleBottom() - listRootTop) / scale - inset
                                 val delta = if (secondaryActive || secondaryDelta != 0f) secondaryDelta
                                     else edgeSpeed(primaryY / scale, bottom) * scale * dt
                                 secondaryDelta = 0f
@@ -1860,6 +1925,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val primary = event.changes.firstOrNull { it.id == primaryId } ?: break
+                                if (primary.isConsumed || selectionDrag !== range) break
                                 primary.consume()
                                 primaryY = primary.position.y
                                 if (!primary.pressed) {
@@ -1891,7 +1957,6 @@ class LyricsPreviewActivity : ComponentActivity() {
         BoxWithConstraints(modifier.fillMaxWidth()) {
             val rowInnerW = (maxWidth - 32.dp).coerceAtLeast(160.dp)
             val zoomRoom = if (animate) (rowInnerW * (1f - 1f / ZOOM)) else 0.dp
-            val editorScale = ((rowInnerW.value - 34f * editProgress) / rowInnerW.value).coerceIn(0.75f, 1f)
             LazyColumn(
                 state = list,
                 userScrollEnabled = !draggingSelect,
@@ -1933,7 +1998,6 @@ class LyricsPreviewActivity : ComponentActivity() {
                             rowInnerW = rowInnerW,
                             zoomRoom = zoomRoom,
                             editProgress = editProgress,
-                            editorScale = editorScale,
                             isMainSelected = voiceEditorOpen && mainSelected,
                             isBgSelected = voiceEditorOpen && bgSelected,
                             mainTag = effectiveTag(i),
@@ -2027,8 +2091,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         m: LineModel,
         rowInnerW: androidx.compose.ui.unit.Dp,
         zoomRoom: androidx.compose.ui.unit.Dp,
-        editProgress: Float,
-        editorScale: Float,
+        editProgress: State<Float>,
         isMainSelected: Boolean,
         isBgSelected: Boolean,
         mainTag: LyricsVoiceEdit.VoiceTag,
@@ -2084,9 +2147,12 @@ class LyricsPreviewActivity : ComponentActivity() {
         // Tamanho fixo de texto: a redução no editor usa escala na GPU sem refazer quebras de linha (zero flick)
         val baseSp = 22f
         val style = MaterialTheme.typography.headlineSmall.copy(fontSize = baseSp.sp, fontWeight = FontWeight.Bold, lineHeight = 1.3.em)
-        val tagWidth = 26.dp * editProgress
-        val tagGap = 8.dp * editProgress
-        val showTag = editProgress > 0f
+        // A animação altera medidas e camadas, sem recompor cada palavra a cada quadro.
+        val showTag by remember(editProgress) { derivedStateOf { editProgress.value > 0f } }
+        val tagGap = Modifier.layout { measurable, constraints ->
+            val child = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+            layout((8.dp.toPx() * editProgress.value).roundToInt(), 0) { child.place(0, 0) }
+        }
         val fullBodyMaxPx = with(density) { rowInnerW.roundToPx() }
 
         // Mesma árvore estável dentro e fora do Voice editor (sem trocar ramos = sem flick!)
@@ -2124,9 +2190,18 @@ class LyricsPreviewActivity : ComponentActivity() {
                         }
                     }
                     .clip(RoundedCornerShape(16.dp))
-                    .background(if (selAlpha > 0.001f) surfaces.selection.copy(alpha = selAlpha) else Color.Transparent)
+                    .drawWithContent {
+                        if (selAlpha > 0.001f) drawRect(surfaces.selection.copy(alpha = selAlpha))
+                        drawContent()
+                    }
                     .then(clickMod)
-                    .padding(horizontal = 8.dp, vertical = vPad),
+                    .padding(horizontal = 8.dp)
+                    .layout { measurable, constraints ->
+                        val pad = if (vPad == 8.dp) vPad.roundToPx()
+                            else lerp(vPad, 8.dp, editProgress.value).roundToPx()
+                        val child = measurable.measure(constraints)
+                        layout(child.width, child.height + 2 * pad) { child.place(0, pad) }
+                    },
                 horizontalArrangement = if (side == LyricsTimeline.Side.CENTER) Arrangement.Center else Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2135,8 +2210,11 @@ class LyricsPreviewActivity : ComponentActivity() {
                     if (showTag) {
                         Box(
                             Modifier
-                                .width(tagWidth)
-                                .height(26.dp * editProgress),
+                                .layout { measurable, constraints ->
+                                    val child = measurable.measure(constraints)
+                                    val size = (26.dp.toPx() * editProgress.value).roundToInt()
+                                    layout(size, size) { child.place((size - child.width) / 2, (size - child.height) / 2) }
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             VoiceTagCircle(
@@ -2150,9 +2228,9 @@ class LyricsPreviewActivity : ComponentActivity() {
                                 modifier = Modifier
                                     .requiredSize(26.dp)
                                     .graphicsLayer {
-                                        scaleX = editProgress
-                                        scaleY = editProgress
-                                        alpha = editProgress
+                                        scaleX = editProgress.value
+                                        scaleY = editProgress.value
+                                        alpha = editProgress.value
                                     },
                             )
                         }
@@ -2170,6 +2248,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         val p = measurable.measure(
                             constraints.copy(minWidth = minW, maxWidth = fullBodyMaxPx),
                         )
+                        val editorScale = (1f - 34f * editProgress.value / rowInnerW.value).coerceIn(0.75f, 1f)
                         val scaledW = (p.width * editorScale).roundToInt().coerceAtMost(constraints.maxWidth)
                         val scaledH = (p.height * editorScale).roundToInt()
                         layout(scaledW, scaledH) {
@@ -2186,12 +2265,12 @@ class LyricsPreviewActivity : ComponentActivity() {
                 when (side) {
                     LyricsTimeline.Side.RIGHT -> {
                         body(scaledMod, fillWidth)
-                        if (showTag) Spacer(Modifier.width(tagGap))
+                        if (showTag) Spacer(tagGap)
                         TagSlot()
                     }
                     LyricsTimeline.Side.CENTER, LyricsTimeline.Side.LEFT -> {
                         TagSlot()
-                        if (showTag) Spacer(Modifier.width(tagGap))
+                        if (showTag) Spacer(tagGap)
                         body(scaledMod, fillWidth)
                     }
                 }
@@ -2227,7 +2306,10 @@ class LyricsPreviewActivity : ComponentActivity() {
             }
             if (mainPart != null && bgPart != null) {
                 // No Voice editor, mantém entre vocal principal e bg o mesmo respiro (4dp) que há entre linhas separadas (v1/v2)
-                Spacer(Modifier.height(4.dp * editProgress))
+                Spacer(Modifier.layout { measurable, constraints ->
+                    val child = measurable.measure(constraints)
+                    layout(0, (4.dp.toPx() * editProgress.value).roundToInt()) { child.place(0, 0) }
+                })
             }
             if (bgPart != null) {
                 val standaloneBg = mainPart == null
@@ -2241,7 +2323,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     selected = rowSelected,
                     side = bgPart.side,
                     tag = rowTag,
-                    vPad = lerp(6.dp, 8.dp, editProgress),
+                    vPad = 6.dp,
                 ) { mod, fillW ->
                     Column(mod) {
                         KaraokeText(i, bgPart, bgStyle, base, if (fillNow) colors.primary else null, dim = !bgIsPromoted, fillWidth = fillW)
@@ -2330,7 +2412,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 modifier = Modifier.align(Alignment.End),
             ) {
                 Row(
-                    Modifier.padding(bottom = 8.dp),
+                    Modifier.padding(bottom = 8.dp).horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AnimatedVisibility(

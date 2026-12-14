@@ -28,9 +28,8 @@ object LyricsVoiceEdit {
 
     /** Lê a tag atual de cada linha na mesma ordem de [LyricsTimeline.parseText]. */
     fun readTags(name: String, text: String, lines: List<LyricsTimeline.Line>? = null): List<VoiceTag> {
-        val ttml = name.endsWith(".ttml", true) || name.endsWith(".xml", true) || LyricsTimeline.looksTtml(text)
         return (lines ?: LyricsTimeline.parseText(name, text)).map { line ->
-            if (ttml && line.text.isEmpty() && line.bgText.isNotEmpty()) VoiceTag.BG
+            if (line.text.isEmpty() && line.bgText.isNotEmpty()) VoiceTag.BG
             else line.identity?.tag ?: VoiceTag.NONE
         }
     }
@@ -51,6 +50,15 @@ object LyricsVoiceEdit {
     }
 
     // ---------------------------------------------------------------- TTML
+
+    /** O leitor de letras tolera XML incompleto. Antes de gravar, exija XML bem formado. */
+    internal fun validateTtml(text: String) {
+        check("<!DOCTYPE" !in text) { "Editing TTML with a document type declaration is unsupported." }
+        val parser = javax.xml.parsers.SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser()
+        val source = org.xml.sax.InputSource(java.io.StringReader(text.removePrefix("\uFEFF")))
+        parser.parse(source, org.xml.sax.helpers.DefaultHandler())
+        check(!LyricsFormat.ttmlUnknown(text)) { "The edited TTML has unreadable timing." }
+    }
 
     private val DURATION = Regex("""\s+dur\s*=""")
     private val BEGIN = Regex("""\s+begin\s*=\s*(?:"([^"]+)"|'([^']+)')""")
@@ -515,11 +523,11 @@ object LyricsVoiceEdit {
         var parent: LrcEntry? = null
         for ((i, entry) in doc.timeline.withIndex()) {
             val tag = edits[i]
-            val bgTag = bgEdits[i]
+            val bgTag = if (entry.text.isEmpty()) tag else bgEdits[i]
             if (bgTag != null && bgTag != VoiceTag.BG && entry.backing.isNotEmpty()) {
                 promotions[entry] = bgTag
             }
-            if (entry.text.isEmpty() && entry.backing.isEmpty()) continue
+            if (entry.text.isEmpty()) continue
             // O pai é a linha cantada anterior na tela, que pode estar em outra linha física.
             if (tag == VoiceTag.BG && parent != null) {
                 check(entry.translation == null) { "A background vocal can't keep its own translation in LRC." }
@@ -553,9 +561,14 @@ object LyricsVoiceEdit {
                 val stamp = first?.let { "[" + it.value.drop(1).dropLast(1) + "]" } ?: e.stamp.orEmpty()
                 val start = firstMs?.let { Lrc.audible(it, doc.offset) } ?: e.start
                 val voice = LyricsVoice.prefix(tag)
-                output += stamp + Lrc.withVoice(voice, inner)
-                expected += Occurrence(start, voice,
-                    Vocal(bg.text, bg.words.map { it.copy(background = false) }), null, emptyList())
+                // Sem prefixo, duas linhas com a mesma marca parecem uma tradução.
+                // A marca de palavra explícita distingue o vocal sem inventar um atraso.
+                val mark = if (voice == null && first == null && stamp.isNotEmpty() && e.text.isNotEmpty())
+                    "<${stamp.drop(1).dropLast(1)}>" else ""
+                output += stamp + Lrc.withVoice(voice, mark + inner)
+                val words = if (mark.isEmpty()) bg.words.map { it.copy(background = false) }
+                    else listOf(Word(bg.text, checkNotNull(start), null, false, false))
+                expected += Occurrence(start, voice, Vocal(bg.text, words), null, emptyList())
             }
         }
 
