@@ -115,7 +115,9 @@ object Job {
      * Baixa de novo a letra de [t] e troca a que ela tem (botão de download ou Clean download da tela
      * de letra), mesmo com "Download and replace" desligado; o backup segue a opção de Settings.
      */
-    fun startReplace(ctx: android.content.Context, t: Track, clean: Boolean = false) {
+    internal fun startReplace(ctx: android.content.Context, t: Track, clean: Boolean = false): PreviewWrites {
+        val writes = PreviewWrites()
+        previewWrites = writes
         only = setOf(t.key)
         fixing = false
         forceReplace = true
@@ -132,7 +134,12 @@ object Job {
         paused = false; Net.blocked = false
         finished = false; done = 0; total = 1; counts = Counts()
         notifyProgress()
+        return writes
     }
+
+    @Volatile internal var previewWrites: PreviewWrites? = null
+        private set
+
     /** A rodada é o "Fix censored words" (troca os asteriscos), não um download. */
     @Volatile var fixing = false
     /** Músicas puladas no download por já terem letra (para o relatório). */

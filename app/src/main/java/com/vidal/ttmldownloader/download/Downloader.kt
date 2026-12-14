@@ -13,6 +13,7 @@ import com.vidal.ttmldownloader.lyrics.Censor
 import com.vidal.ttmldownloader.lyrics.LrcInfo
 import com.vidal.ttmldownloader.lyrics.LyricsConvert
 import com.vidal.ttmldownloader.lyrics.LyricsMerge
+import com.vidal.ttmldownloader.lyrics.LyricsText
 import com.vidal.ttmldownloader.lyrics.LyricsTimeline
 import com.vidal.ttmldownloader.lyrics.Sync
 import com.vidal.ttmldownloader.lyrics.TtmlInfo
@@ -62,6 +63,7 @@ class Downloader(private val ctx: Context) {
      * - [DownloadMode.CLEAN]: substitui com a letra crua da fonte, sem scripts de correção além de Standard/Apple Music.
      */
     private val mode = Job.mode
+    private val previewWrites = if (Job.quiet) Job.previewWrites else null
     private val clean = mode == DownloadMode.CLEAN
     private val smart = !clean
     private val force = mode == DownloadMode.SMART_REPLACE || mode == DownloadMode.CLEAN || Job.forceReplace || prefs.getBoolean("force", false)
@@ -111,7 +113,7 @@ class Downloader(private val ctx: Context) {
     private class Stopped : RuntimeException("stopped")
 
     /** Erro ao ler ou gravar um arquivo do aparelho (não é queda de rede: não espera a rede nem tenta de novo). */
-    private class LocalError(message: String, cause: Throwable) : RuntimeException(message, cause)
+    private class LocalError(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
     /**
      * Passa por [list] uma música por vez, com pausa: se a pausa interromper uma música, os
@@ -270,17 +272,22 @@ class Downloader(private val ctx: Context) {
      * Grava no lugar a letra atual corrigida pela descensura, com a marca "Words fixed" (pill
      * "Uncensored") e sem a marca "by app": a letra em vigor continua a mesma.
      */
-    private fun writeFixed(t: Track, isTtml: Boolean, fixed: Fixed) {
+    private fun writeFixed(t: Track, isTtml: Boolean, fixed: Fixed, encoding: LyricsText.Encoding) {
         val id = (if (isTtml) t.ttmlId else t.lrcId) ?: return
         val name = if (isTtml) t.ttmlFile else t.lrcFile
         val out = if (isTtml) AppMark.markWordsFixedTtml(fixed.text) else AppMark.markWordsFixedLrc(fixed.text)
+        // Valida antes de mover o original para a pasta de backup.
+        val bytes = try { encoding.encode(out) } catch (e: IllegalStateException) {
+            throw LocalError("Couldn't save $name (${e.message})", e)
+        }
         val backed = backupOld(t, includeTtml = isTtml, includeLrc = !isTtml)
         val newId = try {
-            writeSafely(t, name, out.toByteArray(Charsets.UTF_8), if (backed.isEmpty()) id else null)
+            writeSafely(t, name, bytes, if (backed.isEmpty()) id else null)
         } catch (e: Exception) {
             restoreBackup(t, backed)
             throw e
         }
+        previewWrites?.corrected(id, newId, name)
         if (isTtml) {
             t.ttmlId = newId
             if (name != t.base + ".ttml") t.ttmlName = name
@@ -307,12 +314,19 @@ class Downloader(private val ctx: Context) {
         var onLrclib = false
         for (isTtml in listOf(true, false)) {
             val id = fixableId(t, isTtml) ?: continue
-            val text = readDecoded(t, id) ?: continue
+            val bytes = readBytes(t, id) ?: continue
+            val original = LyricsText.read(bytes)
+            val text = original.text
             if (censoredIn(text, isTtml) == 0) continue
             val f = finalUncensor(t, text, isTtml, currentLyricsSources(t, except = isTtml) + downloaded, lib, strictNet)
             onLrclib = onLrclib || f.onLrclib
             censored += f.censored
-            if (f.replaced > 0) { writeFixed(t, isTtml, f); replaced += f.replaced }
+            if (f.replaced > 0) {
+                val encoding = original.encodingForEdit(bytes)
+                    ?: throw LocalError("Could not preserve the original character encoding.")
+                writeFixed(t, isTtml, f, encoding)
+                replaced += f.replaced
+            }
         }
         return (if (replaced > 0) ", fixed $replaced of $censored censored words" else "") to onLrclib
     }
@@ -789,6 +803,7 @@ class Downloader(private val ctx: Context) {
                 restoreBackup(t, backed)
                 throw e
             }
+            previewWrites?.replaced(newId, t.base + ".ttml")
             t.ttmlId = newId
             if (backed.none { it.isTtml }) deleteOld(t, prevAltTtmlId, oldTtmlName)
             // A sincronia da letra gravada já é conhecida: marca sem ler o arquivo de novo
@@ -808,6 +823,7 @@ class Downloader(private val ctx: Context) {
                 restoreBackup(t, backed)
                 throw e
             }
+            previewWrites?.replaced(newId, t.base + ".lrc")
             t.lrcId = newId
             if (backed.none { !it.isTtml }) deleteOld(t, prevAltLrcId, oldLrcName)
             t.lrcFacts = TrackInfoReader.lrcFacts(out)
@@ -1066,8 +1082,10 @@ class Downloader(private val ctx: Context) {
     } catch (_: Exception) { null }
 
     /** Texto de um arquivo de letra em qualquer codificação que o app lê (UTF-16, Latin-1, GBK…). */
-    private fun readDecoded(t: Track, id: String): String? = try {
-        resolver.openInputStream(doc(t, id))?.use { com.vidal.ttmldownloader.lyrics.LyricsText.decode(it.readBytes()) }
+    private fun readDecoded(t: Track, id: String): String? = readBytes(t, id)?.let { LyricsText.decode(it) }
+
+    private fun readBytes(t: Track, id: String): ByteArray? = try {
+        resolver.openInputStream(doc(t, id))?.use { it.readBytes() }
     } catch (_: Exception) { null }
 
     /** Grava pelo [SafeWrite], na pasta da música. Devolve o id do arquivo novo. */

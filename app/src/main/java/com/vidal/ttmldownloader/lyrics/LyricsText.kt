@@ -150,7 +150,10 @@ object LyricsText {
         fun matches(text: String, original: ByteArray) = bytes(text).contentEquals(original)
     }
 
-    internal class Decoded(val text: String, val encoding: Encoding)
+    internal class Decoded(val text: String, val encoding: Encoding) {
+        /** Rejeita edições se a decodificação perdeu bytes do arquivo original. */
+        fun encodingForEdit(original: ByteArray) = encoding.takeIf { it.matches(text, original) }
+    }
 
     fun decode(b: ByteArray, keepUtf8Bom: Boolean = false) = read(b, keepUtf8Bom).text
 

@@ -31,14 +31,15 @@ object AppMark {
 
     private fun insertTtmlComment(text: String, comment: String): String {
         if (comment in text) return text
-        if (comment != TTML_COMMENT && inTtml(text)) return text.replaceFirst(TTML_COMMENT, "$TTML_COMMENT\n$comment")
+        val nl = LyricsText.lineEnding(text)
+        if (comment != TTML_COMMENT && inTtml(text)) return text.replaceFirst(TTML_COMMENT, "$TTML_COMMENT$nl$comment")
         val bom = if (text.startsWith("\uFEFF")) "\uFEFF" else ""
         val body = text.removePrefix("\uFEFF")
         if (body.startsWith("<?xml")) {
             val end = body.indexOf("?>")
-            if (end >= 0) return bom + body.substring(0, end + 2) + "\n" + comment + body.substring(end + 2)
+            if (end >= 0) return bom + body.substring(0, end + 2) + nl + comment + body.substring(end + 2)
         }
-        return "$bom$comment\n$body"
+        return "$bom$comment$nl$body"
     }
 
     private fun insertLrcTag(text: String, regex: Regex, tag: String): String {

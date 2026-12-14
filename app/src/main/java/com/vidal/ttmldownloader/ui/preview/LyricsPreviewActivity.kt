@@ -102,6 +102,7 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.Job
+import com.vidal.ttmldownloader.download.PreviewWrites
 import com.vidal.ttmldownloader.info.TrackInfoReader
 import com.vidal.ttmldownloader.lyrics.AppMark
 import com.vidal.ttmldownloader.lyrics.KaraokeTimeline
@@ -112,7 +113,6 @@ import com.vidal.ttmldownloader.lyrics.LyricsText
 import com.vidal.ttmldownloader.lyrics.LyricsTimeline
 import com.vidal.ttmldownloader.lyrics.LyricsVoiceEdit
 import com.vidal.ttmldownloader.lyrics.LyricsVoice
-import com.vidal.ttmldownloader.model.State
 import com.vidal.ttmldownloader.model.Track
 import com.vidal.ttmldownloader.nowplaying.LocalPlayback
 import com.vidal.ttmldownloader.nowplaying.NowPlaying
@@ -275,6 +275,9 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var dlProgress by mutableFloatStateOf(0.06f)
     private var dlWaving by mutableStateOf(true)
     private var dlTrack: Track? = null
+    private var dlWrites: PreviewWrites? = null
+    private var reloading by mutableStateOf(false)
+    private val editBusy get() = saving || deleting || downloading || dockDownloading || reloading
     private var dockDownloading by mutableStateOf(false)
     private var dockReport by mutableStateOf(false)
     private var dockReportCat by mutableStateOf<String?>(null)
@@ -283,11 +286,10 @@ class LyricsPreviewActivity : ComponentActivity() {
     // Letra nova entrando ([applyNew]): a lista sai com fade, troca e volta
     private class PendingSwap(
         val nextIntent: Intent? = null,
-        val lyricsId: String? = null,
-        val lyricsName: String? = null,
+        val lyricsId: String,
+        val lyricsName: String,
         val dirId: String? = null,
-        val loaded: Loaded? = null,
-        val lines: List<LyricsTimeline.Line>,
+        val loaded: Loaded,
     )
     private var swapping = false
     private var pendingSwap: PendingSwap? = null
@@ -390,23 +392,16 @@ class LyricsPreviewActivity : ComponentActivity() {
                 null
             }
             handler.post {
-                if (isDestroyed) {
+                if (isDestroyed || isFinishing) {
                     if (localPb != null) Thread { try { localPb.release() } catch (_: Exception) { } }.start()
                     return@post
                 }
-                rawText = info.rawText
-                shiftName = info.shiftName
-                animate = info.animate
-                showLines(info.lines)
-                loaded = info
-                hasFileNow = info.hasFile
-                hasLyricsNow = info.text != null
-                hasTiming = info.synced && !info.unreadable
+                showLines(info)
                 lyricsReady = true
                 if (!info.hasFile && info.text != null) {
                     Job.tracksSnapshot().firstOrNull { it.tree == tree && it.docId == audioId }?.let { tr ->
                         if (!tr.embeddedChecked || tr.embeddedFacts == null) {
-                            tr.embeddedFacts = TrackInfoReader.embeddedFacts(info.text)
+                            tr.embeddedFacts = info.embeddedFacts
                             tr.embeddedChecked = true
                             Job.notifyTrackChanged()
                         }
@@ -508,16 +503,31 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- letra
 
-    /** O que a tela precisa saber da letra aberta ([readLyrics]). */
-    private data class Loaded(
-        val hasFile: Boolean, val text: String?, val isTtml: Boolean, val synced: Boolean,
-        val words: Boolean, val unreadable: Boolean, val kind: String, val format: String,
-        val lines: List<LyricsTimeline.Line>,
-        val rawText: String? = text,
-        val shiftName: String? = null,
-        val animate: Boolean = false,
-        val encoding: LyricsText.Encoding? = null,
-    )
+    /** Preparado integralmente em segundo plano. Só a tela usa os buffers após a entrega. */
+    private class Loaded(
+        val hasFile: Boolean, val text: String?, val isTtml: Boolean, val unreadable: Boolean,
+        val format: String, val lines: List<LyricsTimeline.Line>, val shiftName: String?,
+        val encoding: LyricsText.Encoding?,
+    ) {
+        val synced = lines.any { it.startMs != null }
+        val words = lines.any { it.words.isNotEmpty() }
+        val kind = when {
+            unreadable -> "Unknown format"
+            words -> "Word"
+            synced -> "Line"
+            else -> "Plain"
+        }
+        val tags = if (text != null && shiftName != null) {
+            try { LyricsVoiceEdit.readTags(shiftName, text, lines) } catch (_: Exception) { emptyList() }
+        } else emptyList()
+        val models = lines.map { LineModel.of(it) }
+        val karaoke = KaraokeTimeline(lines, shiftName == "x.lrc")
+        val embeddedFacts = if (!hasFile && text != null) TrackInfoReader.embeddedFacts(text) else null
+        val converted = hasFile && text != null && if (isTtml) AppMark.convertedTtml(text) else AppMark.convertedLrc(text)
+        val byApp = hasFile && text != null && if (isTtml) AppMark.inTtml(text) else AppMark.inLrc(text)
+        val edited = text != null && if (isTtml) AppMark.editedTtml(text) else AppMark.editedLrc(text)
+        val wordsFixed = hasFile && text != null && if (isTtml) AppMark.wordsFixedTtml(text) else AppMark.wordsFixedLrc(text)
+    }
 
     /**
      * Lê a letra de [fileLyricsId] (o arquivo ao lado da música) ou, sem ele, a embutida no arquivo
@@ -536,7 +546,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             val editable = fileLyricsName.substringAfterLast('.').lowercase() in setOf("lrc", "elrc", "txt", "ttml", "xml")
             decoded = bytes?.let {
                 val file = LyricsText.read(it, keepUtf8Bom = editable)
-                if (editable && file.encoding.matches(file.text, it)) encoding = file.encoding
+                if (editable) encoding = file.encodingForEdit(it)
                 file.text
             }
             unreadable = bytes == null
@@ -564,35 +574,31 @@ class LyricsPreviewActivity : ComponentActivity() {
             ext == "lrc" || ext == "elrc" || (ext == "txt" && synced) -> "x.lrc"
             else -> null
         }
-        val words = parsed.any { it.words.isNotEmpty() }
-        val computedAnimate = synced && !unreadable
-        val kind = when {
-            unreadable -> "Unknown format"
-            words -> "Word"
-            synced -> "Line"
-            else -> "Plain"
-        }
         val format = if (!hasFile) "Embedded" else when (ext) { "ttml", "xml" -> "TTML"; "lrc" -> "LRC"; else -> ext.uppercase() }
-        return Loaded(hasFile, decoded, isTtml, synced, words, unreadable, kind, format, parsed, decoded, computedShift, computedAnimate, encoding)
+        return Loaded(hasFile, decoded, isTtml, unreadable, format, parsed, computedShift, encoding)
     }
 
-    /** Troca as linhas da tela e volta o destaque ao começo (depois de salvar o ajuste ou com a letra nova). */
-    private fun showLines(l: List<LyricsTimeline.Line>) {
+    /** Publica uma única versão da letra. Nenhuma leitura ou análise ocorre na interface. */
+    private fun showLines(info: Loaded) {
         swapping = false
-        lines = l
-        val tagReadName = shiftName ?: ""
-        origTags = if (rawText != null && tagReadName.isNotEmpty()) {
-            try { LyricsVoiceEdit.readTags(tagReadName, rawText!!, l) } catch (_: Exception) { emptyList() }
-        } else emptyList()
+        loaded = info
+        rawText = info.text
+        shiftName = info.shiftName
+        hasFileNow = info.hasFile
+        hasLyricsNow = info.text != null
+        hasTiming = info.synced && !info.unreadable
+        animate = hasTiming
+        lines = info.lines
+        origTags = info.tags
         voiceEdits = emptyMap()
         bgVoiceEdits = emptyMap()
         undoStack = emptyList()
         timingDragging = false
         selectedTargets = emptySet()
-        models = buildModels(l)
+        models = info.models
         current = -2
         scrollLine = -2
-        karaoke = KaraokeTimeline(l, shiftName == "x.lrc")
+        karaoke = info.karaoke
         activeLines = karaoke.activeLines
         karaokeFrame = karaoke
     }
@@ -607,11 +613,12 @@ class LyricsPreviewActivity : ComponentActivity() {
      * Monta todos os [LineModel] aplicando edições pendentes em memória; vocais de fundo (`bg`)
      * ficam sempre alinhados à esquerda (como antes).
      */
-    private fun buildModels(src: List<LyricsTimeline.Line>): List<LineModel> {
-        return src.mapIndexed { i, l ->
+    private fun buildModels(): List<LineModel> {
+        val original = loaded?.models.orEmpty()
+        if (voiceEdits.isEmpty() && bgVoiceEdits.isEmpty()) return original
+        return original.mapIndexed { i, base ->
             val tag = voiceEdits[i]
             val bgTag = bgVoiceEdits[i]
-            val base = LineModel.of(l)
             val mainSide = when {
                 tag == LyricsVoiceEdit.VoiceTag.BG -> LyricsTimeline.Side.LEFT
                 tag != null -> LyricsVoice.side(tag)
@@ -664,7 +671,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     private fun applyVoiceTag(tag: LyricsVoiceEdit.VoiceTag) {
-        if (saving || deleting || selectedTargets.isEmpty()) return
+        if (editBusy || selectedTargets.isEmpty()) return
         val nextMain = LinkedHashMap(voiceEdits)
         val nextBg = LinkedHashMap(bgVoiceEdits)
         val isLrc = shiftName == "x.lrc"
@@ -690,7 +697,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         pushUndoSnapshot()
         voiceEdits = nextMain
         bgVoiceEdits = nextBg
-        models = buildModels(lines)
+        models = buildModels()
         if (!hasPendingEdits) undoStack = emptyList()
         flushPendingPlayerChange()
         // Mantém a seleção ativa para o usuário poder testar outras tags sem selecionar de novo
@@ -698,13 +705,13 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     /** Desfaz a última alteração feita no editor (uma etapa por vez), sem limpar a seleção. */
     private fun undoLastEdit() {
-        if (saving || deleting) return
+        if (editBusy) return
         val prev = undoStack.lastOrNull() ?: return
         undoStack = undoStack.dropLast(1)
         timingDragging = false
         voiceEdits = prev.voiceEdits
         bgVoiceEdits = prev.bgVoiceEdits
-        models = buildModels(lines)
+        models = buildModels()
         if (offsetMs != prev.offsetMs) setOffset(prev.offsetMs)
         if (!hasPendingEdits) undoStack = emptyList()
         flushPendingPlayerChange()
@@ -791,7 +798,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     // ---------------------------------------------------------------- ajuste de tempo
 
     private fun nudge(by: Long) {
-        if (saving || deleting) return
+        if (editBusy) return
         val target = (offsetMs + by).coerceIn(-maxOffset, maxOffset)
         if (target == offsetMs) return
         pushUndoSnapshot()
@@ -819,8 +826,9 @@ class LyricsPreviewActivity : ComponentActivity() {
         val format = shiftName
         val fileName = lyricsName
         val curLyricsId = lyricsId
-        val encoding = loaded?.encoding
-        if ((ms == 0L && edits.isEmpty() && bgEdits.isEmpty()) || saving || deleting) return
+        val previous = loaded ?: return
+        val encoding = previous.encoding
+        if ((ms == 0L && edits.isEmpty() && bgEdits.isEmpty()) || editBusy) return
         if (!hasFileNow) { toast("Can't save embedded lyrics."); return }
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
         if (text == null || dir == null || format == null) { toast("Can't save these lyrics."); return }
@@ -830,8 +838,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         saveProgress = 0.15f
         saveWaving = true
         Thread {
-            var saved: String? = null
-            var parsed: List<LyricsTimeline.Line>? = null
+            var saved: Loaded? = null
+            var facts: Track.Facts? = null
             var newId: String? = null
             var error: String? = null
             var request: OffsetRequest? = null
@@ -853,23 +861,26 @@ class LyricsPreviewActivity : ComponentActivity() {
                     out = if (format == "x.ttml") AppMark.markTimingEditedTtml(out) else AppMark.markTimingEditedLrc(out)
                 }
                 // Reabre em memória antes de substituir o original, fora da thread da interface.
-                parsed = LyricsTimeline.parseText(fileName, out)
+                val parsed = LyricsTimeline.parseText(fileName, out)
+                val prepared = Loaded(true, out, previous.isTtml, false, previous.format, parsed, format, encoding)
+                facts = if (previous.isTtml) TrackInfoReader.ttmlFacts(out)
+                    else TrackInfoReader.lrcFacts(out, fileName, LyricsTimeline.syncOf(parsed))
                 handler.post { if (!isDestroyed) saveProgress = 0.55f }
                 val bytes = checkNotNull(encoding) {
                     "Could not preserve the original character encoding."
                 }.encode(out)
                 newId = SafeWrite.write(appResolver, tree, dir, fileName, bytes, curLyricsId)
-                saved = out
+                saved = prepared
             } catch (e: OffsetConfirmation) {
                 request = OffsetRequest(e.value, curLyricsId, EditSnapshot(ms, edits, bgEdits))
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName
             }
             handler.post {
-                val out = saved
+                val info = saved
                 val id = newId
-                val newLines = parsed
-                if (out == null || id == null || newLines == null) {
+                val savedFacts = facts
+                if (info == null || id == null || savedFacts == null) {
                     saving = false
                     saveWaving = false
                     if (request != null) {
@@ -878,9 +889,9 @@ class LyricsPreviewActivity : ComponentActivity() {
                     return@post
                 }
                 // Atualiza a lista mesmo se o usuário já tiver voltado para a home
-                updateTrackId(id, out)
+                updateTrackId(id, fileName, savedFacts)
                 appCtx.toast(if (edits.isNotEmpty() || bgEdits.isNotEmpty()) "Lyrics saved" else "Timing saved")
-                if (isDestroyed) {
+                if (isDestroyed || isFinishing || loaded !== previous || lyricsId != curLyricsId) {
                     saving = false
                     saveWaving = false
                     return@post
@@ -888,11 +899,8 @@ class LyricsPreviewActivity : ComponentActivity() {
                 saveProgress = 1f
                 saveWaving = false
                 lyricsId = id
-                rawText = out
-                loaded?.let { cur ->
-                    loaded = cur.copy(text = out, lines = newLines, rawText = out)
-                }
-                showLines(newLines)
+                intent.putExtra("lyrics", id)
+                showLines(info)
                 // Atualiza destaque imediatamente no mesmo frame para evitar flick (linhas piscando cinza)
                 offsetMs = 0L
                 update()
@@ -906,14 +914,14 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     /** O arquivo pode ganhar outro id ao ser renomeado: atualiza a música e os fatos da letra na lista. */
-    private fun updateTrackId(id: String, savedText: String) {
+    private fun updateTrackId(id: String, fileName: String, facts: Track.Facts) {
         val t = Job.tracksSnapshot().firstOrNull { it.tree == tree && it.docId == audioId } ?: return
-        if (lyricsName == t.ttmlFile) {
+        if (fileName == t.ttmlFile) {
             if (t.ttmlId != id) { val n = t.ttmlName; t.ttmlId = id; t.ttmlName = n }
-            t.ttmlFacts = TrackInfoReader.ttmlFacts(savedText)
-        } else if (lyricsName == t.lrcFile) {
+            t.ttmlFacts = facts
+        } else if (fileName == t.lrcFile) {
             if (t.lrcId != id) { val n = t.lrcName; t.lrcId = id; t.lrcName = n }
-            t.lrcFacts = TrackInfoReader.lrcFacts(savedText, t.lrcFile)
+            t.lrcFacts = facts
         }
         Job.notifyTrackChanged()
     }
@@ -921,7 +929,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     // ---------------------------------------------------------------- apagar e baixar
 
     private fun deleteLyrics() {
-        if (deleting || saving || !hasFileNow) return
+        if (editBusy || !hasFileNow) return
         deleting = true
         val appCtx = applicationContext
         val deletedId = lyricsId
@@ -966,14 +974,6 @@ class LyricsPreviewActivity : ComponentActivity() {
                     return@runOnUiThread
                 }
                 appCtx.toast("Lyrics deleted")
-                voiceEditorOpen = false
-                following = true
-                voiceEdits = emptyMap()
-                bgVoiceEdits = emptyMap()
-                undoStack = emptyList()
-                timingDragging = false
-                selectedTargets = emptySet()
-                offsetMs = 0L
                 dockReport = false
                 dockReportCat = null
                 swapping = true
@@ -983,15 +983,14 @@ class LyricsPreviewActivity : ComponentActivity() {
                     lyricsName = remName,
                     dirId = remDir,
                     loaded = fallback,
-                    lines = fallback.lines,
                 )
                 swapRequest++
-                flushPendingPlayerChange()
             }
         }.start()
     }
 
     private fun findTrackForDownload(): Track? {
+        if (editBusy || hasPendingEdits || !lyricsReady || voiceEditorOpen) return null
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return null }
         // Uma busca de músicas terminando no meio troca a lista que o download está lendo
         if (ScanJob.running) { toast("Wait for the song search to finish."); return null }
@@ -1016,7 +1015,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         dockDownloading = false
         dockReport = false
         dockReportCat = null
-        Job.startReplace(this, t, clean = clean)
+        dlWrites = Job.startReplace(this, t, clean = clean)
         dlProgress = 0.06f
         dlWaving = true
         downloading = true
@@ -1033,7 +1032,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         downloading = false
         dockReport = false
         dockReportCat = null
-        Job.startReplace(this, t, clean = clean)
+        dlWrites = Job.startReplace(this, t, clean = clean)
         dockDownloading = true
         handler.post(dlPoll)
     }
@@ -1056,6 +1055,8 @@ class LyricsPreviewActivity : ComponentActivity() {
                 handler.postDelayed(this, 100)
                 return
             }
+            val file = dlWrites?.forPreview(lyricsId)
+            dlWrites = null
             dlTrack = null
             if (downloading) {
                 dlProgress = 1f
@@ -1065,7 +1066,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             handler.postDelayed({
                 if (isDestroyed) return@postDelayed
                 val wasTopDownload = downloading
-                if (t.state == State.TTML || t.state == State.LRC) applyNew(t)
+                if (file != null && !isFinishing) applyNew(t, file)
                 dockDownloading = false
                 dockReportCat = null
                 dockReport = true
@@ -1084,10 +1085,11 @@ class LyricsPreviewActivity : ComponentActivity() {
      * SAF ainda esteja concluindo a renomeação) e troca tudo atomicamente na própria tela sem
      * fechar a Activity nem apagar a letra atual se a releitura falhar.
      */
-    private fun applyNew(t: Track) {
-        val newLyricsId = t.ttmlId ?: t.lrcId ?: ""
-        if (newLyricsId.isEmpty()) return
-        val newLyricsName = if (newLyricsId == t.ttmlId) t.ttmlFile else t.lrcFile
+    private fun applyNew(t: Track, file: PreviewWrites.File) {
+        val previous = loaded
+        val newLyricsId = file.id
+        val newLyricsName = file.name
+        reloading = true
         val newDirId = t.dirId
         val audioName = t.name
         val audio = DocumentsContract.buildDocumentUriUsingTree(tree, audioId)
@@ -1101,13 +1103,24 @@ class LyricsPreviewActivity : ComponentActivity() {
             }
             val finalInfo = info
             handler.post {
-                if (isDestroyed) return@post
-                if (finalInfo.hasFile && finalInfo.text == null && hasLyricsNow) {
+                if (isDestroyed || isFinishing) return@post
+                if (loaded !== previous || hasPendingEdits || t.docId != audioId || t.tree != tree) {
+                    reloading = false
+                    return@post
+                }
+                if (finalInfo.text == null || (finalInfo.unreadable && hasLyricsNow)) {
+                    reloading = false
+                    // A prévia antiga continua visível, mas não pode sobrescrever o download.
+                    shiftName = null
+                    hasFileNow = false
                     toast("Couldn't reload the new lyrics.")
                     return@post
                 }
                 swapping = true
-                pendingSwap = PendingSwap(intent(this@LyricsPreviewActivity, t, follow), newLyricsId, newLyricsName, newDirId, finalInfo, finalInfo.lines)
+                pendingSwap = PendingSwap(
+                    intent(this@LyricsPreviewActivity, t, follow, newLyricsId, newLyricsName),
+                    newLyricsId, newLyricsName, newDirId, finalInfo,
+                )
                 swapRequest++
             }
         }.start()
@@ -1402,7 +1415,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                         Button(
                                             // Baixando ou salvando, o botão some com fade sem ficar cinza (não desativa): só ignora o toque
                                             onClick = {
-                                                if (working || deleting || !showPrimary) Unit
+                                                if (editBusy || !showPrimary) Unit
                                                 else if (showSave) saveChanges()
                                                 else if (Job.running) toast("Wait until the download finishes, or tap Stop.")
                                                 else if (hasFileNow && !prefs.getBoolean("force", false)) askHasLyrics = true
@@ -1450,7 +1463,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                                 Spacer(Modifier.width(2.dp))
                                                 CleanDownloadButton(
                                                     onClick = {
-                                                        if (working || deleting || !showPrimary) Unit
+                                                        if (editBusy || !showPrimary) Unit
                                                         else if (Job.running) toast("Wait until the download finishes, or tap Stop.")
                                                         else { askReplaceClean = true; askReplace = true }
                                                     },
@@ -1474,7 +1487,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         ) {
                             Box(Modifier.width((48.dp + delGap) * (1f - grow)).height(48.dp).clipToBounds(), contentAlignment = Alignment.CenterEnd) {
                                 FilledTonalIconButton(
-                                    onClick = { if (working || deleting) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askDelete = true },
+                                    onClick = { if (editBusy) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askDelete = true },
                                     shapes = IconButtonDefaults.shapes(shape = CircleShape),
                                     colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = colors.errorContainer, contentColor = colors.error),
                                     modifier = Modifier.requiredSize(48.dp).alpha((1f - grow * 2f).coerceIn(0f, 1f)),
@@ -1581,7 +1594,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun Pills(info: Loaded, modifier: Modifier) {
-        val text = info.text ?: return
+        if (info.text == null) return
         val tones = LocalAppTones.current
         val colors = MaterialTheme.colorScheme
         val (container, content) = when {
@@ -1591,10 +1604,10 @@ class LyricsPreviewActivity : ComponentActivity() {
             else -> tones.warningContainer to tones.warning
         }
         // Convertida do outro formato (Settings › Lyrics type): a própria etiqueta diz
-        val converted = info.hasFile && if (info.isTtml) AppMark.convertedTtml(text) else AppMark.convertedLrc(text)
-        val byApp = info.hasFile && if (info.isTtml) AppMark.inTtml(text) else AppMark.inLrc(text)
-        val edited = if (info.isTtml) AppMark.editedTtml(text) else AppMark.editedLrc(text)
-        val wordsFixed = info.hasFile && if (info.isTtml) AppMark.wordsFixedTtml(text) else AppMark.wordsFixedLrc(text)
+        val converted = info.converted
+        val byApp = info.byApp
+        val edited = info.edited
+        val wordsFixed = info.wordsFixed
         val sync = info.kind + if (converted) "  ·  Converted to ${info.format}" else ""
         val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
         val pillHeight = with(LocalDensity.current) { pillText.lineHeight.toDp() } + 8.dp
@@ -1666,7 +1679,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         var listHeight by remember { mutableFloatStateOf(0f) }
         var draggingSelect by remember { mutableStateOf(false) }
         val curControlsTop by rememberUpdatedState(controlsRootTop)
-        val editLocked by rememberUpdatedState(saving || deleting)
+        val editLocked by rememberUpdatedState(editBusy)
 
         // Detecta rolagem manual do usuário (ignora rolagem automática da letra) para desligar Follow
         val userScrollDetector = remember {
@@ -1705,35 +1718,24 @@ class LyricsPreviewActivity : ComponentActivity() {
                 val swap = pendingSwap
                 pendingSwap = null
                 if (swap != null) {
-                    if (swap.loaded != null) {
-                        swap.nextIntent?.let { intent = it }
-                        swap.lyricsId?.let { lyricsId = it }
-                        swap.lyricsName?.let { lyricsName = it }
-                        dirId = swap.dirId
-                        val info = swap.loaded
-                        rawText = info.rawText
-                        shiftName = info.shiftName
-                        animate = info.animate
-                        loaded = info
-                        hasFileNow = info.hasFile
-                        hasLyricsNow = info.text != null
-                        hasTiming = info.synced && !info.unreadable
-                        cleanDownloadEnabled = prefs.getBoolean("smartReplace", false)
-                        voiceEditorOpen = false
-                        following = true
-                        voiceEdits = emptyMap()
-                        bgVoiceEdits = emptyMap()
-                        selectedTargets = emptySet()
-                        offsetMs = 0L
-                    }
-                    showLines(swap.lines)
+                    if (isFinishing || isDestroyed || (reloading && hasPendingEdits)) return@LaunchedEffect
+                    swap.nextIntent?.let { intent = it }
+                    lyricsId = swap.lyricsId
+                    lyricsName = swap.lyricsName
+                    dirId = swap.dirId
+                    cleanDownloadEnabled = prefs.getBoolean("smartReplace", false)
+                    voiceEditorOpen = false
+                    following = true
+                    showLines(swap.loaded)
                 }
                 setOffset(0)
+                flushPendingPlayerChange()
                 val idx = scrollLine
                 if (idx >= 0) list.scrollToItem(idx, -gap.roundToInt()) else list.scrollToItem(0)
                 listAlpha.animateTo(1f, tween(220))
             } finally {
                 swapping = false
+                reloading = false
                 deleting = false
                 withContext(NonCancellable) {
                     if (listAlpha.value < 1f) listAlpha.snapTo(1f)
@@ -1770,7 +1772,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
 
         // Multitoque no editor: segurar com o dedo 1 seleciona/arrasta faixa; dedo 2 rola a lista ao mesmo tempo
-        val dragSelectMod = if (voiceEditorOpen && !saving && !deleting) {
+        val dragSelectMod = if (voiceEditorOpen && !editBusy) {
             Modifier.pointerInput(Unit) {
                 val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                 val touchSlop = viewConfiguration.touchSlop
@@ -2128,7 +2130,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     toggleSelectTarget(lineTarget)
                                 },
-                                enabled = !saving && !deleting,
+                                enabled = !editBusy,
                                 modifier = Modifier
                                     .requiredSize(26.dp)
                                     .graphicsLayer {
@@ -2294,7 +2296,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val shownSlot = rememberLastWhile(showTopCard, if (showTopCard) bottomSlot else BottomSlot.TIMING)
 
         val view = LocalView.current
-        val editLocked = saving || deleting
+        val editLocked = editBusy
         val pillAnim = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
         val showClear = voiceEditorOpen && selectedTargets.isNotEmpty() && !dockReport && !dockDownloading
         val showFollow = hasTiming && !following && !dockReport && !dockDownloading
@@ -2774,7 +2776,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 LyricsVoiceEdit.VoiceTag.NONE,
             )
         }
-        val editLocked = saving || deleting
+        val editLocked = editBusy
         val tagScroll = rememberScrollState()
         Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 8.dp, bottom = 10.dp)) {
             if (shiftName != null) {

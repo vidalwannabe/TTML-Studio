@@ -184,8 +184,8 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         }
 
         /** .lrc e os outros formatos no lugar dele (.elrc, .srt, .vtt, .yrc, .txt): a sincronia vem da leitura completa. */
-        fun lrcFacts(text: String, name: String = "x.lrc"): Track.Facts {
-            val sync = runCatching { com.vidal.ttmldownloader.lyrics.LyricsTimeline.syncOf(com.vidal.ttmldownloader.lyrics.LyricsTimeline.parseText(name, text)) }
+        fun lrcFacts(text: String, name: String = "x.lrc", parsedSync: Sync? = null): Track.Facts {
+            val sync = parsedSync ?: runCatching { com.vidal.ttmldownloader.lyrics.LyricsTimeline.syncOf(com.vidal.ttmldownloader.lyrics.LyricsTimeline.parseText(name, text)) }
                 .getOrElse { LrcInfo.of(text).sync }
             return Track.Facts(sync, lrcCensored(text), AppMark.inLrc(text), sync == Sync.NONE && LyricsFormat.lrcUnknown(text), AppMark.convertedLrc(text), AppMark.editedLrc(text), AppMark.wordsFixedLrc(text))
         }
