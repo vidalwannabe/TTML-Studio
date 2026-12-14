@@ -446,8 +446,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
     }
 
-    internal enum class BottomSlot(val showsSong: Boolean) {
-        NONE(true), TIMING(true), DOWNLOAD(false), REPORT(false),
+    internal enum class BottomSlot {
+        NONE, TIMING, DOWNLOAD, REPORT,
     }
 
     internal val bottomSlot: BottomSlot

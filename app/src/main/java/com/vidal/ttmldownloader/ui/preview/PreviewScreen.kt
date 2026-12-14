@@ -58,11 +58,7 @@ internal fun LyricsPreviewActivity.Screen() {
         val panel = if (landscape) maxWidth / 2 else 0.dp
         val left = if (landscape) Modifier.padding(end = panel) else Modifier.statusBarsPadding()
         Column(Modifier.fillMaxSize().then(left)) {
-            if (landscape) {
-                if (bottomSlot.showsSong) {
-                    LandscapeTitle(p, editing = true, panel, this@BoxWithConstraints.maxHeight * 0.58f)
-                }
-            } else {
+            if (!landscape) {
                 TopBar()
                 TitleBlock(p)
             }

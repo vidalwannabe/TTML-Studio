@@ -85,12 +85,12 @@ internal fun LyricsPreviewActivity.LandscapePanel(modifier: Modifier, p: Float) 
                 } else {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         if (slot == LyricsPreviewActivity.BottomSlot.DOWNLOAD) {
-                            if (!dockDownloading) Box(Modifier.onlyIfFits()) { TitleBlock(1f, width) }
+                            if (!dockDownloading) Box(Modifier.onlyIfFits()) { TitleBlock(p, width, compact = true) }
                         } else {
                             val extra = loaded?.run { byApp || edited || wordsFixed || converted } == true
                             val small = compact || extra || LocalDensity.current.fontScale > 1.15f
                             Box(Modifier.verticalScroll(rememberScrollState())) {
-                                LandscapeTitle(p, editing = false, width, compact = small)
+                                TitleBlock(p, width, compact = small)
                             }
                         }
                     }

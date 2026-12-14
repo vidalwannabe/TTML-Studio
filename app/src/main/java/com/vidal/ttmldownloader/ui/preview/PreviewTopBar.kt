@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -55,7 +54,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import com.vidal.ttmldownloader.R
 import com.vidal.ttmldownloader.download.*
@@ -260,14 +258,12 @@ internal fun LyricsPreviewActivity.TopBar(landscape: Boolean = false) {
     }
 }
 
-// Cada coluna revela seu cabeçalho na mesma mola que move as etiquetas e o cartão de edição.
+// Collapse the entire header, including its padding, on the editor's animation clock.
 @Composable
-internal fun LyricsPreviewActivity.LandscapeTitle(progress: Float, editing: Boolean, width: Dp, available: Dp = Dp.Infinity, compact: Boolean = true) {
-    val fraction = if (editing) progress else 1f - progress
-    if (fraction <= 0f) return
-    val scroll = if (editing) Modifier.heightIn(max = available).verticalScroll(rememberScrollState()) else Modifier
-    Box(Modifier.fillMaxWidth().revealHeight(fraction, if (editing) 1f else -1f).then(scroll)) {
-        TitleBlock(if (compact) 1f else 0f, width)
+internal fun LyricsPreviewActivity.TitleBlock(progress: Float, panelWidth: Dp? = null, compact: Boolean = false) {
+    if (progress >= 1f) return
+    Box(Modifier.fillMaxWidth().revealHeight(1f - progress)) {
+        SongHeader(panelWidth, compact)
     }
 }
 
@@ -279,23 +275,21 @@ internal fun LyricsPreviewActivity.LandscapeTitle(progress: Float, editing: Bool
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun LyricsPreviewActivity.TitleBlock(editProgress: Float, panelWidth: Dp? = null) {
+private fun LyricsPreviewActivity.SongHeader(panelWidth: Dp?, compact: Boolean) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
     val view = LocalView.current
     val width = (panelWidth ?: LocalConfiguration.current.screenWidthDp.dp) - 32.dp
     val fullSide = LyricsPreviewActivity.COVER_DP.dp.coerceAtMost(maxOf(72.dp, width * 0.45f))
-    val compactSide = (if (panelWidth == null) 78.dp else minOf(78.dp, width * 0.28f)).coerceAtMost(fullSide)
-    val side = lerp(fullSide, compactSide, editProgress)
-    val corner = lerp(16.dp, 12.dp, editProgress)
+    val side = if (compact) minOf(78.dp, width * 0.28f, fullSide) else fullSide
+    val corner = if (compact) 12.dp else 16.dp
     val info = loaded
-    val compactText = editProgress > 0.15f || (panelWidth == null && voiceEditorOpen)
-    val titleMaxSp = (26f - 4f * editProgress).sp
+    val titleMaxSp = if (compact) 22.sp else 26.sp
     val album = intent.getStringExtra("album") ?: ""
     PreviewHeader(
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = lerp(6.dp, 2.dp, editProgress), end = 16.dp, bottom = 10.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = if (compact) 2.dp else 6.dp, end = 16.dp, bottom = 10.dp),
         cover = {
-            if (!voiceEditorOpen) Box(Modifier.size(side).clip(RoundedCornerShape(corner)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(side).clip(RoundedCornerShape(corner)), contentAlignment = Alignment.Center) {
                 Crossfade(cover, animationSpec = if (shown) tween(180) else snap(), label = "cover") { bmp ->
                     if (bmp != null) {
                         Image(bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -319,7 +313,7 @@ internal fun LyricsPreviewActivity.TitleBlock(editProgress: Float, panelWidth: D
                         lineHeight = 1.05.em,
                         platformStyle = PlatformTextStyle(includeFontPadding = false),
                     ),
-                    maxLines = if (compactText) 1 else 2,
+                    maxLines = if (compact) 1 else 2,
                     overflow = TextOverflow.Ellipsis,
                     autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = titleMaxSp, stepSize = 0.5.sp),
                     modifier = Modifier.combinedClickable(
@@ -339,11 +333,11 @@ internal fun LyricsPreviewActivity.TitleBlock(editProgress: Float, panelWidth: D
                     platformStyle = PlatformTextStyle(includeFontPadding = false),
                 ),
                 color = colors.onSurfaceVariant,
-                maxLines = if (compactText) 1 else 2,
+                maxLines = if (compact) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
         },
-        pills = { if (!voiceEditorOpen && info?.text != null) Pills(info) },
+        pills = { if (info?.text != null) Pills(info) },
     )
 }
 
