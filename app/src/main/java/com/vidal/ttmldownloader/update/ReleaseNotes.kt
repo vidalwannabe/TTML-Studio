@@ -8,6 +8,7 @@ object ReleaseNotes {
     private val NOTES = mapOf(
         "5.2" to listOf(
             "Downloads: Replace and Smart merge now work independently.",
+            "After updating, Replace is off and translation tags default to Inline.",
             "Smart merge checks all enabled sources for voices, uncensored words, translations and romanization.",
             "Choose the translation language and tag formats for translations and romanization.",
             "Copy content downloads a single song’s lyrics to the clipboard.",
