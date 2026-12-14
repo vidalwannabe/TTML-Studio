@@ -1,4 +1,4 @@
-package com.vidal.ttmldownloader.download
+package com.vidal.ttmldownloader.download.output
 
 /**
  * Gravações confirmadas de um download iniciado pela prévia. O SAF pode manter o mesmo ID.

@@ -1,6 +1,8 @@
 package com.vidal.ttmldownloader.net
 
 import org.json.JSONObject
+import com.vidal.ttmldownloader.lyrics.Alternative
+import java.net.URLEncoder
 
 /**
  * Busca letras do Apple Music via `https://api.zarz.moe/apple-music/lyrics?id=...&v=2`.
@@ -11,20 +13,23 @@ class ZarzLyrics(
     private val pace: () -> Unit = defaultPacer(),
 ) {
 
-    class Result(
+    class Result internal constructor(
         val ttml: ByteArray,
         val syncType: String?,
         val isrc: String?,
         val durationSec: Double?,
+        internal val alternatives: List<Alternative> = emptyList(),
     )
 
     /**
      * Baixa o TTML da música [trackId]. Com [syllableOnly], pede apenas `variant=syllable` (retorna
      * null se só houver linha). Devolve null em 400/404 ou resposta sem TTML válido.
      */
-    fun fetch(trackId: Long, syllableOnly: Boolean = false): Result? {
+    fun fetch(trackId: Long, syllableOnly: Boolean = false, language: String = "", script: String? = null): Result? {
         val variant = if (syllableOnly) "syllable" else "auto"
-        val url = "https://api.zarz.moe/apple-music/lyrics?id=$trackId&v=2&variant=$variant"
+        val url = "https://api.zarz.moe/apple-music/lyrics?id=$trackId&v=2&variant=$variant" +
+            (if (language.isBlank()) "" else "&lang=" + URLEncoder.encode(language, "UTF-8")) +
+            (script?.let { "&script=" + URLEncoder.encode(it, "UTF-8") } ?: "")
         val bytes = Net.get(
             url = url,
             userAgent = userAgent,
@@ -64,7 +69,23 @@ class ZarzLyrics(
             val isrc = ti?.optNonBlank("isrc")
             val ms = ti?.optLong("durationInMillis") ?: 0L
             val durationSec = if (ms > 0L) ms / 1000.0 else null
-            return Result(ttml.toByteArray(Charsets.UTF_8), syncType, isrc, durationSec)
+            val metadata = o.optJSONObject("metadata")
+            val alternatives = buildList {
+                for (kind in listOf("translations", "transliterations")) {
+                    val groups = metadata?.optJSONArray(kind) ?: continue
+                    for (i in 0 until groups.length()) {
+                        val group = groups.optJSONObject(i) ?: continue
+                        val lines = group.optJSONArray("lines") ?: continue
+                        val lang = group.optNonBlank("lang").orEmpty()
+                        for (j in 0 until lines.length()) {
+                            val line = lines.optJSONObject(j) ?: continue
+                            add(Alternative(kind == "transliterations", lang,
+                                line.optNonBlank("key") ?: continue, line.optNonBlank("text") ?: continue))
+                        }
+                    }
+                }
+            }
+            return Result(ttml.toByteArray(Charsets.UTF_8), syncType, isrc, durationSec, alternatives)
         }
     }
 }

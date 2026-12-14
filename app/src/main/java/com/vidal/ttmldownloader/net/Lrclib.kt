@@ -259,6 +259,16 @@ class Lrclib(private val userAgent: String) {
             return true
         }
 
+        private fun candidate(arr: JSONArray, i: Int, durationSec: Double, title: String?, artist: String?): Triple<JSONObject, Double, Lyrics>? {
+            val o = arr.optJSONObject(i) ?: return null
+            if (o.optBoolean("instrumental")) return null
+            if (!matchesTrack(o, title, artist)) return null
+            val diff = abs(o.optDouble("duration", -1000.0) - durationSec)
+            if (diff > 2.0) return null
+            val l = lyricsOf(o) ?: return null
+            return Triple(o, diff, l)
+        }
+
         /**
          * Escolhe o melhor resultado de um JSON do `/api/search` (até ±2 s de duração), ignorando
          * instrumentais e placeholders. Prioriza word-sync > line-sync > plain, faixas de 0,5 s de
@@ -277,12 +287,7 @@ class Lrclib(private val userAgent: String) {
             var bestRank: CandidateRank? = null
             var sawPlaceholder = false
             for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                if (o.optBoolean("instrumental")) continue
-                if (!matchesTrack(o, title, artist)) continue
-                val diff = abs(o.optDouble("duration", -1000.0) - durationSec)
-                if (diff > 2.0) continue
-                val l = lyricsOf(o) ?: continue
+                val (o, diff, l) = candidate(arr, i, durationSec, title, artist) ?: continue
                 if (placeholder(l.text, durationSec)) { sawPlaceholder = true; continue }
                 val candAlbum = o.optStringOrNull("albumName")
                 val albumMatch = if (wantAlbum != null && candAlbum != null && normAlbum(candAlbum) == wantAlbum) 1 else 0
@@ -325,12 +330,7 @@ class Lrclib(private val userAgent: String) {
             class Entry(val text: String, val censored: Int, val albumMatch: Int, val diff: Double)
             val entries = mutableListOf<Entry>()
             for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                if (o.optBoolean("instrumental")) continue
-                if (!matchesTrack(o, title, artist)) continue
-                val diff = abs(o.optDouble("duration", -1000.0) - durationSec)
-                if (diff > 2.0) continue
-                val l = lyricsOf(o) ?: continue
+                val (o, diff, l) = candidate(arr, i, durationSec, title, artist) ?: continue
                 if (placeholder(l.text, durationSec)) continue
                 val txt = l.plain ?: l.text
                 val candAlbum = o.optStringOrNull("albumName")

@@ -7,11 +7,18 @@ internal class Part(val text: String, val side: Side, val ranges: Map<Int, IntAr
 
 /** O texto integral determina o layout. Só as palavras com tempo recebem destaque. */
 internal class LineModel(val main: Part?, val bg: Part?, val extras: List<Part>, val mainIsBg: Boolean = false) {
+    // TextAlign.Center only aligns within a Text's measured width. Mixed-length
+    // secondary lines must share the same bounds as their singer.
+    fun useFullWidth(side: Side) = side != Side.CENTER || extras.isNotEmpty()
+
+    fun verticalPadding(padding: Int, height: Int, maxZoom: Float): Int =
+        if (extras.isEmpty()) padding else maxOf(padding, kotlin.math.ceil(height * (maxZoom - 1f) / 2f).toInt())
+
     companion object {
         fun of(line: LyricsTimeline.Line) = LineModel(
             part(line, false, line.text, line.side),
             part(line, true, line.bgText, Side.LEFT),
-            listOfNotNull(line.roman, line.translation).map { Part(it, line.side, emptyMap()) },
+            listOfNotNull(line.roman, line.translation).map { Part(it, if (line.text.isEmpty()) Side.LEFT else line.side, emptyMap()) },
         )
 
         private fun part(line: LyricsTimeline.Line, bg: Boolean, text: String, side: Side): Part? {

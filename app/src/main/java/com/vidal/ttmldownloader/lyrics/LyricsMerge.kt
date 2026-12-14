@@ -31,18 +31,21 @@ object LyricsMerge {
      * chamar esta função: o [Uncensor] não lê palavras de uma linha que já recebeu texto novo.
      */
     fun mergeAll(new: String, newTtml: Boolean, olds: List<Pair<String, String>>): Result {
-        val parsed = olds.mapNotNull { (name, text) ->
+        val parsed = olds.asSequence().mapNotNull { (name, text) ->
             try { LyricsTimeline.parseText(name, text).filter { it.text.isNotBlank() }.takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
         }
         var text = new
         val added = linkedSetOf<String>()
         for (lines in parsed) {
+            // Timing-only donors cannot enrich the chosen base. Avoid parsing it again.
+            if (lines.none { it.identity != null || it.bgText.isNotBlank() ||
+                    !it.translation.isNullOrBlank() || (newTtml && !it.roman.isNullOrBlank()) }) continue
             text = try { if (newTtml) intoTtml(text, lines, added) else intoLrc(text, lines, added) } catch (_: Exception) { text }
         }
         return Result(text, added.sortedBy { if (it == "singers") 0 else 1 })
     }
 
-    /** Valida a saída já convertida e mesclada antes de qualquer backup, gravação ou exclusão. */
+    /** Valida a saída já convertida e mesclada antes da gravação ou exclusão. */
     internal fun replacementRisk(out: String, ttml: Boolean, originals: List<Pair<String, String>>): String? {
         if (originals.isEmpty()) return null
         val final = LyricsTimeline.parseText(if (ttml) "x.ttml" else "x.lrc", out)
@@ -60,8 +63,8 @@ object LyricsMerge {
             for ((i, line) in main.withIndex()) {
                 val current = matched[i]
                 if (line.bgText.isNotBlank() && current?.bgText.isNullOrBlank()) return "background vocals would be lost"
-                if (!line.translation.isNullOrBlank() && current?.translation.isNullOrBlank()) return "a translation would be lost"
-                if (!line.roman.isNullOrBlank() && current?.roman.isNullOrBlank()) return "a romanization would be lost"
+                if (!line.translation.isNullOrBlank() && current?.translation.isNullOrBlank()) return "some existing lyrics would be lost"
+                if (!line.roman.isNullOrBlank() && current?.roman.isNullOrBlank()) return "some existing lyrics would be lost"
                 line.identity?.replacementRisk(current?.identity, oldTtml, ttml)?.let { return it }
             }
         }
@@ -70,9 +73,11 @@ object LyricsMerge {
 
     // ---------------------------------------------------------------- TTML
 
+    private fun lang(value: String?) = value?.let { " xml:lang=\"${LyricsText.escapeXml(it)}\"" }.orEmpty()
+
     private fun intoTtml(ttml: String, old: List<LyricsTimeline.Line>, added: MutableCollection<String>): String {
         val agents = LyricsVoice.Catalog(ttml)
-        val lines = LyricsVoiceEdit.findPBlocks(ttml, agents.markup).filter { it.hasMain }.sortedWith(compareBy(nullsLast()) { it.startMs })
+        val lines = findPBlocks(ttml, agents.markup).filter { it.hasMain }.sortedWith(compareBy(nullsLast()) { it.startMs })
         val pairs = align(lines.map { it.main }, old.map { it.text })
         if (pairs.isEmpty()) return ttml
         val isAbsolute = TtmlStandard.layout(ttml) == TtmlStandard.Layout.ABSOLUTE
@@ -97,11 +102,11 @@ object LyricsMerge {
                     changes += "background vocals"
                 }
                 if (dest.translation.isNullOrBlank() && !o.translation.isNullOrBlank()) {
-                    append("<span ttm:role=\"x-translation\">${LyricsText.escapeXml(o.translation)}</span>")
+                    append("<span ttm:role=\"x-translation\"${lang(o.translationLanguage)}>${LyricsText.escapeXml(o.translation)}</span>")
                     changes += "translations"
                 }
                 if (dest.roman.isNullOrBlank() && !o.roman.isNullOrBlank()) {
-                    append("<span ttm:role=\"x-roman\">${LyricsText.escapeXml(o.roman)}</span>")
+                    append("<span ttm:role=\"x-roman\"${lang(o.romanLanguage)}>${LyricsText.escapeXml(o.roman)}</span>")
                     changes += "romanizations"
                 }
             }
@@ -230,6 +235,7 @@ object LyricsMerge {
             for (j in b.indices.reversed()) {
                 curr[j] = if (sameWord(a[i], b[j])) prev[j + 1] + 1 else maxOf(prev[j], curr[j + 1])
             }
+            if (curr[0] + i < need) return false
             val tmp = prev; prev = curr; curr = tmp
         }
         return prev[0] >= 0.85 * maxLen
@@ -245,18 +251,29 @@ object LyricsMerge {
         // Com quantidades diferentes de refrões idênticos, a ordem sozinha não identifica o cantor.
         val newCount = a.groupingBy { it }.eachCount()
         val oldCount = b.groupingBy { it }.eachCount()
-        val same = Array(n) { i -> BooleanArray(m) { j ->
-            (a[i] != b[j] || newCount[a[i]] == oldCount[b[j]]) && sameLine(a[i], b[j])
-        } }
-        val dp = Array(n + 1) { IntArray(m + 1) }
-        for (i in n - 1 downTo 0) for (j in m - 1 downTo 0)
-            dp[i][j] = if (same[i][j]) dp[i + 1][j + 1] + 1 else maxOf(dp[i + 1][j], dp[i][j + 1])
+        // Store only the backtracking direction per cell and reuse two score rows.
+        val direction = Array(n) { ByteArray(m) }
+        var below = IntArray(m + 1)
+        var row = IntArray(m + 1)
+        for (i in n - 1 downTo 0) {
+            for (j in m - 1 downTo 0) {
+                val same = (a[i] != b[j] || newCount[a[i]] == oldCount[b[j]]) && sameLine(a[i], b[j])
+                when {
+                    same -> { row[j] = below[j + 1] + 1; direction[i][j] = 1 }
+                    below[j] >= row[j + 1] -> { row[j] = below[j]; direction[i][j] = 2 }
+                    else -> row[j] = row[j + 1]
+                }
+            }
+            val tmp = row
+            row = below
+            below = tmp
+        }
         val out = mutableListOf<Pair<Int, Int>>()
         var i = 0; var j = 0
         while (i < n && j < m) {
             when {
-                same[i][j] && dp[i][j] == dp[i + 1][j + 1] + 1 -> { out += i to j; i++; j++ }
-                dp[i + 1][j] >= dp[i][j + 1] -> i++
+                direction[i][j].toInt() == 1 -> { out += i to j; i++; j++ }
+                direction[i][j].toInt() == 2 -> i++
                 else -> j++
             }
         }

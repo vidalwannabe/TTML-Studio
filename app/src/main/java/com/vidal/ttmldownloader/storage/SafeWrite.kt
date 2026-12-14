@@ -1,4 +1,4 @@
-package com.vidal.ttmldownloader.util
+package com.vidal.ttmldownloader.storage
 
 import android.content.ContentResolver
 import android.net.Uri
@@ -74,13 +74,14 @@ object SafeWrite {
      * Se algo falhar no meio, o arquivo antigo continua lá (ou volta ao nome original).
      * Devolve o id do arquivo novo.
      */
-    fun write(resolver: ContentResolver, tree: Uri, dirId: String, name: String, data: ByteArray, existingId: String?): String {
+    fun write(resolver: ContentResolver, tree: Uri, dirId: String, name: String, data: ByteArray, existingId: String?, replace: Boolean = true): String {
         return writeStream(
             resolver = resolver,
             tree = tree,
             dirId = dirId,
             name = name,
             existingId = existingId,
+            replace = replace,
             writer = { out -> out.write(data) },
             verify = { part ->
                 val size = sizeOf(resolver, part)
@@ -101,6 +102,7 @@ object SafeWrite {
         name: String,
         existingId: String?,
         writer: (OutputStream) -> Unit,
+        replace: Boolean = true,
         verify: (Uri) -> Boolean = { true },
     ): String {
         val dir = doc(tree, dirId)
@@ -116,6 +118,7 @@ object SafeWrite {
             names = children(resolver, tree, dirId)
         }
 
+        if (!replace) check(findId(name) == null) { "$name already exists" }
         val part = DocumentsContract.createDocument(resolver, dir, "application/octet-stream", "$name.part")
             ?: error("could not create $name.part")
         try {

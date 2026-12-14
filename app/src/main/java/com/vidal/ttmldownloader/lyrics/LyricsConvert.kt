@@ -117,10 +117,12 @@ object LyricsConvert {
         val text: String, val lostBackground: Boolean, val lostSingers: Boolean,
         val lostMetadata: Boolean = false, val lostRomanization: Boolean = false,
     ) {
-        val lost get() = listOfNotNull(
+        internal val lostVocals get() = listOfNotNull(
             "background vocals".takeIf { lostBackground }, "singers".takeIf { lostSingers },
-            "agent metadata".takeIf { lostMetadata }, "romanization".takeIf { lostRomanization },
+            "agent metadata".takeIf { lostMetadata },
         ).joinToString(" and ")
+        val lost get() = listOfNotNull(lostVocals.ifEmpty { null }, "romanization".takeIf { lostRomanization })
+            .joinToString(" and ")
     }
 
     /** Só uma marca de cantor por linha cabe no LRC. Nunca criar uma voz pela posição visual. */

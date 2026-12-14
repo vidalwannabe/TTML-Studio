@@ -1,5 +1,6 @@
 package com.vidal.ttmldownloader.info
 
+import com.vidal.ttmldownloader.storage.readLyricsBytes
 import android.content.Context
 import android.provider.DocumentsContract
 import android.util.JsonReader
@@ -295,8 +296,8 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
     }
 
     private fun readText(t: Track, id: String): String =
-        ctx.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(t.tree, id))
-            ?.use { com.vidal.ttmldownloader.lyrics.LyricsText.decode(it.readBytes()) }
+        ctx.contentResolver.readLyricsBytes(DocumentsContract.buildDocumentUriUsingTree(t.tree, id))
+            ?.let { com.vidal.ttmldownloader.lyrics.LyricsText.decode(it) }
             ?: throw java.io.IOException("can't open stream for $id")
 
     /** Lê o .ttml, o .lrc e a letra embutida que ainda não foram lidos (cada um com a própria sincronia). */
@@ -368,7 +369,7 @@ class TrackInfoReader(private val ctx: Context, private val ignoreCache: Boolean
         if (fresh.isEmpty() && !complete) return
         try {
             val all = if (complete) fresh else old + fresh
-            com.vidal.ttmldownloader.util.SafeWrite.writeLocal(file) { tmp ->
+            com.vidal.ttmldownloader.storage.SafeWrite.writeLocal(file) { tmp ->
                 JsonWriter(tmp.bufferedWriter(Charsets.UTF_8)).use { w ->
                     w.beginObject()
                     for ((k, v) in all) {

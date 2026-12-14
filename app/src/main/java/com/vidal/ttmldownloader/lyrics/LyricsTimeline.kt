@@ -36,6 +36,8 @@ object LyricsTimeline {
         internal val paragraph: Int? = null,
         /** Posição de cada palavra em seu vocal, sem contar espaços normalizados. */
         internal val wordPositions: IntArray? = null,
+        val translationLanguage: String? = null,
+        val romanLanguage: String? = null,
     ) {
         internal val lrcVoice get() = identity?.lrc
         val isGap get() = text.isEmpty() && bgText.isEmpty()
@@ -89,6 +91,7 @@ object LyricsTimeline {
     private val BEGIN = Regex("""\bbegin="([^"]+)"""")
     private val END = Regex("""\bend="([^"]+)"""")
     private val KEY = Regex("""\b(?:[\w-]+:)?key="([^"]+)"""")
+    private val LANGUAGE = Regex("""xml:lang="([^"]+)"""")
     private val HEAD_TRANSLATION = Regex("""<(translation|transliteration)\b[^>]*>(.*?)</\1>""", RegexOption.DOT_MATCHES_ALL)
     private val HEAD_TEXT = Regex("""<text\b[^>]*\bfor="([^"]+)"[^>]*>(.*?)</text>""", RegexOption.DOT_MATCHES_ALL)
     private val ANY_TAG = Regex("<[^>]+>")
@@ -111,7 +114,14 @@ object LyricsTimeline {
         // Traduções e romanizações do <head> (formato do Apple Music): texto de cada linha pela chave
         val headTrans = mutableMapOf<String, String>()
         val headRoman = mutableMapOf<String, String>()
+        // Select one language per track. An incomplete translation must not borrow other languages.
+        val languages = mutableMapOf<Int, String>()
+        fun accepts(kind: Int, attrs: String): Boolean {
+            val lang = LANGUAGE.find(attrs)?.groupValues?.get(1).orEmpty()
+            return languages.getOrPut(kind) { lang }.equals(lang, true)
+        }
         for (block in HEAD_TRANSLATION.scan(text)) {
+            if (!accepts(if (block.groupValues[1] == "translation") 1 else 2, block.value.substringBefore('>'))) continue
             val target = if (block.groupValues[1] == "translation") headTrans else headRoman
             for (t in HEAD_TEXT.scan(block.groupValues[2])) {
                 val key = t.groupValues[1]
@@ -183,7 +193,9 @@ object LyricsTimeline {
                         val tr = clean(trans.toString()).ifEmpty { null } ?: key?.let { headTrans[it] }
                         val ro = clean(roman.toString()).ifEmpty { null } ?: key?.let { headRoman[it] }
                         val identity = agents.resolve(agent)
-                        lines += Line(main, start, end, ws, identity?.side ?: Side.LEFT, bg, tr, ro, identity, paragraph, IntArray(words.size) { words[it].position })
+                        lines += Line(main, start, end, ws, identity?.side ?: Side.LEFT, bg, tr, ro, identity, paragraph, IntArray(words.size) { words[it].position },
+                            languages[1]?.takeIf { tr != null && it.isNotEmpty() },
+                            languages[2]?.takeIf { ro != null && it.isNotEmpty() })
                     }
                     words.clear(); mainText.setLength(0); bgText.setLength(0); trans.setLength(0); roman.setLength(0)
                 }
@@ -194,7 +206,11 @@ object LyricsTimeline {
             val e = END.find(attrs)?.let { TtmlStandard.secs(it.groupValues[1]) }
             val abs = if (b != null) top.abs + b else top.abs
             val role = agents.markup.role(attrs)
-            val extra = when (role) { "x-translation" -> 1; "x-roman" -> 2; else -> top.extra }
+            val extra = when (role) {
+                "x-translation" -> if (inP && accepts(1, attrs) && trans.isEmpty()) 1 else -1
+                "x-roman" -> if (inP && accepts(2, attrs) && roman.isEmpty()) 2 else -1
+                else -> top.extra
+            }
             val skip = top.skip || extra != 0
             val bg = top.bg || role == "x-bg"
             when (local) {

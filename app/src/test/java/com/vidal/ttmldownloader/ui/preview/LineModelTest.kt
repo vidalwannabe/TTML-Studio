@@ -27,4 +27,16 @@ class LineModelTest {
         assertArrayEquals(intArrayOf(3, 11), line.main.ranges[1])
         assertEquals("Olá", line.extras.single().text)
     }
+
+    @Test fun extrasShareVocalAlignmentAndReserveZoomRoom() {
+        for (side in LyricsTimeline.Side.entries) {
+            val model = LineModel.of(LyricsTimeline.Line("空", 0, 3000, emptyList(), side,
+                translation = "السماء", roman = "sora"))
+            assertEquals(listOf("sora", "السماء"), model.extras.map { it.text })
+            assertTrue(model.extras.all { it.side == side })
+            assertTrue(model.useFullWidth(side))
+            assertTrue(model.verticalPadding(8, 800, 1.05f) >= 20)
+            assertEquals(8, model.verticalPadding(8, 800, 1f))
+        }
+    }
 }

@@ -1,5 +1,7 @@
-package com.vidal.ttmldownloader.ui.main
+package com.vidal.ttmldownloader.ui.download
 
+import com.vidal.ttmldownloader.download.Destination
+import com.vidal.ttmldownloader.ui.main.TrackCover
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -107,6 +109,8 @@ internal fun RoundReportContent(
     val title = when {
         jobState.stop -> "Stopped"
         jobState.fixing -> "Censored words fixed"
+        Job.request.destination == Destination.Clipboard && c.ttml + c.lrc > 0 -> "Lyrics copied"
+        Job.request.destination is Destination.Elsewhere -> "Export finished"
         else -> "Download finished"
     }
     val totalStr = nf.format(jobState.total) + " " + if (jobState.total == 1) "song" else "songs"
@@ -412,7 +416,7 @@ private fun reportCombos(): List<ReportCombo> {
     val out = ArrayList<ReportCombo>()
     val round = Job.roundTracks
     for ((state, format) in listOf(State.TTML to "TTML", State.LRC to "LRC")) {
-        fun syncOf(t: Track) = (if (state == State.TTML) t.ttmlFacts else t.lrcFacts)?.takeIf { !it.unknown }?.sync
+        fun syncOf(t: Track) = Job.outputSync[t.key] ?: (if (state == State.TTML) t.ttmlFacts else t.lrcFacts)?.takeIf { !it.unknown }?.sync
         val matching = round.filter { it.state == state }
         for ((sync, name) in syncs) {
             val items = matching.filter { syncOf(it) == sync }

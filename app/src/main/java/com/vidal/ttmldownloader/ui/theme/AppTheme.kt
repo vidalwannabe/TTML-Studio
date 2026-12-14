@@ -293,23 +293,6 @@ private val DarkFixed = darkColorScheme(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun groupItemShapes(index: Int, count: Int, big: Dp = 24.dp, small: Dp = 6.dp): ListItemShapes {
-    val top = if (index == 0) big else small
-    val bottom = if (index == count - 1) big else small
-    val rest = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
-    val m3 = ListItemDefaults.segmentedShapes(index, count)
-    return ListItemShapes(
-        shape = rest,
-        selectedShape = rest,
-        pressedShape = m3.pressedShape,
-        focusedShape = m3.focusedShape,
-        hoveredShape = m3.hoveredShape,
-        draggedShape = m3.draggedShape,
-    )
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
 fun groupItemColors(container: Color): ListItemColors =
     ListItemDefaults.segmentedColors(containerColor = container, disabledContainerColor = container, selectedContainerColor = container)
 

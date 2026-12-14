@@ -34,7 +34,7 @@ class AppleIdCache(ctx: Context) {
     fun flush() {
         if (!dirty) return
         try {
-            com.vidal.ttmldownloader.util.SafeWrite.writeLocal(file) { tmp ->
+            com.vidal.ttmldownloader.storage.SafeWrite.writeLocal(file) { tmp ->
                 tmp.bufferedWriter(Charsets.UTF_8).use { w ->
                     for ((k, v) in map) {
                         if ('\t' in k || '\n' in k) continue

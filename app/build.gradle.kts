@@ -24,11 +24,23 @@ android {
         applicationId = "com.vidal.ttmlstudio"
         minSdk = 26
         targetSdk = 34
-        versionCode = 111
-        versionName = "5.1"
+        versionCode = 112
+        versionName = "5.2"
         resValue("string", "app_name", "TTML Studio")
         buildConfigField("boolean", "UPDATES", "true")
     }
+
+    // These five artifacts ship identical Apache 2.0 text. Keep one copy and
+    // its module list in src/main/resources/META-INF/androidx/LICENSE.txt.
+    packaging.resources.excludes += setOf(
+        "META-INF/androidx/annotation/annotation/LICENSE.txt",
+        "META-INF/androidx/collection/collection-ktx/LICENSE.txt",
+        "META-INF/androidx/collection/collection/LICENSE.txt",
+        "META-INF/androidx/lifecycle/lifecycle-common-java8/LICENSE.txt",
+        "META-INF/androidx/lifecycle/lifecycle-common/LICENSE.txt",
+        "META-INF/androidx.*.version",
+        "DebugProbesKt.bin",
+    )
 
     signingConfigs {
         val storePath = keystoreProps.getProperty("storeFile")

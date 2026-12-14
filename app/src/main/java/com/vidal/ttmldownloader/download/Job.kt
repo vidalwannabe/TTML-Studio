@@ -1,5 +1,6 @@
 package com.vidal.ttmldownloader.download
 
+import com.vidal.ttmldownloader.download.output.PreviewWrites
 import android.os.Handler
 import android.os.Looper
 import com.vidal.ttmldownloader.model.Counts
@@ -27,16 +28,6 @@ data class JobState(
 
 /** Uma palavra censurada trocada na rodada, com a fonte usada ("LRCLIB" ou "existing lyrics"). */
 data class WordFixRecord(val from: String, val to: String, val source: String)
-
-/** Modo de download/substituição da rodada atual. */
-enum class DownloadMode {
-    /** Download principal (só letras faltando; a etapa final de descensura corrige a letra nova ou as atuais). */
-    SMART,
-    /** Download principal substituindo existentes (descensura no fim, evita downgrade de sincronia/vozes e faz merge da letra atual). */
-    SMART_REPLACE,
-    /** Clean download: substitui com a letra crua da fonte, sem scripts de correção (nem descensura) além de Standard/Apple Music. */
-    CLEAN,
-}
 
 /**
  * Estado do download, guardado fora da tela. O download roda no [DownloadService] e continua
@@ -98,41 +89,36 @@ object Job {
     }
     /** Só estas músicas (chave = pasta mãe + id); null = todas. */
     @Volatile var only: Set<String>? = null
-    /** Modo da rodada atual ([DownloadMode.SMART], [DownloadMode.SMART_REPLACE] ou [DownloadMode.CLEAN]). */
-    @Volatile var mode = DownloadMode.SMART
-    /**
-     * Esta rodada baixa de novo e troca a letra que a música já tem, mesmo com "Download and
-     * replace" desligado em Settings (o botão de download da tela de letra ou o Clean download).
-     */
-    @Volatile var forceReplace = false
-    /**
-     * Rodada pedida pela tela de letra (uma música só): ela mesma mostra o andamento e a letra nova.
-     * Sem relatório na tela inicial e sem o aviso de "terminou".
-     */
+    @Volatile internal lateinit var request: DownloadRequest
+        private set
     @Volatile var quiet = false
 
-    /**
-     * Baixa de novo a letra de [t] e troca a que ela tem (botão de download ou Clean download da tela
-     * de letra), mesmo com "Download and replace" desligado; o backup segue a opção de Settings.
-     */
-    internal fun startReplace(ctx: android.content.Context, t: Track, clean: Boolean = false): PreviewWrites {
+    internal val outputSync = java.util.concurrent.ConcurrentHashMap<String, com.vidal.ttmldownloader.lyrics.Sync>()
+
+    internal fun start(ctx: android.content.Context, plan: DownloadPlan, preview: Boolean): PreviewWrites {
+        check(!running && plan.todo.isNotEmpty())
+        outputSync.clear()
+        request = plan.request
         val writes = PreviewWrites()
-        previewWrites = writes
-        only = setOf(t.key)
-        fixing = false
-        forceReplace = true
-        mode = if (clean) DownloadMode.CLEAN else DownloadMode.SMART_REPLACE
-        quiet = true
-        skippedHasLyrics = 0; skippedTracks = emptyList()
-        roundTracks = listOf(t)
+        previewWrites = writes.takeIf { preview }
+        only = plan.todo.map { it.key }.toSet()
+        fixing = plan.fixing
+        quiet = preview
+        skippedHasLyrics = plan.skipped.size
+        skippedTracks = plan.skipped
+        roundTracks = plan.todo
         uncensoredTracks.clear()
         uncensoredPairs.clear()
-        com.vidal.ttmldownloader.info.InfoJob.cancel() // recomeça quando o download terminar
+        com.vidal.ttmldownloader.info.InfoJob.cancel()
         ctx.startForegroundService(android.content.Intent(ctx, DownloadService::class.java))
         running = true
         stop = false
-        paused = false; Net.blocked = false
-        finished = false; done = 0; total = 1; counts = Counts()
+        paused = false
+        Net.blocked = false
+        finished = false
+        done = 0
+        total = plan.todo.size
+        counts = Counts()
         notifyProgress()
         return writes
     }

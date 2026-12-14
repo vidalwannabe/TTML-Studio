@@ -93,7 +93,8 @@ object TtmlStandard {
      * coerente: se algum elemento só se encaixa numa contagem e outro só na outra, dá UNKNOWN.
      */
     fun layout(text: String): Layout {
-        val hasAppleNs = text.contains(APPLE_ITUNES_NS)
+        val hasAppleNs = text.contains(APPLE_ITUNES_NS) &&
+            (text.contains("itunes:timing=") || !text.contains("<iTunesMetadata"))
         // Para cada elemento aberto: begin e end (como estão escritos) do elemento de cima com tempo.
         val stack = ArrayDeque<Pair<Double, Double?>?>().apply { addLast(null) }
         var timed = 0; var absOnly = 0; var relOnly = 0; var both = 0; var neither = 0
@@ -152,7 +153,7 @@ object TtmlStandard {
 
     /** Verdadeiro se algum tempo não está em hh:mm:ss.fff ou se o arquivo tem a marca do Apple. */
     fun needsFormat(text: String): Boolean =
-        APPLE.containsMatchIn(text) ||
+        (if ("<iTunesMetadata" in text) "itunes:timing=" in text else APPLE.containsMatchIn(text)) ||
             ANY_TIME.scan(text).any { !STANDARD_TIME.matches(it.groupValues[1].trim()) }
 
     /**
@@ -162,7 +163,9 @@ object TtmlStandard {
      */
     fun convert(input: String, shift: Boolean = true): String {
         // Preserva itunes:key como key= (usado pelas traduções/romanizações) antes de remover xmlns:itunes e demais atributos itunes:*
-        val text = APPLE.replace(ITUNES_KEY.replace(input, "$1"), "")
+        val text = if ("<iTunesMetadata" in input) {
+            input.replace(Regex("""\s+itunes:timing="[^"]*""""), "")
+        } else APPLE.replace(ITUNES_KEY.replace(input, "$1"), "")
         val stack = ArrayDeque<Double>().apply { addLast(0.0) } // início absoluto do elemento de cima com tempo
         val out = StringBuilder(text.length + text.length / 8)
         var last = 0
@@ -238,15 +241,17 @@ object TtmlStandard {
             if (selfClose.isEmpty()) stack.addLast(mine)
         }
         out.append(standard, last, standard.length)
-        var text = out.toString()
-        if (!text.contains(APPLE_ITUNES_NS)) {
-            val timing = LRC_TIMING.find(text)?.groupValues?.get(1)
-                ?: when (TtmlInfo.of(standard).sync) { Sync.WORD -> "Word"; Sync.LINE -> "Line"; Sync.NONE -> "None" }
-            TT_OPEN.find(text)?.let { m ->
-                text = text.replaceRange(m.range, "<${m.groupValues[1]} $APPLE_ITUNES_NS itunes:timing=\"$timing\"")
-            }
-        }
-        return text
+        return markAbsolute(out.toString())
+    }
+
+    // Apple translation metadata also uses xmlns:itunes with standard relative timestamps.
+    private fun markAbsolute(text: String): String {
+        if ("itunes:timing=" in text) return text
+        val root = TT_OPEN.find(text) ?: return text
+        val timing = LRC_TIMING.find(text)?.groupValues?.get(1)
+            ?: when (TtmlInfo.of(text).sync) { Sync.WORD -> "Word"; Sync.LINE -> "Line"; Sync.NONE -> "None" }
+        val namespace = if (APPLE_ITUNES_NS in text) "" else " $APPLE_ITUNES_NS"
+        return text.replaceRange(root.range, "${root.value}$namespace itunes:timing=\"$timing\"")
     }
 
     /**
@@ -262,14 +267,7 @@ object TtmlStandard {
         val (text, action) = when (before) {
             Layout.ABSOLUTE -> {
                 val hasBadTimes = ANY_TIME.scan(raw).any { !STANDARD_TIME.matches(it.groupValues[1].trim()) }
-                var cur = if (hasBadTimes) formatTimesOnly(raw) else raw
-                if (!cur.contains(APPLE_ITUNES_NS)) {
-                    val timing = LRC_TIMING.find(cur)?.groupValues?.get(1)
-                        ?: when (TtmlInfo.of(cur).sync) { Sync.WORD -> "Word"; Sync.LINE -> "Line"; Sync.NONE -> "None" }
-                    TT_OPEN.find(cur)?.let { m ->
-                        cur = cur.replaceRange(m.range, "<${m.groupValues[1]} $APPLE_ITUNES_NS itunes:timing=\"$timing\"")
-                    }
-                }
+                val cur = markAbsolute(if (hasBadTimes) formatTimesOnly(raw) else raw)
                 cur to if (cur == raw) Action.UNCHANGED else Action.FORMAT_ONLY
             }
             Layout.RELATIVE, Layout.SAME, Layout.UNTIMED -> {

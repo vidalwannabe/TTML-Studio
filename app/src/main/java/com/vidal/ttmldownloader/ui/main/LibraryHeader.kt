@@ -40,6 +40,7 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -54,16 +55,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.TopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -71,6 +73,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
@@ -94,15 +97,11 @@ import com.vidal.ttmldownloader.model.Sort
 import com.vidal.ttmldownloader.ui.theme.LocalAppFonts
 import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import java.text.NumberFormat
-import kotlinx.coroutines.launch
 
-/**
- * Cabeçalho fixo da tela inicial (logo + "TTML Studio" com Rescan e Settings na mesma linha,
- * busca, botão de ordenação e chips de filtro).
- */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun PinnedLibraryHeader(
+    collapse: TopAppBarState,
     hasFolders: Boolean,
     scanning: Boolean,
     scanFound: Int,
@@ -133,8 +132,6 @@ internal fun PinnedLibraryHeader(
     val surfaces = LocalAppSurfaces.current
     val motion = MaterialTheme.motionScheme
     val view = LocalView.current
-    val scope = rememberCoroutineScope()
-
     // Giro do botão Rescan: 1 volta/s rodando, completa a volta com mola ao parar, 1 volta ao tocar
     val spinAngle = remember { Animatable(0f) }
     LaunchedEffect(scanning) {
@@ -165,6 +162,13 @@ internal fun PinnedLibraryHeader(
         Row(
             Modifier
                 .fillMaxWidth()
+                .clipToBounds()
+                .layout { measurable, constraints ->
+                    val row = measurable.measure(constraints)
+                    collapse.heightOffsetLimit = -row.height.toFloat()
+                    val offset = collapse.heightOffset.toInt().coerceIn(-row.height, 0)
+                    layout(row.width, row.height + offset) { row.placeRelative(0, offset) }
+                }
                 .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -211,21 +215,20 @@ internal fun PinnedLibraryHeader(
                 )
             }
             Spacer(Modifier.width(10.dp))
-            HeaderButtonGroup(
-                hasFolders = hasFolders,
-                scanning = scanning,
-                scanFound = scanFound,
-                nf = nf,
-                spinDegrees = { spinAngle.value },
-                onRescan = {
-                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    if (!scanning) {
-                        scope.launch { spinAngle.animateTo(spinAngle.value + 360f, motion.defaultSpatialSpec()) }
+            Box {
+                HeaderButtonGroup(hasFolders, scanning, scanFound, nf, { spinAngle.value },
+                    onMenu = { sortOpen = true }, onOpenSettings = onOpenSettings)
+                SortDropdownMenu(sortOpen, sort, ascending, byTags,
+                    onDismiss = { sortOpen = false },
+                    onToggleDir = { onPickSort(sort, it) },
+                    onSelectSort = { sortOpen = false; if (it != sort) onPickSort(it, it.natural) },
+                    scanning = scanning,
+                    onScan = {
+                        sortOpen = false
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         onRescan()
-                    }
-                },
-                onOpenSettings = onOpenSettings,
-            )
+                    })
+            }
         }
 
         if (hasFolders) {
@@ -242,36 +245,6 @@ internal fun PinnedLibraryHeader(
                         onSearchFocusChanged = onSearchFocusChanged,
                         modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Box {
-                        val sortDesc = "Sort: ${sort.label}, " + if (ascending) "ascending" else "descending"
-                        FilledTonalIconButton(
-                            onClick = { sortOpen = true },
-                            shapes = IconButtonDefaults.shapes(shape = RoundedCornerShape(16.dp)),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = colors.secondaryContainer,
-                                contentColor = colors.onSecondaryContainer,
-                            ),
-                            modifier = Modifier.size(48.dp).semantics { contentDescription = sortDesc },
-                        ) {
-                            Icon(painterResource(R.drawable.ic_sort), contentDescription = null)
-                        }
-                        SortDropdownMenu(
-                            expanded = sortOpen,
-                            sort = sort,
-                            ascending = ascending,
-                            byTags = byTags,
-                            onDismiss = { sortOpen = false },
-                            onToggleDir = { asc ->
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                onPickSort(sort, asc)
-                            },
-                            onSelectSort = { s ->
-                                sortOpen = false
-                                if (s != sort) onPickSort(s, s.natural)
-                            },
-                        )
-                    }
                 }
 
                 FilterChipRows(
@@ -368,7 +341,7 @@ private fun HeaderButtonGroup(
     scanFound: Int,
     nf: NumberFormat,
     spinDegrees: () -> Float,
-    onRescan: () -> Unit,
+    onMenu: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -411,8 +384,7 @@ private fun HeaderButtonGroup(
                 val pressed by iRescan.collectIsPressedAsState()
                 val rescanShape = if (pressed) leading.pressedShape else leading.shape
                 Surface(
-                    onClick = onRescan,
-                    enabled = !scanning,
+                    onClick = onMenu,
                     shape = rescanShape,
                     color = rescanBg,
                     contentColor = rescanFg,
@@ -421,14 +393,14 @@ private fun HeaderButtonGroup(
                         .animateWidth(iRescan)
                         .height(48.dp)
                         .widthIn(min = 52.dp)
-                        .semantics { contentDescription = "Rescan all folders" },
+                        .semantics { contentDescription = "Menu" },
                 ) {
                     Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                painterResource(R.drawable.ic_refresh),
+                                painterResource(if (scanning) R.drawable.ic_refresh else R.drawable.ic_menu),
                                 contentDescription = null,
-                                modifier = Modifier.graphicsLayer { rotationZ = spinDegrees() },
+                                modifier = Modifier.graphicsLayer { rotationZ = if (scanning) spinDegrees() else 0f },
                             )
                             AnimatedVisibility(
                                 visible = scanning && scanFound >= 0,
@@ -485,17 +457,34 @@ private fun SortDropdownMenu(
     onDismiss: () -> Unit,
     onToggleDir: (Boolean) -> Unit,
     onSelectSort: (Sort) -> Unit,
+    scanning: Boolean,
+    onScan: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val surfaces = LocalAppSurfaces.current
 
+    var sorting by remember(expanded) { mutableStateOf(false) }
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         containerColor = surfaces.card,
-        modifier = Modifier.width(272.dp),
+        modifier = Modifier.width(if (sorting) 272.dp else 202.dp),
     ) {
+        SelectableDropdownMenuItem(
+            shapes = MenuDefaults.itemShapes(shape = RoundedCornerShape(16.dp), selectedShape = RoundedCornerShape(16.dp)), selected = false, text = { Text("Sort by") },
+            leadingIcon = { Icon(painterResource(if (sorting) R.drawable.ic_back else R.drawable.ic_sort), null) },
+            trailingContent = { if (!sorting) Icon(painterResource(R.drawable.ic_chevron_right), null) },
+            onClick = { sorting = !sorting },
+        )
+        if (!sorting) {
+            SelectableDropdownMenuItem(
+                shapes = MenuDefaults.itemShapes(shape = RoundedCornerShape(16.dp), selectedShape = RoundedCornerShape(16.dp)), selected = false, text = { Text(if (scanning) "Scanning…" else "Scan") },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_refresh), null) },
+                enabled = !scanning, onClick = onScan,
+            )
+            return@DropdownMenu
+        }
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
             Surface(
                 shape = CircleShape,

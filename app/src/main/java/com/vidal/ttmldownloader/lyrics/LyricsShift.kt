@@ -20,9 +20,6 @@ object LyricsShift {
     private val BEGIN = Regex("""\bbegin=(?:"([^"]+)"|'([^']+)')""")
     private val BEGIN_END = Regex("""\b(begin|end)=(?:"([^"]+)"|'([^']+)')""")
 
-    private fun attrVal(m: MatchResult?): String? =
-        m?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }?.takeIf { it.isNotEmpty() }
-
     /**
      * TTML: detecta como os tempos estão contados ([TtmlStandard.layout]) e:
      * - formato Apple / tempos absolutos: soma o ajuste em todos os begin e end;

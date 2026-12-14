@@ -1,5 +1,6 @@
 package com.vidal.ttmldownloader.model
 
+import com.vidal.ttmldownloader.storage.inside
 import android.content.ContentResolver
 import android.content.Intent
 import android.content.SharedPreferences
@@ -43,12 +44,7 @@ data class MusicFolder(val tree: Uri, val docId: String) {
         /** Tira repetidas e as pastas que já estão dentro de outra da lista (para não contar músicas duas vezes). */
         fun normalize(folders: List<MusicFolder>): List<MusicFolder> {
             val list = folders.distinctBy { it.docId }
-            fun inside(f: MusicFolder, o: MusicFolder): Boolean {
-                if (f.docId == o.docId) return false
-                val prefix = if (o.docId.endsWith(":") || o.docId.endsWith("/")) o.docId else o.docId + "/"
-                return f.docId.startsWith(prefix)
-            }
-            return list.filter { f -> list.none { o -> inside(f, o) } }.sortedBy { it.path.lowercase() }
+            return list.filter { f -> list.none { o -> inside(f.docId, o.docId) } }.sortedBy { it.path.lowercase() }
         }
 
         /** Salva a lista (já sem repetidas e sem pastas dentro de outras, veja [normalize]). */

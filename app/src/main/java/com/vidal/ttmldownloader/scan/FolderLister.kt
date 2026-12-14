@@ -2,7 +2,7 @@ package com.vidal.ttmldownloader.scan
 
 import android.content.ContentResolver
 import android.net.Uri
-import com.vidal.ttmldownloader.util.SafeWrite
+import com.vidal.ttmldownloader.storage.SafeWrite
 import java.io.File
 
 /**
@@ -101,15 +101,6 @@ class FolderLister(private val resolver: ContentResolver, cacheFile: File) {
                 }
                 SafeWrite.writeLocal(file) { tmp -> tmp.writeText(o.toString()) }
             } catch (_: Exception) { }
-        }
-    }
-
-    companion object {
-        /** [child] fica dentro de [parent] (ids como "primary:Music/Albums/50 Cent"). */
-        fun inside(child: String, parent: String): Boolean {
-            if (child == parent) return false
-            val prefix = if (parent.endsWith(":") || parent.endsWith("/")) parent else "$parent/"
-            return child.startsWith(prefix)
         }
     }
 }

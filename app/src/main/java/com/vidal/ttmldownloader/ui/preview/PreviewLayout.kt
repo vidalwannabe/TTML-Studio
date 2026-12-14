@@ -38,8 +38,8 @@ internal fun PreviewHeader(
     Layout(contents = listOf(cover, title, album, pills), modifier = modifier) { (art, name, sub, badges), bounds ->
         val width = bounds.maxWidth
         val loose = Constraints(maxWidth = width)
-        val image = art.single().measure(loose)
-        val start = (image.width + 13.dp.roundToPx()).coerceAtMost(width)
+        val image = art.singleOrNull()?.measure(loose)
+        val start = image?.let { (it.width + 13.dp.roundToPx()).coerceAtMost(width) } ?: 0
         val textWidth = width - start
         val gap = 2.dp.roundToPx()
         val spacing = 4.dp.roundToPx()
@@ -50,12 +50,12 @@ internal fun PreviewHeader(
         val reserve = if (chips.isNotEmpty()) chipHeight + gap else 0
         val subtitle = sub.firstOrNull()?.measure(textBounds)
         val subHeight = if (subtitle != null) subtitle.height + gap else 0
-        val titleRoom = (image.height - reserve - subHeight).coerceAtLeast(16.sp.roundToPx())
+        val titleRoom = image?.let { (it.height - reserve - subHeight).coerceAtLeast(16.sp.roundToPx()) } ?: Constraints.Infinity
         val heading = name.single().measure(Constraints(maxWidth = textWidth, maxHeight = titleRoom))
-        val base = maxOf(image.height, heading.height + subHeight + reserve)
+        val base = maxOf(image?.height ?: 0, heading.height + subHeight + reserve)
         val extraRows = rows.lastOrNull()?.row ?: 0
         layout(width, base + extraRows * (chipHeight + spacing)) {
-            image.placeRelative(0, 0)
+            image?.placeRelative(0, 0)
             heading.placeRelative(start, 0)
             subtitle?.placeRelative(start, heading.height + gap)
             chips.forEachIndexed { i, chip ->

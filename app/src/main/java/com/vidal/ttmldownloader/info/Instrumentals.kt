@@ -33,7 +33,7 @@ object Instrumentals {
         val changed = if (on) set.add(key(t)) else set.remove(key(t))
         if (!changed) return
         try {
-            com.vidal.ttmldownloader.util.SafeWrite.writeLocal(file(ctx)) { it.writeText(set.joinToString("\n")) }
+            com.vidal.ttmldownloader.storage.SafeWrite.writeLocal(file(ctx)) { it.writeText(set.joinToString("\n")) }
         } catch (_: Exception) { }
     }
 }

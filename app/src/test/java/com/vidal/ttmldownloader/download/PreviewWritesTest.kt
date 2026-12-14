@@ -1,5 +1,6 @@
 package com.vidal.ttmldownloader.download
 
+import com.vidal.ttmldownloader.download.output.PreviewWrites
 import org.junit.Assert.*
 import org.junit.Test
 

@@ -4,10 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.util.JsonReader
 import android.util.JsonWriter
-import com.vidal.ttmldownloader.download.Downloader
 import com.vidal.ttmldownloader.model.MusicFolder
 import com.vidal.ttmldownloader.model.Track
-import com.vidal.ttmldownloader.util.SafeWrite
+import com.vidal.ttmldownloader.storage.SafeWrite
 import java.io.File
 
 /**
@@ -34,12 +33,8 @@ class Scanner(private val ctx: Context, ignoreCache: Boolean = false) {
     private val file = File(ctx.filesDir, "scan_cache.json")
 
     companion object {
-        /** Nomes de capa procurados na pasta do álbum, nesta ordem. */
-        /**
-         * Pastas que o app ignora: as ocultas (começam com ".") e as de backup das letras
-         * substituídas ([Downloader.BACKUP_DIR], "old_lyrics").
-         */
-        fun skipDir(name: String) = name.startsWith(".") || name.equals(Downloader.BACKUP_DIR, ignoreCase = true)
+        // Keep old backups and exported copies out of the music library.
+        fun skipDir(name: String) = name.startsWith(".") || name.equals("old_lyrics", true) || name.equals("ttml_studio", true)
 
         /** No lugar do .ttml: o mesmo TTML com extensão .xml. */
         val TTML_ALT = listOf(".xml")

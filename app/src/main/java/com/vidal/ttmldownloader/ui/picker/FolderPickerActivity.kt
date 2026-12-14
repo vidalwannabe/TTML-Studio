@@ -1,5 +1,6 @@
 package com.vidal.ttmldownloader.ui.picker
 
+import com.vidal.ttmldownloader.storage.inside
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -287,7 +288,6 @@ class FolderPickerActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- seleção
 
-    private fun inside(child: String, parent: String) = FolderLister.inside(child, parent)
 
     /** Estado de uma pasta: "Added" (já está no app), "Included" (dentro de uma marcada ou já adicionada) ou null. */
     private fun stateOf(docId: String): String? = when {
