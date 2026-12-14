@@ -349,7 +349,7 @@ class SettingsActivity : ComponentActivity() {
         Group {
             item { CategoryRow("Appearance and behavior", "Theme, colors, now playing, timing", R.drawable.ic_palette, it) { page = SettingsPage.APPEARANCE } }
             item { CategoryRow("Library", librarySummary, R.drawable.ic_folder, it) { page = SettingsPage.LIBRARY } }
-            item { CategoryRow("Downloads", "Sources, format, replacing", R.drawable.ic_download, it) { page = SettingsPage.DOWNLOADS } }
+            item { CategoryRow("Downloads", "Sources, file format, translation, romanization, replacing, smart merge", R.drawable.ic_download, it) { page = SettingsPage.DOWNLOADS } }
             item { CategoryRow("About", aboutSummary, R.drawable.ic_info, it) { page = SettingsPage.ABOUT } }
         }
     }

@@ -96,8 +96,8 @@ private fun SettingsActivity.AboutCard() {
         colors = CardDefaults.cardColors(containerColor = LocalAppSurfaces.current.card),
         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
     ) {
-        Row(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(40.dp))
+        Row(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 18.dp), verticalAlignment = Alignment.Top) {
+            Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.padding(top = 4.dp).size(40.dp))
             Spacer(Modifier.width(14.dp))
             Column {
                 Text("${getString(R.string.app_name)} $version", style = titleStyle, color = MaterialTheme.colorScheme.onSurface)

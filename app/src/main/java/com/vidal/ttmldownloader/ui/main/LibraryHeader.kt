@@ -42,7 +42,6 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -345,24 +344,17 @@ private fun HeaderButtonGroup(
     onOpenSettings: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val rescanBg by animateColorAsState(
-        if (scanning) colors.secondaryContainer.copy(alpha = 0.5f) else colors.secondaryContainer,
-        MaterialTheme.motionScheme.fastEffectsSpec(),
-        label = "rescan bg",
-    )
+    val settingsColors = IconButtonDefaults.iconButtonColors(contentColor = colors.onSurface)
     val rescanFg by animateColorAsState(
-        if (scanning) colors.onSecondaryContainer.copy(alpha = 0.7f) else colors.onSecondaryContainer,
+        if (scanning) colors.onSurface.copy(alpha = 0.7f) else colors.onSurface,
         MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "rescan fg",
     )
     if (!hasFolders) {
-        FilledTonalIconButton(
+        IconButton(
             onClick = onOpenSettings,
             shapes = IconButtonDefaults.shapes(shape = CircleShape),
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = colors.tertiaryContainer,
-                contentColor = colors.onTertiaryContainer,
-            ),
+            colors = settingsColors,
             modifier = Modifier.size(width = 52.dp, height = 48.dp),
         ) {
             Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
@@ -386,7 +378,7 @@ private fun HeaderButtonGroup(
                 Surface(
                     onClick = onMenu,
                     shape = rescanShape,
-                    color = rescanBg,
+                    color = Color.Transparent,
                     contentColor = rescanFg,
                     interactionSource = iRescan,
                     modifier = Modifier
@@ -429,14 +421,11 @@ private fun HeaderButtonGroup(
         )
         customItem(
             buttonGroupContent = {
-                FilledTonalIconButton(
+                IconButton(
                     onClick = onOpenSettings,
                     shapes = trailing,
                     interactionSource = iSettings,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = colors.tertiaryContainer,
-                        contentColor = colors.onTertiaryContainer,
-                    ),
+                    colors = settingsColors,
                     modifier = Modifier.animateWidth(iSettings).height(48.dp).widthIn(min = 52.dp),
                 ) {
                     Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
@@ -469,7 +458,7 @@ private fun SortDropdownMenu(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         containerColor = surfaces.card,
-        modifier = Modifier.width(if (sorting) 272.dp else 202.dp),
+        modifier = Modifier.width(if (sorting) 272.dp else 168.dp),
     ) {
         SelectableDropdownMenuItem(
             shapes = MenuDefaults.itemShapes(shape = RoundedCornerShape(16.dp), selectedShape = RoundedCornerShape(16.dp)), selected = false, text = { Text("Sort by") },
@@ -478,6 +467,7 @@ private fun SortDropdownMenu(
             onClick = { sorting = !sorting },
         )
         if (!sorting) {
+            Spacer(Modifier.height(8.dp))
             SelectableDropdownMenuItem(
                 shapes = MenuDefaults.itemShapes(shape = RoundedCornerShape(16.dp), selectedShape = RoundedCornerShape(16.dp)), selected = false, text = { Text(if (scanning) "Scanning…" else "Scan") },
                 leadingIcon = { Icon(painterResource(R.drawable.ic_refresh), null) },
