@@ -89,6 +89,7 @@ internal fun RoundReportContent(
     onCloseReport: () -> Unit,
     onOpenPreview: (Track) -> Unit,
     clickablePills: Boolean = true,
+    panelHeight: Dp? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val tones = LocalAppTones.current
@@ -157,7 +158,7 @@ internal fun RoundReportContent(
             }
             IconButton(
                 onClick = {
-                    if (reportCat != null) onSelectCat(null) else onCloseReport()
+                    if (reportCat != null && panelHeight == null) onSelectCat(null) else onCloseReport()
                 },
                 shapes = IconButtonDefaults.shapes(),
                 modifier = Modifier.size(40.dp),
@@ -231,7 +232,7 @@ internal fun RoundReportContent(
             }
         }
 
-        val maxH = (LocalConfiguration.current.screenHeightDp.dp / 2)
+        val maxH = panelHeight ?: (LocalConfiguration.current.screenHeightDp.dp / 2)
         val cachedCat = rememberLastWhile(reportCat != null, reportCat)
         AnimatedVisibility(
             visible = clickablePills && reportCat != null,

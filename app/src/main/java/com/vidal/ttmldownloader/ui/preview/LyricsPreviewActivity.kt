@@ -98,6 +98,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.lerp
@@ -126,7 +127,6 @@ import com.vidal.ttmldownloader.scan.ScanJob
 import com.vidal.ttmldownloader.cover.CoverLoader
 import com.vidal.ttmldownloader.ui.NavDeadZone
 import com.vidal.ttmldownloader.ui.UpdateDialog
-import com.vidal.ttmldownloader.ui.main.CoverAlignedTextLayout
 import com.vidal.ttmldownloader.ui.main.ProgressPanel
 import com.vidal.ttmldownloader.ui.main.RoundReportContent
 import androidx.lifecycle.Lifecycle
@@ -759,8 +759,9 @@ class LyricsPreviewActivity : ComponentActivity() {
         selectedTargets = emptySet()
     }
 
-    private fun handleBack() {
+    private fun handleBack(landscape: Boolean = false) {
         if (dockReportCat != null) dockReportCat = null
+        else if (landscape && dockReport) closeReport()
         else if (voiceEditorOpen) closeVoiceEditor()
         else if (saving) toast("Wait for the lyrics to finish saving.")
         else if (hasPendingEdits) askDiscard = true
@@ -1267,7 +1268,11 @@ class LyricsPreviewActivity : ComponentActivity() {
             label = "voice editor progress",
         )
         val p = editProgress.value.coerceIn(0f, 1f)
-        BackHandler(enabled = dockReportCat != null || voiceEditorOpen || hasPendingEdits || saving) { handleBack() }
+        val config = LocalConfiguration.current
+        val landscape = config.screenWidthDp > config.screenHeightDp
+        BackHandler(enabled = dockReportCat != null || (landscape && dockReport) || voiceEditorOpen || hasPendingEdits || saving) {
+            handleBack(landscape)
+        }
         if (askDiscard) ConfirmDialog(
             title = "Discard changes?",
             text = "Your voice and timing changes haven't been saved.",
@@ -1275,26 +1280,32 @@ class LyricsPreviewActivity : ComponentActivity() {
             onConfirm = { finish() },
             onDismiss = { askDiscard = false },
         )
-        // Em paisagem baixa o cartão de edição pode cobrir a lista inteira.
-        // Mantenha a mesma LazyColumn e reserve uma faixa lateral só enquanto o editor estiver aberto.
-        val config = LocalConfiguration.current
-        val split = (voiceEditorOpen || p > 0f) && config.screenWidthDp >= 600 &&
-            config.screenWidthDp > config.screenHeightDp && config.screenHeightDp < 560
-        val controlsRootTop = remember(split) { mutableFloatStateOf(0f) }
-        val insets = if (split) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            else Modifier
+        // Preserve a mesma lista, inclusive durante a troca de letra e a rotação.
+        val controlsRootTop = remember(landscape) { mutableFloatStateOf(0f) }
+        val insets = if (landscape) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier
         BoxWithConstraints(Modifier.fillMaxSize().background(surfaces.screen).then(insets)) {
-            val panel = if (split) minOf(maxWidth * 0.48f, 440.dp) else 0.dp
-            val listInsets = if (split) Modifier.padding(end = panel).navigationBarsPadding() else Modifier
-            Column(Modifier.fillMaxSize().then(listInsets).statusBarsPadding()) {
-                TopBar()
-                if (!split || this@BoxWithConstraints.maxHeight >= 350.dp) TitleBlock(p)
-                Lyrics(Modifier.weight(1f), editProgress, controlsRootTop)
+            val panel = if (landscape) maxWidth / 2 else 0.dp
+            val left = if (landscape) Modifier.padding(end = panel) else Modifier.statusBarsPadding()
+            Column(Modifier.fillMaxSize().then(left)) {
+                if (landscape) {
+                    if (bottomSlot.showsSong) {
+                        LandscapeTitle(p, editing = true, panel, this@BoxWithConstraints.maxHeight * 0.58f)
+                    }
+                } else {
+                    TopBar()
+                    TitleBlock(p)
+                }
+                Lyrics(
+                    Modifier.weight(1f), editProgress, controlsRootTop,
+                    width = this@BoxWithConstraints.maxWidth - panel,
+                    landscapeHeight = if (landscape) this@BoxWithConstraints.maxHeight else null,
+                )
             }
-            val controls = if (split) Modifier.align(Alignment.BottomEnd).width(panel)
-                .statusBarsPadding().verticalScroll(rememberScrollState())
-            else Modifier.align(Alignment.BottomCenter)
-            Controls(controls, p) { if (!split) controlsRootTop.floatValue = it }
+            if (landscape) {
+                LandscapePanel(Modifier.align(Alignment.CenterEnd).width(panel).fillMaxHeight(), p)
+            } else {
+                Controls(Modifier.align(Alignment.BottomCenter), p) { controlsRootTop.floatValue = it }
+            }
         }
         offsetRequest?.let { request ->
             ConfirmDialog(
@@ -1387,7 +1398,7 @@ class LyricsPreviewActivity : ComponentActivity() {
      * voltar e cortava o apagar (como na 4.0, que também limitava).
      */
     @Composable
-    private fun TopBar() {
+    private fun TopBar(landscape: Boolean = false) {
         val motion = MaterialTheme.motionScheme
         val colors = MaterialTheme.colorScheme
         val density = LocalDensity.current
@@ -1415,15 +1426,21 @@ class LyricsPreviewActivity : ComponentActivity() {
         /** Larguras medidas separadamente para Download e Save (evita salto horizontal ao encolher a barra ondulada). */
         var dlBtnPx by remember { mutableIntStateOf(0) }
         var saveBtnPx by remember { mutableIntStateOf(0) }
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 6.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 16.dp, top = if (landscape) 6.dp else 14.dp, end = 16.dp, bottom = if (landscape) 0.dp else 6.dp)) {
             // Até o voltar: a linha toda menos o voltar e a folga de 8 dp
             val full = maxWidth - 48.dp - 8.dp
             val showSave = hasPendingEdits && shiftName != null
+            val cleanWidth = if (cleanDownloadEnabled && !showSave) 50.dp else 0.dp
+            val deleteWidth = if (hasFileNow) 56.dp else 0.dp
+            val label = with(density) { (if (showSave) 44.sp else 78.sp).toDp() }
+            val iconOnly = landscape && full < deleteWidth + cleanWidth + 60.dp + label
             val targetPx = if (showSave) saveBtnPx else dlBtnPx
             val fallback = if (showSave) 96.dp else if (cleanDownloadEnabled) 174.dp else 124.dp
             val button = if (targetPx > 0) with(density) { targetPx.toDp() } else fallback
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalIconButton(onClick = { handleBack() }, shapes = IconButtonDefaults.shapes(shape = CircleShape), modifier = Modifier.size(48.dp)) {
+            val scroll = if (landscape && maxWidth < 104.dp + cleanWidth + deleteWidth)
+                Modifier.horizontalScroll(rememberScrollState()) else Modifier
+            Row(Modifier.fillMaxWidth().then(scroll), verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalIconButton(onClick = { handleBack(landscape) }, shapes = IconButtonDefaults.shapes(shape = CircleShape), modifier = Modifier.size(48.dp)) {
                     Icon(painterResource(R.drawable.ic_back), contentDescription = "Back")
                 }
                 Spacer(Modifier.weight(1f))
@@ -1502,9 +1519,10 @@ class LyricsPreviewActivity : ComponentActivity() {
                                                 shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = topTrailingRadius, bottomEnd = topTrailingRadius),
                                                 pressedShape = leadingConnected.pressedShape,
                                             ),
-                                            contentPadding = PaddingValues(start = 14.dp, end = 16.dp),
+                                            contentPadding = if (iconOnly) PaddingValues(0.dp) else PaddingValues(start = 14.dp, end = 16.dp),
                                             modifier = Modifier
                                                 .height(48.dp)
+                                                .then(if (iconOnly) Modifier.width(48.dp) else Modifier)
                                                 .semantics {
                                                     contentDescription = if (showSave) "Save lyrics changes"
                                                     else if (hasFileNow) "Download and replace lyrics"
@@ -1526,8 +1544,10 @@ class LyricsPreviewActivity : ComponentActivity() {
                                                         contentDescription = null,
                                                         modifier = Modifier.size(20.dp),
                                                     )
-                                                    Spacer(Modifier.width(10.dp))
-                                                    Text(if (save) "Save" else "Download", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), maxLines = 1)
+                                                    if (!iconOnly) {
+                                                        Spacer(Modifier.width(10.dp))
+                                                        Text(if (save) "Save" else "Download", style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), maxLines = 1)
+                                                    }
                                                 }
                                             }
                                         }
@@ -1577,6 +1597,17 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
     }
 
+    // Cada coluna revela seu cabeçalho na mesma mola que move as etiquetas e o cartão de edição.
+    @Composable
+    private fun LandscapeTitle(progress: Float, editing: Boolean, width: Dp, available: Dp = Dp.Infinity, compact: Boolean = true) {
+        val fraction = if (editing) progress else 1f - progress
+        if (fraction <= 0f) return
+        val scroll = if (editing) Modifier.heightIn(max = available).verticalScroll(rememberScrollState()) else Modifier
+        Box(Modifier.fillMaxWidth().revealHeight(fraction, if (editing) 1f else -1f).then(scroll)) {
+            TitleBlock(if (compact) 1f else 0f, width)
+        }
+    }
+
     /**
      * Capa e textos lado a lado. A capa (quadrado de cantos arredondados) fica à esquerda, alinhada
      * em cima com o título; o lado dela é a altura dos textos até a base da pill de formato como se
@@ -1585,92 +1616,80 @@ class LyricsPreviewActivity : ComponentActivity() {
      */
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun TitleBlock(editProgress: Float) {
+    private fun TitleBlock(editProgress: Float, panelWidth: Dp? = null) {
         val colors = MaterialTheme.colorScheme
         val surfaces = LocalAppSurfaces.current
         val view = LocalView.current
-        val width = LocalConfiguration.current.screenWidthDp.dp - 32.dp
+        val width = (panelWidth ?: LocalConfiguration.current.screenWidthDp.dp) - 32.dp
         val fullSide = COVER_DP.dp.coerceAtMost(maxOf(72.dp, width * 0.45f))
-        val compactSide = 78.dp.coerceAtMost(fullSide)
+        val compactSide = (if (panelWidth == null) 78.dp else minOf(78.dp, width * 0.28f)).coerceAtMost(fullSide)
         val side = lerp(fullSide, compactSide, editProgress)
         val corner = lerp(16.dp, 12.dp, editProgress)
         val info = loaded
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, top = lerp(6.dp, 2.dp, editProgress), end = 16.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            // Capa sempre em quadrado com cantos arredondados
-            Box(Modifier.size(side).clip(RoundedCornerShape(corner)), contentAlignment = Alignment.Center) {
-                Crossfade(cover, animationSpec = if (shown) tween(180) else snap(), label = "cover") { bmp ->
-                    if (bmp != null) {
-                        Image(bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    } else if (coverMissing) {
-                        Box(Modifier.fillMaxSize().background(surfaces.inset), contentAlignment = Alignment.Center) {
-                            Icon(painterResource(R.drawable.ic_music), contentDescription = null, tint = colors.onSurfaceVariant)
-                        }
-                    } else Box(Modifier.fillMaxSize())
-                }
-            }
-            Spacer(Modifier.width(13.dp))
-            val compactText = voiceEditorOpen || editProgress > 0.15f
-            val titleMaxSp = (26f - 4f * editProgress).sp
-            val album = intent.getStringExtra("album") ?: ""
-            CoverAlignedTextLayout(
-                height = side,
-                gap = 2.dp,
-                modifier = Modifier.weight(1f),
-                title = {
-                    Crossfade(title, animationSpec = if (shown) tween(180) else snap(), label = "title") { t ->
-                        BasicText(
-                            t,
-                            style = MaterialTheme.typography.headlineMediumEmphasized.copy(
-                                color = colors.onSurface,
-                                fontFamily = LocalAppFonts.current.display,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (-0.01).em,
-                                lineHeight = 1.05.em,
-                                platformStyle = PlatformTextStyle(includeFontPadding = false),
-                            ),
-                            maxLines = if (compactText) 1 else 2,
-                            overflow = TextOverflow.Ellipsis,
-                            autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = titleMaxSp, stepSize = 0.5.sp),
-                            modifier = Modifier.combinedClickable(
-                                interactionSource = null, indication = null,
-                                onLongClick = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); showTitle = true },
-                                onClick = {},
-                            ),
-                        )
+        val compactText = editProgress > 0.15f || (panelWidth == null && voiceEditorOpen)
+        val titleMaxSp = (26f - 4f * editProgress).sp
+        val album = intent.getStringExtra("album") ?: ""
+        PreviewHeader(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = lerp(6.dp, 2.dp, editProgress), end = 16.dp, bottom = 10.dp),
+            cover = {
+                Box(Modifier.size(side).clip(RoundedCornerShape(corner)), contentAlignment = Alignment.Center) {
+                    Crossfade(cover, animationSpec = if (shown) tween(180) else snap(), label = "cover") { bmp ->
+                        if (bmp != null) {
+                            Image(bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        } else if (coverMissing) {
+                            Box(Modifier.fillMaxSize().background(surfaces.inset), contentAlignment = Alignment.Center) {
+                                Icon(painterResource(R.drawable.ic_music), contentDescription = null, tint = colors.onSurfaceVariant)
+                            }
+                        } else Box(Modifier.fillMaxSize())
                     }
-                },
-                subtitle = {
-                    if (album.isNotEmpty()) Text(
-                        album,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 11.5.sp,
-                            lineHeight = 14.sp,
+                }
+            },
+            title = {
+                Crossfade(title, animationSpec = if (shown) tween(180) else snap(), label = "title") { t ->
+                    BasicText(
+                        t,
+                        style = MaterialTheme.typography.headlineMediumEmphasized.copy(
+                            color = colors.onSurface,
+                            fontFamily = LocalAppFonts.current.display,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.01).em,
+                            lineHeight = 1.05.em,
                             platformStyle = PlatformTextStyle(includeFontPadding = false),
                         ),
-                        color = colors.onSurfaceVariant,
                         maxLines = if (compactText) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = titleMaxSp, stepSize = 0.5.sp),
+                        modifier = Modifier.combinedClickable(
+                            interactionSource = null, indication = null,
+                            onLongClick = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); showTitle = true },
+                            onClick = {},
+                        ),
                     )
-                },
-                pills = {
-                    if (info?.text != null) {
-                        Pills(info, Modifier)
-                    }
-                },
-            )
-        }
+                }
+            },
+            album = {
+                if (album.isNotEmpty()) Text(
+                    album,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                    color = colors.onSurfaceVariant,
+                    maxLines = if (compactText) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            pills = { if (info?.text != null) Pills(info) },
+        )
     }
 
     /**
      * Formato e sincronia e, ao lado, "by app" quando a letra foi baixada por este app (desce para a
      * linha de baixo quando as duas não cabem).
      */
-    @OptIn(ExperimentalLayoutApi::class)
     @Composable
-    private fun Pills(info: Loaded, modifier: Modifier) {
+    private fun Pills(info: Loaded) {
         if (info.text == null) return
         val tones = LocalAppTones.current
         val colors = MaterialTheme.colorScheme
@@ -1689,47 +1708,40 @@ class LyricsPreviewActivity : ComponentActivity() {
         val pillText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp)
         val pillHeight = with(LocalDensity.current) { pillText.lineHeight.toDp() } + 8.dp
         val playerIcon = if (follow) followed?.appIcon else null
-        FlowRow(
-            modifier,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
+        if (playerIcon != null) {
+            Surface(shape = CircleShape, color = LocalAppSurfaces.current.inset, modifier = Modifier.size(pillHeight)) {
+                Image(
+                    playerIcon.asImageBitmap(),
+                    contentDescription = followed?.appLabel?.let { "Playing on $it" },
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        Surface(shape = CircleShape, color = container, modifier = Modifier.height(pillHeight).semantics { contentDescription = "${info.format}, $sync" }) {
+            Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(info.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content, maxLines = 1)
+                Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 3.dp))
+                Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (byApp) Surface(shape = CircleShape, color = colors.primary.copy(alpha = 0.12f), modifier = Modifier.height(pillHeight).semantics { contentDescription = "Downloaded by TTML Studio" }) {
+            Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                Text("by app", style = pillText.copy(fontWeight = FontWeight.Medium), color = colors.primary, maxLines = 1)
+            }
+        }
+        if (edited) Surface(
+            shape = CircleShape,
+            color = colors.primary.copy(alpha = 0.12f),
+            modifier = Modifier.size(pillHeight).semantics { contentDescription = "Lyrics edited" },
         ) {
-            if (playerIcon != null) {
-                Surface(shape = CircleShape, color = LocalAppSurfaces.current.inset, modifier = Modifier.size(pillHeight)) {
-                    Image(
-                        playerIcon.asImageBitmap(),
-                        contentDescription = followed?.appLabel?.let { "Playing on $it" },
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+            Box(contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = colors.primary, modifier = Modifier.size(13.dp))
             }
-            Surface(shape = CircleShape, color = container, modifier = Modifier.height(pillHeight).semantics { contentDescription = "${info.format}, $sync" }) {
-                Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(info.format, style = pillText.copy(fontWeight = FontWeight.Bold), color = content, maxLines = 1)
-                    Text("·", style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 3.dp))
-                    Text(sync, style = pillText.copy(fontWeight = FontWeight.Normal), color = content.copy(alpha = 0.88f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (byApp) Surface(shape = CircleShape, color = colors.primary.copy(alpha = 0.12f), modifier = Modifier.height(pillHeight).semantics { contentDescription = "Downloaded by TTML Studio" }) {
-                Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                    Text("by app", style = pillText.copy(fontWeight = FontWeight.Medium), color = colors.primary, maxLines = 1)
-                }
-            }
-            if (edited) Surface(
-                shape = CircleShape,
-                color = colors.primary.copy(alpha = 0.12f),
-                modifier = Modifier.size(pillHeight).semantics { contentDescription = "Lyrics edited" },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = colors.primary, modifier = Modifier.size(13.dp))
-                }
-            }
-            if (wordsFixed) Surface(shape = CircleShape, color = tones.purpleContainer, modifier = Modifier.height(pillHeight).semantics { contentDescription = "Censored words fixed" }) {
-                Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                    Text("Uncensored", style = pillText.copy(fontWeight = FontWeight.Medium), color = tones.purple, maxLines = 1)
-                }
+        }
+        if (wordsFixed) Surface(shape = CircleShape, color = tones.purpleContainer, modifier = Modifier.height(pillHeight).semantics { contentDescription = "Censored words fixed" }) {
+            Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                Text("Uncensored", style = pillText.copy(fontWeight = FontWeight.Medium), color = tones.purple, maxLines = 1)
             }
         }
     }
@@ -1741,7 +1753,13 @@ class LyricsPreviewActivity : ComponentActivity() {
      * topo por cima dos controles.
      */
     @Composable
-    private fun Lyrics(modifier: Modifier, editProgress: State<Float>, controlsRootTop: State<Float>) {
+    private fun Lyrics(
+        modifier: Modifier,
+        editProgress: State<Float>,
+        controlsRootTop: State<Float>,
+        width: Dp,
+        landscapeHeight: Dp?,
+    ) {
         val list = rememberLazyListState()
         val density = LocalDensity.current
         val view = LocalView.current
@@ -1771,7 +1789,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
 
         // A linha da tela mudou (ou Follow/slider): acompanha direto no drag do slider e com mola no resto
-        LaunchedEffect(scrollLine, settleRequest, following, dragging, draggingSelect) {
+        LaunchedEffect(scrollLine, settleRequest, following, dragging, draggingSelect, width) {
             if (draggingSelect) return@LaunchedEffect
             val idx = scrollLine
             if (idx < -1 || swapping) return@LaunchedEffect
@@ -1954,13 +1972,13 @@ class LyricsPreviewActivity : ComponentActivity() {
             }
         } else Modifier
 
-        BoxWithConstraints(modifier.fillMaxWidth()) {
-            val rowInnerW = (maxWidth - 32.dp).coerceAtLeast(160.dp)
+        Box(modifier.fillMaxWidth()) {
+            val rowInnerW = (width - 32.dp).coerceAtLeast(160.dp)
             val zoomRoom = if (animate) (rowInnerW * (1f - 1f / ZOOM)) else 0.dp
             LazyColumn(
                 state = list,
                 userScrollEnabled = !draggingSelect,
-                contentPadding = PaddingValues(start = 8.dp, top = 16.dp, end = 8.dp, bottom = 360.dp),
+                contentPadding = PaddingValues(start = 8.dp, top = 16.dp, end = 8.dp, bottom = landscapeHeight ?: 360.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .nestedScroll(userScrollDetector)
@@ -2373,26 +2391,112 @@ class LyricsPreviewActivity : ComponentActivity() {
         )
     }
 
-    private enum class BottomSlot { NONE, TIMING, DOWNLOAD, REPORT }
+    private enum class BottomSlot(val showsSong: Boolean) {
+        NONE(true), TIMING(true), DOWNLOAD(false), REPORT(false),
+    }
 
-    /**
-     * Controles por cima da letra (ela passa por trás deles e da barra de navegação): player em cima
-     * e, embaixo, ajuste de tempo (com letra sincronizada), cartão de download (sem letra) ou
-     * relatório da rodada (logo após baixar); grupo do M3 Expressive com sombra.
-     */
-    @Composable
-    private fun Controls(modifier: Modifier, editProgress: Float, onControlsTop: (Float) -> Unit) {
-        val surfaces = LocalAppSurfaces.current
-        val colors = MaterialTheme.colorScheme
-        val bottomSlot = when {
+    private val bottomSlot: BottomSlot
+        get() = when {
             dockReport -> BottomSlot.REPORT
             (lyricsReady && !hasLyricsNow) || dockDownloading -> BottomSlot.DOWNLOAD
             voiceEditorOpen && hasFileNow && shiftName != null -> BottomSlot.TIMING
             else -> BottomSlot.NONE
         }
-        val showTopCard = bottomSlot != BottomSlot.NONE
-        val shownSlot = rememberLastWhile(showTopCard, if (showTopCard) bottomSlot else BottomSlot.TIMING)
 
+    @Composable
+    private fun LandscapePanel(modifier: Modifier, p: Float) {
+        val slot = bottomSlot
+        val surfaces = LocalAppSurfaces.current
+        BoxWithConstraints(modifier) {
+            val width = maxWidth
+            val compact = maxHeight < 312.dp
+            val shortLabels = width < 370.dp || LocalDensity.current.fontScale > 1.15f
+            Column(Modifier.fillMaxSize().padding(bottom = 12.dp)) {
+                TopBar(landscape = true)
+                // O player e a barra superior são medidos antes da área central.
+                Column(Modifier.weight(1f).fillMaxWidth().padding(top = 6.dp)) {
+                    if (slot == BottomSlot.REPORT) {
+                        Surface(
+                            shape = groupItemShapes(0, 2).shape,
+                            color = surfaces.dock,
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(bottom = 3.dp),
+                        ) {
+                            BoxWithConstraints {
+                                val reportHeight = maxHeight
+                                Box(Modifier.verticalScroll(rememberScrollState())) {
+                                    BottomReportContent(panelHeight = reportHeight)
+                                }
+                            }
+                        }
+                    } else {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            if (slot == BottomSlot.DOWNLOAD) {
+                                if (!dockDownloading) Box(Modifier.onlyIfFits()) { TitleBlock(1f, width) }
+                            } else {
+                                val extra = loaded?.run { byApp || edited || wordsFixed || converted } == true
+                                val small = compact || extra || LocalDensity.current.fontScale > 1.15f
+                                Box(Modifier.verticalScroll(rememberScrollState())) {
+                                    LandscapeTitle(p, editing = false, width, compact = small)
+                                }
+                            }
+                        }
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                            ControlPills(landscape = true, compact = shortLabels)
+                            // A sombra fica fora do recorte de rolagem e da animação.
+                            if (slot == BottomSlot.DOWNLOAD) {
+                                Surface(
+                                    shape = groupItemShapes(0, 2).shape,
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier.padding(bottom = 3.dp),
+                                ) {
+                                    Box(Modifier.verticalScroll(rememberScrollState(), reverseScrolling = true)) {
+                                        BottomDownloadContent()
+                                    }
+                                }
+                            } else if (p > 0f) {
+                                Surface(
+                                    shape = groupItemShapes(0, 2).shape,
+                                    color = surfaces.card,
+                                    shadowElevation = 6.dp * p,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp * p),
+                                ) {
+                                    Box(Modifier.revealHeight(p).verticalScroll(rememberScrollState())) {
+                                        Timing(landscape = true, compact = compact)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    PlayerCard(if (compact) 1f else p, slot != BottomSlot.NONE)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun PlayerCard(editProgress: Float, showTopCard: Boolean) {
+        val surfaces = LocalAppSurfaces.current
+        val playerTopRadius by animateDpAsState(
+            if (showTopCard) 6.dp else 24.dp,
+            spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
+            label = "player top radius",
+        )
+        Surface(
+            shape = RoundedCornerShape(topStart = playerTopRadius, topEnd = playerTopRadius, bottomStart = 24.dp, bottomEnd = 24.dp),
+            color = surfaces.card,
+            shadowElevation = 6.dp,
+        ) { Player(editProgress) }
+    }
+
+    @OptIn(ExperimentalLayoutApi::class)
+    @Composable
+    private fun ColumnScope.ControlPills(landscape: Boolean, compact: Boolean = false) {
+        val surfaces = LocalAppSurfaces.current
+        val colors = MaterialTheme.colorScheme
         val view = LocalView.current
         val editLocked = editorLocked
         val pillAnim = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
@@ -2401,156 +2505,179 @@ class LyricsPreviewActivity : ComponentActivity() {
         val showEdit = hasFileNow && shiftName != null && hasLyricsNow && !dockReport && !dockDownloading
         val showDiscard = hasPendingEdits && !dockReport && !dockDownloading
         val anyPill = showClear || showFollow || showEdit || showDiscard
+        val inset = if (compact) 8.dp else 12.dp
 
-        Column(modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 20.dp)
-            .onGloballyPositioned { onControlsTop(it.positionInRoot().y) }) {
-            // Pílulas flutuantes alinhadas à direita: [Clear selection] [Follow] [Edit lyrics / Close editor] [↺ Discard]
-            AnimatedVisibility(
-                visible = anyPill,
-                enter = expandVertically(pillAnim, expandFrom = Alignment.Bottom) + fadeIn(tween(150)),
-                exit = shrinkVertically(pillAnim, shrinkTowards = Alignment.Bottom) + fadeOut(tween(100)),
-                modifier = Modifier.align(Alignment.End),
-            ) {
-                Row(
-                    Modifier.padding(bottom = 8.dp).horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
+        // Pílulas flutuantes alinhadas à direita: [Clear selection] [Follow] [Edit lyrics / Close editor] [↺ Discard]
+        AnimatedVisibility(
+            visible = anyPill,
+            enter = expandVertically(pillAnim, expandFrom = Alignment.Bottom) + fadeIn(tween(150)),
+            exit = shrinkVertically(pillAnim, shrinkTowards = Alignment.Bottom) + fadeOut(tween(100)),
+            modifier = Modifier.align(Alignment.End),
+        ) {
+            val actions: @Composable () -> Unit = {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showClear,
+                    enter = expandHorizontally(pillAnim, expandFrom = Alignment.End, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                    exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
                 ) {
-                    AnimatedVisibility(
-                        visible = showClear,
-                        enter = expandHorizontally(pillAnim, expandFrom = Alignment.End, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
-                        exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
-                    ) {
-                        Box(Modifier.padding(end = if (showFollow || showEdit || showDiscard) 6.dp else 0.dp)) {
-                            Surface(
-                                onClick = {
-                                    if (editLocked) return@Surface
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    selectedTargets = emptySet()
-                                },
-                                enabled = !editLocked,
-                                shape = CircleShape,
-                                color = surfaces.card,
-                                shadowElevation = 4.dp,
-                                modifier = Modifier.height(32.dp),
-                            ) {
-                                Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        "Clear selection",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
-                                        color = colors.onSurface,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    AnimatedVisibility(
-                        visible = showFollow,
-                        enter = expandHorizontally(pillAnim, expandFrom = Alignment.End, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
-                        exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
-                    ) {
-                        Box(Modifier.padding(end = if (showEdit || showDiscard) 6.dp else 0.dp)) {
-                            Surface(
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    following = true
-                                    settleRequest++
-                                },
-                                enabled = !draggingSelect,
-                                shape = CircleShape,
-                                color = colors.primaryContainer,
-                                shadowElevation = 4.dp,
-                                modifier = Modifier.height(32.dp),
-                            ) {
-                                Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        "Follow",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
-                                        color = colors.onPrimaryContainer,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    AnimatedVisibility(
-                        visible = showEdit,
-                        enter = expandHorizontally(pillAnim, expandFrom = Alignment.End, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
-                        exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
-                    ) {
-                        val editBg by animateColorAsState(
-                            if (voiceEditorOpen) colors.primaryContainer else surfaces.card,
-                            tween(160),
-                            label = "edit pill bg",
-                        )
-                        val editFg by animateColorAsState(
-                            if (voiceEditorOpen) colors.onPrimaryContainer else colors.onSurface,
-                            tween(160),
-                            label = "edit pill fg",
-                        )
-                        Box(Modifier.padding(end = if (showDiscard) 6.dp else 0.dp)) {
-                            Surface(
-                                onClick = {
-                                    if (editLocked) return@Surface
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    if (voiceEditorOpen) closeVoiceEditor() else voiceEditorOpen = true
-                                },
-                                enabled = !editLocked,
-                                shape = CircleShape,
-                                color = editBg,
-                                shadowElevation = 4.dp,
-                                modifier = Modifier.height(32.dp),
-                            ) {
-                                Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                                    AnimatedContent(
-                                        targetState = voiceEditorOpen,
-                                        transitionSpec = {
-                                            (fadeIn(tween(130, delayMillis = 40)) togetherWith fadeOut(tween(70)))
-                                                .using(SizeTransform(clip = false) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
-                                        },
-                                        contentAlignment = Alignment.Center,
-                                        label = "edit pill label",
-                                    ) { open ->
-                                        Text(
-                                            if (open) "Close editor" else "Edit lyrics",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
-                                            color = editFg,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    AnimatedVisibility(
-                        visible = showDiscard,
-                        enter = expandHorizontally(pillAnim, expandFrom = Alignment.Start, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.85f, transformOrigin = TransformOrigin(0f, 0.5f)),
-                        exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.Start, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.85f, transformOrigin = TransformOrigin(0f, 0.5f)),
-                    ) {
+                    Box(Modifier.padding(end = if (showFollow || showEdit || showDiscard) 6.dp else 0.dp)) {
                         Surface(
                             onClick = {
                                 if (editLocked) return@Surface
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                undoLastEdit()
+                                selectedTargets = emptySet()
                             },
                             enabled = !editLocked,
                             shape = CircleShape,
-                            color = colors.errorContainer,
+                            color = surfaces.card,
                             shadowElevation = 4.dp,
-                            modifier = Modifier.size(32.dp).semantics { contentDescription = "Undo last change" },
+                            modifier = Modifier.height(32.dp),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    painterResource(R.drawable.ic_undo),
-                                    contentDescription = null,
-                                    tint = colors.error,
-                                    modifier = Modifier.size(18.dp),
+                            Box(Modifier.padding(horizontal = inset), contentAlignment = Alignment.Center) {
+                                Text(
+                                    if (compact) "Clear" else "Clear selection",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                    color = colors.onSurface,
+                                    maxLines = 1,
                                 )
                             }
                         }
                     }
                 }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showFollow,
+                    enter = expandHorizontally(pillAnim, expandFrom = Alignment.End, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                    exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                ) {
+                    Box(Modifier.padding(end = if (showEdit || showDiscard) 6.dp else 0.dp)) {
+                        Surface(
+                            onClick = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                following = true
+                                settleRequest++
+                            },
+                            enabled = !draggingSelect,
+                            shape = CircleShape,
+                            color = colors.primaryContainer,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Box(Modifier.padding(horizontal = inset), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "Follow",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                    color = colors.onPrimaryContainer,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showEdit,
+                    enter = expandHorizontally(pillAnim, expandFrom = Alignment.End, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                    exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.End, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.88f, transformOrigin = TransformOrigin(1f, 0.5f)),
+                ) {
+                    val editBg by animateColorAsState(
+                        if (voiceEditorOpen) colors.primaryContainer else surfaces.card,
+                        tween(160),
+                        label = "edit pill bg",
+                    )
+                    val editFg by animateColorAsState(
+                        if (voiceEditorOpen) colors.onPrimaryContainer else colors.onSurface,
+                        tween(160),
+                        label = "edit pill fg",
+                    )
+                    Box(Modifier.padding(end = if (showDiscard) 6.dp else 0.dp)) {
+                        Surface(
+                            onClick = {
+                                if (editLocked) return@Surface
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                if (voiceEditorOpen) closeVoiceEditor() else voiceEditorOpen = true
+                            },
+                            enabled = !editLocked,
+                            shape = CircleShape,
+                            color = editBg,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Box(Modifier.padding(horizontal = inset), contentAlignment = Alignment.Center) {
+                                AnimatedContent(
+                                    targetState = voiceEditorOpen,
+                                    transitionSpec = {
+                                        (fadeIn(tween(130, delayMillis = 40)) togetherWith fadeOut(tween(70)))
+                                            .using(SizeTransform(clip = false) { _, _ -> spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium) })
+                                    },
+                                    contentAlignment = Alignment.Center,
+                                    label = "edit pill label",
+                                ) { open ->
+                                    Text(
+                                        if (open && compact) "Close" else if (open) "Close editor" else "Edit lyrics",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                        color = editFg,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showDiscard,
+                    enter = expandHorizontally(pillAnim, expandFrom = Alignment.Start, clip = false) + fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.85f, transformOrigin = TransformOrigin(0f, 0.5f)),
+                    exit = shrinkHorizontally(pillAnim, shrinkTowards = Alignment.Start, clip = false) + fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.85f, transformOrigin = TransformOrigin(0f, 0.5f)),
+                ) {
+                    Surface(
+                        onClick = {
+                            if (editLocked) return@Surface
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            undoLastEdit()
+                        },
+                        enabled = !editLocked,
+                        shape = CircleShape,
+                        color = colors.errorContainer,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.size(32.dp).semantics { contentDescription = "Undo last change" },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painterResource(R.drawable.ic_undo),
+                                contentDescription = null,
+                                tint = colors.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
             }
+            if (landscape && LocalConfiguration.current.screenWidthDp >= 550) {
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) { actions() }
+            } else {
+                Row(
+                    Modifier.padding(bottom = 8.dp).horizontalScroll(rememberScrollState(), reverseScrolling = landscape),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) { actions() }
+            }
+        }
+    }
+
+    /** Cartões sobre a letra no modo retrato. */
+    @Composable
+    private fun Controls(modifier: Modifier, editProgress: Float, onControlsTop: (Float) -> Unit) {
+        val surfaces = LocalAppSurfaces.current
+        val colors = MaterialTheme.colorScheme
+        val slot = bottomSlot
+        val showTopCard = slot != BottomSlot.NONE
+        val shownSlot = rememberLastWhile(showTopCard, if (showTopCard) slot else BottomSlot.TIMING)
+
+        Column(modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 20.dp)
+            .onGloballyPositioned { onControlsTop(it.positionInRoot().y) }) {
+            ControlPills(landscape = false)
             val topCardProgress by animateFloatAsState(
                 targetValue = if (showTopCard) 1f else 0f,
                 animationSpec = spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
@@ -2605,16 +2732,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         }
                     }
                 }
-                val playerTopRadius by animateDpAsState(
-                    if (showTopCard) 6.dp else 24.dp,
-                    spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium),
-                    label = "player top radius",
-                )
-                Surface(
-                    shape = RoundedCornerShape(topStart = playerTopRadius, topEnd = playerTopRadius, bottomStart = 24.dp, bottomEnd = 24.dp),
-                    color = surfaces.card,
-                    shadowElevation = 6.dp,
-                ) { Player(editProgress) }
+                PlayerCard(editProgress, showTopCard)
             }
         }
     }
@@ -2720,9 +2838,14 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
     }
 
+    private fun closeReport() {
+        dockReportCat = null
+        dockReport = false
+    }
+
     /** Relatório da rodada no mesmo formato da home; fechar devolve o botão de download no topo. */
     @Composable
-    private fun BottomReportContent() {
+    private fun BottomReportContent(panelHeight: Dp? = null) {
         val jobState by Job.state.collectAsState()
         val nf = remember { NumberFormat.getIntegerInstance() }
         val bottomPad by animateDpAsState(
@@ -2738,14 +2861,9 @@ class LyricsPreviewActivity : ComponentActivity() {
                 covers = reportCovers,
                 nf = nf,
                 onSelectCat = { dockReportCat = it },
-                onCloseReport = {
-                    dockReport = false
-                    dockReportCat = null
-                },
-                onOpenPreview = {
-                    dockReport = false
-                    dockReportCat = null
-                },
+                onCloseReport = ::closeReport,
+                onOpenPreview = { closeReport() },
+                panelHeight = panelHeight,
                 clickablePills = true,
             )
         }
@@ -2855,7 +2973,7 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     /** Card unificado de edição: barra de vozes (v1–v5, gp, bg, none) + ajuste fino de Lyrics timing. */
     @Composable
-    private fun Timing() {
+    private fun Timing(landscape: Boolean = false, compact: Boolean = false) {
         val colors = MaterialTheme.colorScheme
         val surfaces = LocalAppSurfaces.current
         val view = LocalView.current
@@ -2878,16 +2996,16 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
         val editLocked = editorLocked
         val tagScroll = rememberScrollState()
-        Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 8.dp, bottom = 10.dp)) {
+        Column(Modifier.padding(start = 16.dp, top = if (compact) 8.dp else 14.dp, end = 8.dp, bottom = if (compact) 6.dp else 10.dp)) {
             if (shiftName != null) {
                 val hasSel = selectedTargets.isNotEmpty()
                 val rowAlpha by animateFloatAsState(if (hasSel && !editLocked) 1f else 0.62f, tween(140), label = "voice row alpha")
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(end = 8.dp, bottom = if (hasTiming) 10.dp else 4.dp)
+                        .padding(end = 8.dp, bottom = if (hasTiming && !compact) 10.dp else 4.dp)
                         .horizontalScroll(tagScroll),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     for (tag in tagOrder) {
@@ -2918,17 +3036,17 @@ class LyricsPreviewActivity : ComponentActivity() {
                 }
             }
             if (hasTiming) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = if (landscape) Modifier.horizontalScroll(rememberScrollState()) else Modifier) {
                     Text("Lyrics timing", style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp), color = colors.onSurfaceVariant)
                     Spacer(Modifier.width(10.dp))
                     Text(
                         value,
                         style = MaterialTheme.typography.titleLargeEmphasized.copy(fontFamily = LocalAppFonts.current.numbers, fontSize = 20.sp, fontFeatureSettings = "tnum"),
                         color = colors.onSurface,
-                        modifier = Modifier.weight(1f).semantics { contentDescription = "Lyrics timing, $offsetMs milliseconds" },
+                        modifier = (if (landscape) Modifier else Modifier.weight(1f)).semantics { contentDescription = "Lyrics timing, $offsetMs milliseconds" },
                     )
                 }
-                Spacer(Modifier.height(6.dp))
+                if (!compact) Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val tonal = IconButtonDefaults.filledTonalIconButtonColors(containerColor = surfaces.inset, contentColor = colors.onSurfaceVariant)
                     FilledTonalIconButton(onClick = { nudge(-STEP) }, enabled = !editLocked, shapes = IconButtonDefaults.shapes(shape = CircleShape), colors = tonal, modifier = Modifier.size(34.dp)) {
