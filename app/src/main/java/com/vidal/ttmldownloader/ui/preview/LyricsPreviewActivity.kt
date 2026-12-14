@@ -44,6 +44,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -238,7 +239,10 @@ class LyricsPreviewActivity : ComponentActivity() {
     private var settleRequest by mutableIntStateOf(0)
 
     // Ajuste de tempo e editor de vozes
-    private data class LineTarget(val index: Int, val bg: Boolean = false)
+    private var selectionDrag by mutableStateOf<EditorSelection.Drag?>(null)
+    private val draggingSelect by derivedStateOf { selectionDrag != null }
+    private val editorLocked get() = editBusy || draggingSelect
+    private fun selected(target: LineTarget) = selectionDrag?.contains(target) ?: (target in selectedTargets)
     private data class EditSnapshot(
         val offsetMs: Long,
         val voiceEdits: Map<Int, LyricsVoiceEdit.VoiceTag>,
@@ -521,6 +525,7 @@ class LyricsPreviewActivity : ComponentActivity() {
             try { LyricsVoiceEdit.readTags(shiftName, text, lines) } catch (_: Exception) { emptyList() }
         } else emptyList()
         val models = lines.map { LineModel.of(it) }
+        val selection = EditorSelection(models)
         val karaoke = KaraokeTimeline(lines, shiftName == "x.lrc")
         val embeddedFacts = if (!hasFile && text != null) TrackInfoReader.embeddedFacts(text) else null
         val converted = hasFile && text != null && if (isTtml) AppMark.convertedTtml(text) else AppMark.convertedLrc(text)
@@ -595,6 +600,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         bgVoiceEdits = emptyMap()
         undoStack = emptyList()
         timingDragging = false
+        selectionDrag = null
         selectedTargets = emptySet()
         models = info.models
         current = -2
@@ -664,6 +670,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     private fun toggleSelectTarget(target: LineTarget) {
+        if (editorLocked || !voiceEditorOpen) return
         selectedTargets = if (target in selectedTargets) selectedTargets - target else selectedTargets + target
     }
 
@@ -672,7 +679,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     private fun applyVoiceTag(tag: LyricsVoiceEdit.VoiceTag) {
-        if (editBusy || selectedTargets.isEmpty()) return
+        if (editorLocked || selectedTargets.isEmpty()) return
         val nextMain = LinkedHashMap(voiceEdits)
         val nextBg = LinkedHashMap(bgVoiceEdits)
         val isLrc = shiftName == "x.lrc"
@@ -712,7 +719,7 @@ class LyricsPreviewActivity : ComponentActivity() {
 
     /** Desfaz a última alteração feita no editor (uma etapa por vez), sem limpar a seleção. */
     private fun undoLastEdit() {
-        if (editBusy) return
+        if (editorLocked) return
         val prev = undoStack.lastOrNull() ?: return
         undoStack = undoStack.dropLast(1)
         timingDragging = false
@@ -734,6 +741,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     private fun closeVoiceEditor() {
         voiceEditorOpen = false
         timingDragging = false
+        selectionDrag = null
         selectedTargets = emptySet()
     }
 
@@ -794,6 +802,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     }
 
     private fun seekToLine(l: LyricsTimeline.Line) {
+        if (draggingSelect) return
         val start = l.startMs ?: return
         playback?.seekTo(maxOf(0L, start + offsetMs))
         update()
@@ -805,7 +814,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     // ---------------------------------------------------------------- ajuste de tempo
 
     private fun nudge(by: Long) {
-        if (editBusy) return
+        if (editorLocked) return
         val target = (offsetMs + by).coerceIn(-maxOffset, maxOffset)
         if (target == offsetMs) return
         pushUndoSnapshot()
@@ -835,7 +844,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val curLyricsId = lyricsId
         val previous = loaded ?: return
         val encoding = previous.encoding
-        if ((ms == 0L && edits.isEmpty() && bgEdits.isEmpty()) || editBusy) return
+        if ((ms == 0L && edits.isEmpty() && bgEdits.isEmpty()) || editorLocked) return
         if (!hasFileNow) { toast("Can't save embedded lyrics."); return }
         if (Job.running) { toast("Wait until the download finishes, or tap Stop."); return }
         if (text == null || dir == null || format == null) { toast("Can't save these lyrics."); return }
@@ -936,7 +945,7 @@ class LyricsPreviewActivity : ComponentActivity() {
     // ---------------------------------------------------------------- apagar e baixar
 
     private fun deleteLyrics() {
-        if (editBusy || !hasFileNow) return
+        if (editorLocked || !hasFileNow) return
         deleting = true
         val appCtx = applicationContext
         val deletedId = lyricsId
@@ -1422,7 +1431,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                         Button(
                                             // Baixando ou salvando, o botão some com fade sem ficar cinza (não desativa): só ignora o toque
                                             onClick = {
-                                                if (editBusy || !showPrimary) Unit
+                                                if (editorLocked || !showPrimary) Unit
                                                 else if (showSave) saveChanges()
                                                 else if (Job.running) toast("Wait until the download finishes, or tap Stop.")
                                                 else if (hasFileNow && !prefs.getBoolean("force", false)) askHasLyrics = true
@@ -1470,7 +1479,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                                 Spacer(Modifier.width(2.dp))
                                                 CleanDownloadButton(
                                                     onClick = {
-                                                        if (editBusy || !showPrimary) Unit
+                                                        if (editorLocked || !showPrimary) Unit
                                                         else if (Job.running) toast("Wait until the download finishes, or tap Stop.")
                                                         else { askReplaceClean = true; askReplace = true }
                                                     },
@@ -1494,7 +1503,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                         ) {
                             Box(Modifier.width((48.dp + delGap) * (1f - grow)).height(48.dp).clipToBounds(), contentAlignment = Alignment.CenterEnd) {
                                 FilledTonalIconButton(
-                                    onClick = { if (editBusy) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askDelete = true },
+                                    onClick = { if (editorLocked) Unit else if (Job.running) toast("Wait until the download finishes, or tap Stop.") else askDelete = true },
                                     shapes = IconButtonDefaults.shapes(shape = CircleShape),
                                     colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = colors.errorContainer, contentColor = colors.error),
                                     modifier = Modifier.requiredSize(48.dp).alpha((1f - grow * 2f).coerceIn(0f, 1f)),
@@ -1679,12 +1688,12 @@ class LyricsPreviewActivity : ComponentActivity() {
         val fadePx = with(density) { 28.dp.toPx() }
         val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
         val listAlpha = remember { Animatable(1f) }
-        // Limites verticais (rootY -> bottomRootY) de cada alvo visível para drag-to-select (sem State = zero recomposição)
-        val targetBounds = remember { HashMap<LineTarget, Pair<Float, Float>>() }
-        LaunchedEffect(lines) { targetBounds.clear() }
+        // Reutiliza as coordenadas enquanto o item está na lista.
+        val order = loaded?.selection
+        val targetBounds = remember(order) { HashMap<LineTarget, VerticalBounds>() }
+        val scope = rememberCoroutineScope()
         var listRootTop by remember { mutableFloatStateOf(0f) }
         var listHeight by remember { mutableFloatStateOf(0f) }
-        var draggingSelect by remember { mutableStateOf(false) }
         val curControlsTop by rememberUpdatedState(controlsRootTop)
         val editLocked by rememberUpdatedState(editBusy)
 
@@ -1701,7 +1710,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
 
         // A linha da tela mudou (ou Follow/slider): acompanha direto no drag do slider e com mola no resto
-        LaunchedEffect(scrollLine, settleRequest, following, dragging) {
+        LaunchedEffect(scrollLine, settleRequest, following, dragging, draggingSelect) {
+            if (draggingSelect) return@LaunchedEffect
             val idx = scrollLine
             if (idx < -1 || swapping) return@LaunchedEffect
             if (idx == -1) {
@@ -1750,37 +1760,32 @@ class LyricsPreviewActivity : ComponentActivity() {
             }
         }
 
-        fun orderedTargets(): List<LineTarget> {
-            val out = ArrayList<LineTarget>(models.size * 2)
-            for ((idx, m) in models.withIndex()) {
-                if (lines.getOrNull(idx)?.isGap == true) continue
-                if (m.main != null) out += LineTarget(idx, bg = false)
-                if (m.bg != null) out += LineTarget(idx, bg = m.main != null)
-            }
-            return out
-        }
+        fun visibleBottom(): Float = if (curControlsTop > 0f) minOf(curControlsTop, listRootTop + listHeight)
+            else listRootTop + listHeight
 
         fun targetAtRootY(rootY: Float): LineTarget? {
-            val visible = list.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.index }
-            val topLimit = curControlsTop
-            val maxBottom = if (topLimit > 0f) topLimit else Float.MAX_VALUE
-            val y = if (topLimit > 0f) minOf(rootY, topLimit - 1f) else rootY
+            val bottom = visibleBottom()
+            if (bottom <= listRootTop) return null
+            val y = rootY.coerceIn(listRootTop, bottom)
             var best: LineTarget? = null
-            var bestDist = Float.MAX_VALUE
-            for ((t, bounds) in targetBounds) {
-                if (t.index !in visible) continue
-                val (top, bottom) = bounds
-                if (top >= maxBottom) continue
-                if (y in top..bottom) return t
-                val d = minOf(abs(y - top), abs(y - bottom))
-                if (d < bestDist) { bestDist = d; best = t }
+            var distance = fadePx
+            val visible = list.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) return null
+            for ((target, bounds) in targetBounds) {
+                if (target.index < visible.first().index || target.index > visible.last().index) continue
+                if (bounds.top >= bottom || bounds.bottom <= listRootTop) continue
+                val d = abs(y - y.coerceIn(bounds.top, bounds.bottom))
+                if (d < distance || (d == distance && best != null && target.key < best.key)) {
+                    best = target
+                    distance = d
+                }
             }
-            return if (bestDist < with(density) { 28.dp.toPx() }) best else null
+            return best
         }
 
         // Multitoque no editor: segurar com o dedo 1 seleciona/arrasta faixa; dedo 2 rola a lista ao mesmo tempo
-        val dragSelectMod = if (voiceEditorOpen && !editBusy) {
-            Modifier.pointerInput(Unit) {
+        val dragSelectMod = if (voiceEditorOpen && !editBusy && order != null) {
+            Modifier.pointerInput(order) {
                 val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                 val touchSlop = viewConfiguration.touchSlop
                 awaitPointerEventScope {
@@ -1810,81 +1815,73 @@ class LyricsPreviewActivity : ComponentActivity() {
                                 cancelled = true
                             }
                         }
-                        if (!longPressed || editLocked) continue
+                        if (!longPressed || editLocked || dragging || timingDragging) continue
                         val startRootY = listRootTop + downPos.y
-                        if (curControlsTop > 0f && startRootY >= curControlsTop) continue
-
-                        val allTargets = orderedTargets()
-                        val initialHit = targetAtRootY(startRootY) ?: continue
-                        val startPos = allTargets.indexOf(initialHit)
-                        if (startPos < 0) continue
-
-                        draggingSelect = true
-                        var lastPos = startPos
+                        if (startRootY >= visibleBottom()) continue
+                        val initial = targetAtRootY(startRootY) ?: continue
+                        val start = order.position(initial)
+                        if (start < 0) continue
+                        var range = order.Drag(selectedTargets, start)
+                        selectionDrag = range
                         var primaryY = downPos.y
-                        val baseSelection = selectedTargets
-                        val selectMode = initialHit !in baseSelection
+                        var secondaryDelta = 0f
+                        var secondaryActive = false
                         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        selectedTargets = if (selectMode) baseSelection + initialHit else baseSelection - initialHit
 
-                        fun updateSelectionAt(y: Float) {
-                            val hit = targetAtRootY(listRootTop + y) ?: return
-                            val curPos = allTargets.indexOf(hit)
-                            if (curPos < 0 || curPos == lastPos) return
-                            lastPos = curPos
+                        fun updateSelection() {
+                            val hit = targetAtRootY(listRootTop + primaryY) ?: return
+                            val next = range.move(order.position(hit))
+                            if (next === range) return
+                            range = next
+                            selectionDrag = next
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            val range = minOf(startPos, curPos)..maxOf(startPos, curPos)
-                            val span = range.map { allTargets[it] }
-                            selectedTargets = if (selectMode) baseSelection + span else baseSelection - span.toSet()
                         }
 
+                        val scrollJob = scope.launch {
+                            list.stopScroll()
+                            var previous = withFrameNanos { it }
+                            while (isActive && selectionDrag === range) {
+                                val now = withFrameNanos { it }
+                                val dt = ((now - previous) / 1e9f).coerceIn(0f, 0.05f)
+                                previous = now
+                                val scale = density.density
+                                val bottom = (visibleBottom() - listRootTop) / scale
+                                val delta = if (secondaryActive || secondaryDelta != 0f) secondaryDelta
+                                    else edgeSpeed(primaryY / scale, bottom) * scale * dt
+                                secondaryDelta = 0f
+                                if (delta != 0f) {
+                                    following = false
+                                    list.dispatchRawDelta(delta)
+                                }
+                                updateSelection()
+                            }
+                        }
                         try {
                             while (true) {
-                                val nearTop = primaryY < 0f
-                                val nearBottom = curControlsTop > 0f && listRootTop + primaryY > curControlsTop
-                                // Pass Initial garante que soltar o dedo 1 após segurar não dispare o clickable (seek) da linha
-                                val event = if (nearTop || nearBottom) {
-                                    withTimeoutOrNull(16L) { awaitPointerEvent(PointerEventPass.Initial) }
-                                } else {
-                                    awaitPointerEvent(PointerEventPass.Initial)
-                                }
-                                if (event == null) {
-                                    // Mantém auto-scroll suave apenas quando o dedo 1 invade o card de cima ou os controles de baixo
-                                    following = false
-                                    list.dispatchRawDelta(if (nearTop) -7f else 7f)
-                                    updateSelectionAt(primaryY)
-                                    continue
-                                }
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val primary = event.changes.firstOrNull { it.id == primaryId } ?: break
                                 primary.consume()
-                                if (!primary.pressed) break
                                 primaryY = primary.position.y
-
-                                // 2º dedo: rola a lista livremente enquanto o dedo 1 continua selecionando
-                                var secondFingerScrolled = false
+                                if (!primary.pressed) {
+                                    if (selectionDrag === range && voiceEditorOpen && !editLocked) {
+                                        updateSelection()
+                                        selectedTargets = range.finish()
+                                    }
+                                    break
+                                }
+                                secondaryActive = false
                                 for (other in event.changes) {
-                                    if (other.id == primaryId || !other.pressed) continue
-                                    val dy = other.positionChange().y
-                                    if (abs(dy) > 0.5f) {
-                                        other.consume()
-                                        following = false
-                                        list.dispatchRawDelta(-dy * 2.2f)
-                                        secondFingerScrolled = true
+                                    if (other.id == primaryId) continue
+                                    if (other.pressed && !secondaryActive) {
+                                        secondaryDelta -= other.positionChange().y
+                                        secondaryActive = true
                                     }
+                                    other.consume()
                                 }
-                                if (!secondFingerScrolled) {
-                                    if (primaryY < 0f) {
-                                        following = false
-                                        list.dispatchRawDelta(-8f)
-                                    } else if (curControlsTop > 0f && listRootTop + primaryY > curControlsTop) {
-                                        following = false
-                                        list.dispatchRawDelta(8f)
-                                    }
-                                }
-                                updateSelectionAt(primaryY)
                             }
                         } finally {
-                            draggingSelect = false
+                            scrollJob.cancel()
+                            if (selectionDrag === range) selectionDrag = null
                         }
                     }
                 }
@@ -1921,6 +1918,14 @@ class LyricsPreviewActivity : ComponentActivity() {
                 }
                 itemsIndexed(lines, key = { idx, _ -> idx }) { i, l ->
                     models.getOrNull(i)?.let { m ->
+                        DisposableEffect(targetBounds, i, voiceEditorOpen) {
+                            onDispose {
+                                targetBounds.remove(LineTarget(i))
+                                targetBounds.remove(LineTarget(i, true))
+                            }
+                        }
+                        val mainSelected by remember(i) { derivedStateOf { selected(LineTarget(i)) } }
+                        val bgSelected by remember(i) { derivedStateOf { selected(LineTarget(i, true)) } }
                         LyricLine(
                             i = i,
                             l = l,
@@ -1929,11 +1934,15 @@ class LyricsPreviewActivity : ComponentActivity() {
                             zoomRoom = zoomRoom,
                             editProgress = editProgress,
                             editorScale = editorScale,
-                            isMainSelected = voiceEditorOpen && LineTarget(i, false) in selectedTargets,
-                            isBgSelected = voiceEditorOpen && LineTarget(i, true) in selectedTargets,
+                            isMainSelected = voiceEditorOpen && mainSelected,
+                            isBgSelected = voiceEditorOpen && bgSelected,
                             mainTag = effectiveTag(i),
                             bgTag = effectiveBgTag(i),
-                            onReportBounds = { target, top, bottom -> targetBounds[target] = top to bottom },
+                            onReportBounds = { target, top, bottom ->
+                                val bounds = targetBounds.getOrPut(target) { VerticalBounds() }
+                                bounds.top = top
+                                bounds.bottom = bottom
+                            },
                         )
                     }
                 }
@@ -2303,7 +2312,7 @@ class LyricsPreviewActivity : ComponentActivity() {
         val shownSlot = rememberLastWhile(showTopCard, if (showTopCard) bottomSlot else BottomSlot.TIMING)
 
         val view = LocalView.current
-        val editLocked = editBusy
+        val editLocked = editorLocked
         val pillAnim = spring<androidx.compose.ui.unit.IntSize>(Spring.DampingRatioNoBouncy, Spring.StiffnessMedium)
         val showClear = voiceEditorOpen && selectedTargets.isNotEmpty() && !dockReport && !dockDownloading
         val showFollow = hasTiming && !following && !dockReport && !dockDownloading
@@ -2311,7 +2320,8 @@ class LyricsPreviewActivity : ComponentActivity() {
         val showDiscard = hasPendingEdits && !dockReport && !dockDownloading
         val anyPill = showClear || showFollow || showEdit || showDiscard
 
-        Column(modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 20.dp)) {
+        Column(modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 20.dp)
+            .onGloballyPositioned { onControlsTop(it.positionInRoot().y) }) {
             // Pílulas flutuantes alinhadas à direita: [Clear selection] [Follow] [Edit lyrics / Close editor] [↺ Discard]
             AnimatedVisibility(
                 visible = anyPill,
@@ -2364,6 +2374,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                     following = true
                                     settleRequest++
                                 },
+                                enabled = !draggingSelect,
                                 shape = CircleShape,
                                 color = colors.primaryContainer,
                                 shadowElevation = 4.dp,
@@ -2464,7 +2475,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 label = "top card progress",
             )
             val t = topCardProgress.coerceIn(0f, 1f)
-            Column(Modifier.fillMaxWidth().onGloballyPositioned { onControlsTop(it.positionInRoot().y) }) {
+            Column(Modifier.fillMaxWidth()) {
                 if (t > 0.002f || showTopCard) {
                     val cardBg by animateColorAsState(
                         targetValue = when (shownSlot) {
@@ -2679,7 +2690,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                     following = true
                     settleRequest++
                 },
-                enabled = playback != null,
+                enabled = playback != null && !draggingSelect,
                 valueRange = 0f..maxOf(1L, duration).toFloat(),
                 modifier = Modifier.semantics { contentDescription = "Song position" },
             )
@@ -2783,7 +2794,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                 LyricsVoiceEdit.VoiceTag.NONE,
             )
         }
-        val editLocked = editBusy
+        val editLocked = editorLocked
         val tagScroll = rememberScrollState()
         Column(Modifier.padding(start = 16.dp, top = 14.dp, end = 8.dp, bottom = 10.dp)) {
             if (shiftName != null) {
