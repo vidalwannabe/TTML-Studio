@@ -34,6 +34,8 @@ object LyricsTimeline {
         internal val identity: LyricsVoice.Identity? = null,
         /** Ordem física antes da ordenação por tempo. Inclui parágrafos vazios. */
         internal val paragraph: Int? = null,
+        /** Posição de cada palavra em seu vocal, sem contar espaços normalizados. */
+        internal val wordPositions: IntArray? = null,
     ) {
         internal val lrcVoice get() = identity?.lrc
         val isGap get() = text.isEmpty() && bgText.isEmpty()
@@ -56,6 +58,9 @@ object LyricsTimeline {
             else -> fromLrc(text, ext == "lrc" || ext == "elrc")
         }
     }
+
+    internal fun looksLikeSubtitle(text: String) = text.trimStart().startsWith("WEBVTT") ||
+        (SRT_TIME.containsMatchIn(text) && !LRC_ANY.containsMatchIn(text)) || YRC_LINE.containsMatchIn(text)
 
     internal fun looksTtml(text: String) = text.contains("<tt") && text.contains("</")
 
@@ -92,7 +97,7 @@ object LyricsTimeline {
     private fun clean(s: String) = TtmlInfo.unescape(s).replace(LyricsText.WS, " ").trim()
 
     /** Palavra em montagem (o espaço depois dela só se sabe quando aparece o texto seguinte). */
-    private class WB(val text: String, val start: Long, val end: Long?, val bg: Boolean, var space: Boolean)
+    private class WB(val text: String, val start: Long, val end: Long?, val bg: Boolean, var space: Boolean, val position: Int)
 
     /** TTML: passa para o padrão (tempos relativos) e soma os tempos de cima para baixo. */
     fun fromTtml(bytes: ByteArray): List<Line> = fromTtml(LyricsText.decode(bytes))
@@ -125,6 +130,9 @@ object LyricsTimeline {
         val mainText = StringBuilder(); val bgText = StringBuilder(); val trans = StringBuilder(); val roman = StringBuilder()
         var wordStart: Double? = null; var wordEnd: Double? = null; var wordBg = false; var inWord = false; var wordSpanDepth = 0
         val wordText = StringBuilder()
+        var mainChars = 0
+        var bgChars = 0
+        var wordPosition = 0
         var last = 0
         fun flushWord() {
             if (inWord && wordStart != null && wordText.isNotEmpty()) {
@@ -132,7 +140,7 @@ object LyricsTimeline {
                 val t = rawWord.trim()
                 if (t.isNotEmpty()) {
                     if (rawWord.first().isWhitespace()) words.lastOrNull()?.space = true
-                    words += WB(t, ms(wordStart!!), wordEnd?.let { ms(it) }, wordBg, rawWord.last().isWhitespace())
+                    words += WB(t, ms(wordStart!!), wordEnd?.let { ms(it) }, wordBg, rawWord.last().isWhitespace(), wordPosition)
                 } else words.lastOrNull()?.space = true
             }
             inWord = false; wordSpanDepth = 0; wordText.setLength(0)
@@ -148,6 +156,8 @@ object LyricsTimeline {
                     top.skip -> {}
                     else -> {
                         (if (top.bg) bgText else mainText).append(between)
+                        val length = TtmlInfo.unescape(between).count { !it.isWhitespace() }
+                        if (top.bg) bgChars += length else mainChars += length
                         if (inWord) wordText.append(between)
                         else if (between.any { it.isWhitespace() }) words.lastOrNull()?.space = true
                     }
@@ -173,7 +183,7 @@ object LyricsTimeline {
                         val tr = clean(trans.toString()).ifEmpty { null } ?: key?.let { headTrans[it] }
                         val ro = clean(roman.toString()).ifEmpty { null } ?: key?.let { headRoman[it] }
                         val identity = agents.resolve(agent)
-                        lines += Line(main, start, end, ws, identity?.side ?: Side.LEFT, bg, tr, ro, identity, paragraph)
+                        lines += Line(main, start, end, ws, identity?.side ?: Side.LEFT, bg, tr, ro, identity, paragraph, IntArray(words.size) { words[it].position })
                     }
                     words.clear(); mainText.setLength(0); bgText.setLength(0); trans.setLength(0); roman.setLength(0)
                 }
@@ -190,6 +200,7 @@ object LyricsTimeline {
             when (local) {
                 "p" -> if (self.isEmpty()) {
                     paragraph++
+                    mainChars = 0; bgChars = 0
                     inP = true; pStart = if (b != null) abs else null; pEnd = e?.let { top.abs + it }
                     agent = agents.markup.agent(attrs); key = KEY.find(attrs)?.groupValues?.get(1)
                     words.clear(); mainText.setLength(0); bgText.setLength(0); trans.setLength(0); roman.setLength(0)
@@ -197,6 +208,7 @@ object LyricsTimeline {
                 "span" -> if (inP && !skip && self.isEmpty()) {
                     if (b != null) {
                         flushWord(); inWord = true; wordSpanDepth = 1; wordStart = abs; wordEnd = e?.let { top.abs + it }; wordBg = bg
+                        wordPosition = if (bg) bgChars else mainChars
                     } else if (inWord) {
                         wordSpanDepth++
                     }
@@ -223,8 +235,20 @@ object LyricsTimeline {
             // Vozes simultâneas compartilham o próximo fim, mesmo no início da faixa.
             if (i == next) while (next < timeline.size && timeline[next].start == l.start) next++
             val words = if (l.backing.isEmpty()) l.words else l.words + l.backing.flatMap { it.words }
+            val positions = if (l.backing.isEmpty() || words.size == l.words.size) null else {
+                val starts = IntArray(words.size) { -1 }
+                var k = l.words.size
+                var chars = 0
+                for (part in l.backing) {
+                    val prefix = part.body.substringBefore('<')
+                    if (part.words.isNotEmpty()) starts[k] = chars + prefix.count { !it.isWhitespace() }
+                    k += part.words.size
+                    chars += part.text.count { !it.isWhitespace() }
+                }
+                starts
+            }
             val identity = identities[l.voice]
-            Line(l.text, l.start, timeline.getOrNull(next)?.start, words, identity?.side ?: Side.LEFT, l.bg, l.translation, identity = identity)
+            Line(l.text, l.start, timeline.getOrNull(next)?.start, words, identity?.side ?: Side.LEFT, l.bg, l.translation, identity = identity, wordPositions = positions)
         }
     }
 

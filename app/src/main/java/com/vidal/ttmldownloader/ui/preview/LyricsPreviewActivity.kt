@@ -564,13 +564,14 @@ class LyricsPreviewActivity : ComponentActivity() {
         }
         val ext = parseName.substringAfterLast('.', "").lowercase()
         val parsed = try { if (decoded != null) LyricsTimeline.parseText(parseName, decoded) else emptyList() } catch (_: Exception) { unreadable = true; emptyList() }
-        val isTtml = ext == "ttml" || ext == "xml"
+        val isTtml = ext == "ttml" || ext == "xml" || (decoded != null && LyricsTimeline.looksTtml(decoded))
         val synced = parsed.any { it.startMs != null }
         // Tempos que o app não lê (TTML que não abre, LRC com tempos em outro formato): "Unknown format"
         if (!unreadable && decoded != null && hasFile) unreadable = if (isTtml) LyricsFormat.ttmlUnknown(decoded) else !synced && LyricsFormat.lrcUnknown(decoded)
         val computedShift = when {
             !hasFile || fileDirId == null || unreadable -> null
             isTtml -> "x.ttml"
+            decoded == null || LyricsTimeline.looksLikeSubtitle(decoded) -> null
             ext == "lrc" || ext == "elrc" || (ext == "txt" && synced) -> "x.lrc"
             else -> null
         }
@@ -676,6 +677,12 @@ class LyricsPreviewActivity : ComponentActivity() {
         val nextBg = LinkedHashMap(bgVoiceEdits)
         val isLrc = shiftName == "x.lrc"
         val firstNonGap = if (isLrc && tag == LyricsVoiceEdit.VoiceTag.BG) lines.indexOfFirst { !it.isGap } else -1
+        if (isLrc && tag == LyricsVoiceEdit.VoiceTag.BG && selectedTargets.any {
+                !it.bg && it.index != firstNonGap && lines[it.index].translation != null
+            }) {
+            toast("An LRC background vocal can't keep its own translation. Deselect translated lines first.")
+            return
+        }
         var blockedFirstLrcBg = false
         for (target in selectedTargets) {
             if (target.bg) {
@@ -2130,7 +2137,7 @@ class LyricsPreviewActivity : ComponentActivity() {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     toggleSelectTarget(lineTarget)
                                 },
-                                enabled = !editBusy,
+                                enabled = voiceEditorOpen && !editBusy,
                                 modifier = Modifier
                                     .requiredSize(26.dp)
                                     .graphicsLayer {
@@ -2864,45 +2871,6 @@ class LyricsPreviewActivity : ComponentActivity() {
                     }
                     Spacer(Modifier.width(8.dp))
                 }
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- partes de uma linha
-
-    /** Uma parte da linha: o texto, de que lado fica e onde cada palavra (pelo índice na linha) ficou nele. */
-    private class Part(val text: String, val side: LyricsTimeline.Side, val ranges: Map<Int, IntArray>)
-
-    /**
-     * A linha separada em partes, montada uma vez: o vocal principal (do lado de quem canta), o de
-     * fundo (à esquerda, menor e mais fraco) e a romanização e a tradução (embaixo, menores). O texto
-     * é sempre o mesmo em todos os estados da linha: só as cores mudam, então a linha nunca muda de
-     * tamanho. Espaço só onde o arquivo tem espaço: sílabas da mesma palavra ficam coladas.
-     */
-    private class LineModel(val main: Part?, val bg: Part?, val extras: List<Part>, val mainIsBg: Boolean = false) {
-        companion object {
-            fun of(l: LyricsTimeline.Line): LineModel {
-                fun part(idx: List<Int>, fallback: String, side: LyricsTimeline.Side): Part? {
-                    if (idx.isEmpty() && fallback.isEmpty()) return null
-                    if (idx.isEmpty()) return Part(fallback, side, emptyMap())
-                    val sb = StringBuilder()
-                    val ranges = LinkedHashMap<Int, IntArray>()
-                    for ((n, k) in idx.withIndex()) {
-                        val w = l.words[k]
-                        val start = sb.length
-                        sb.append(w.text)
-                        ranges[k] = intArrayOf(start, sb.length)
-                        if (w.spaceAfter && n < idx.size - 1) sb.append(' ')
-                    }
-                    return Part(sb.toString(), side, ranges)
-                }
-                val main = l.words.indices.filter { !l.words[it].background }
-                val bg = l.words.indices.filter { l.words[it].background }
-                return LineModel(
-                    part(main, l.text, l.side),
-                    part(bg, l.bgText, LyricsTimeline.Side.LEFT),
-                    listOfNotNull(l.roman, l.translation).map { Part(it, l.side, emptyMap()) },
-                )
             }
         }
     }
