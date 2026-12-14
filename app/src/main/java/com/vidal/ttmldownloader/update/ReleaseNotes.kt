@@ -7,16 +7,17 @@ package com.vidal.ttmldownloader.update
 object ReleaseNotes {
     private val NOTES = mapOf(
         "5.2" to listOf(
-            "Downloads: Replace and Smart merge now work independently.",
-            "After updating, Replace is off and translation tags default to Inline.",
-            "Smart merge checks all enabled sources for voices, uncensored words, translations and romanization.",
-            "Choose the translation language and tag formats for translations and romanization.",
-            "Copy content downloads a single song’s lyrics to the clipboard.",
-            "Save elsewhere exports albums into separate folders inside ttml_studio.",
-            "Clean download and automatic backups were removed. Existing backups are preserved.",
-            "Lyrics screen: Improved editing, draft recovery and support for multiple singers.",
-            "Song list: Scan and Sort by share a menu. Search and filters stay visible while scrolling.",
-            "Settings: Open lyrics sources from About > Credits.",
+            "Replace and Smart merge now work independently.",
+            "Smart merge checks all enabled sources to restore uncensored words and add or preserve vocal parts, translations and romanization.",
+            "Smart merge can skip replacements that would lose lyrics or timing.",
+            "Use Copy content to download one song’s lyrics directly to the clipboard.",
+            "Use Save elsewhere to choose a different destination for lyrics being downloaded.",
+            "Added Translation and Romanization settings.",
+            "Landscape mode now shows lyrics and controls side by side.",
+            "The editor hides song details and makes it easier to tap or drag to select multiple lines.",
+            "Saving edits is safer and better preserves word timing, singer assignments and backing vocals.",
+            "Fixed issues with repeated lines and timestamps in LRC files.",
+            "Lyrics load faster, transitions and karaoke playback are smoother, and the editor uses less memory.",
         ),
         // Release com as notas de todas as versões sem release desde a 5.0 (5.0.3 até a 5.0.15), resumidas, na 5.1
         "5.1" to listOf(
