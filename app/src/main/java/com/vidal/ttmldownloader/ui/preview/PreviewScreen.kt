@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
@@ -58,15 +60,26 @@ internal fun LyricsPreviewActivity.Screen() {
         val panel = if (landscape) maxWidth / 2 else 0.dp
         val left = if (landscape) Modifier.padding(end = panel) else Modifier.statusBarsPadding()
         Column(Modifier.fillMaxSize().then(left)) {
-            if (!landscape) {
-                TopBar()
-                TitleBlock(p)
+            if (!landscape) TopBar()
+            val headerHeight = remember(landscape) { mutableIntStateOf(0) }
+            val lyricsWidth = this@BoxWithConstraints.maxWidth - panel
+            val landscapeHeight = if (landscape) this@BoxWithConstraints.maxHeight else null
+            // A lista mantém a altura do painel. Só a origem acompanha o cabeçalho.
+            Layout(
+                modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
+                content = {
+                    Box { if (!landscape) TitleBlock(p) }
+                    Lyrics(Modifier.fillMaxSize(), editProgress, controlsRootTop, lyricsWidth, landscapeHeight, headerHeight)
+                },
+            ) { children, bounds ->
+                val header = children[0].measure(bounds.copy(minHeight = 0))
+                headerHeight.intValue = header.height
+                val lyrics = children[1].measure(bounds)
+                layout(bounds.maxWidth, bounds.maxHeight) {
+                    header.place(0, 0)
+                    lyrics.place(0, header.height)
+                }
             }
-            Lyrics(
-                Modifier.weight(1f), editProgress, controlsRootTop,
-                width = this@BoxWithConstraints.maxWidth - panel,
-                landscapeHeight = if (landscape) this@BoxWithConstraints.maxHeight else null,
-            )
         }
         if (landscape) {
             LandscapePanel(Modifier.align(Alignment.CenterEnd).width(panel).fillMaxHeight(), p)

@@ -15,7 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -162,11 +162,13 @@ internal fun LyricsPreviewActivity.Timing(landscape: Boolean = false, compact: B
     Column(Modifier.padding(start = 16.dp, top = if (compact) 8.dp else 14.dp, end = 8.dp, bottom = if (compact) 6.dp else 10.dp)) {
         if (shiftName != null) {
             val hasSel = selectedTargets.isNotEmpty()
-            val rowAlpha by animateFloatAsState(if (hasSel && !editLocked) 1f else 0.62f, tween(140), label = "voice row alpha")
+            val rowAlpha = animateFloatAsState(if (hasSel && !editLocked) 1f else 0.62f, tween(140), label = "voice row alpha")
             Row(
                 Modifier
                     .fillMaxWidth()
                     .padding(end = 8.dp, bottom = if (hasTiming && !compact) 10.dp else 4.dp)
+                    // Os botões não se sobrepõem. Uma camada basta para o grupo visível.
+                    .graphicsLayer { alpha = rowAlpha.value }
                     .horizontalScroll(tagScroll),
                 horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -184,7 +186,7 @@ internal fun LyricsPreviewActivity.Timing(landscape: Boolean = false, compact: B
                         shape = CircleShape,
                         color = bg,
                         border = voiceTagBorder(tag),
-                        modifier = Modifier.size(26.dp).alpha(rowAlpha),
+                        modifier = Modifier.size(26.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(

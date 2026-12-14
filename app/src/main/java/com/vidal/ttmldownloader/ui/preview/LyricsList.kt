@@ -16,14 +16,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
+import com.vidal.ttmldownloader.ui.theme.LocalAppSurfaces
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -59,12 +57,17 @@ internal fun LyricsPreviewActivity.Lyrics(
     controlsRootTop: State<Float>,
     width: Dp,
     landscapeHeight: Dp?,
+    headerHeight: State<Int>,
 ) {
     val list = rememberLazyListState()
     val density = LocalDensity.current
     val view = LocalView.current
     val gap = with(density) { 8.dp.toPx() }
     val fadePx = with(density) { 28.dp.toPx() }
+    val background = LocalAppSurfaces.current.screen
+    val fade = remember(background, fadePx) {
+        Brush.verticalGradient(listOf(background, background.copy(alpha = 0f)), endY = fadePx)
+    }
     val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     val listAlpha = remember { Animatable(1f) }
     // Reutiliza as coordenadas enquanto o item está na lista.
@@ -287,10 +290,12 @@ internal fun LyricsPreviewActivity.Lyrics(
                     listHeight = coords.size.height.toFloat()
                 }
                 .then(dragSelectMod)
-                .graphicsLayer { alpha = listAlpha.value; compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
                     drawContent()
-                    drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = 0f, endY = fadePx), blendMode = BlendMode.DstIn)
+                    // O fundo opaco permite os dois fades sem uma textura do tamanho da lista.
+                    drawRect(fade, size = Size(size.width, minOf(fadePx, size.height)))
+                    val cover = 1f - listAlpha.value
+                    if (cover > 0f) drawRect(background, alpha = cover)
                 },
         ) {
             if (lines.isEmpty() && lyricsReady) item(key = "empty") {
@@ -327,6 +332,13 @@ internal fun LyricsPreviewActivity.Lyrics(
                         },
                     )
                 }
+            }
+            // Compensa a área que sai da tela sem mudar o limite de rolagem.
+            if (landscapeHeight == null) item(key = "headerInset") {
+                Spacer(Modifier.layout { measurable, constraints ->
+                    val spacer = measurable.measure(constraints.copy(minHeight = headerHeight.value))
+                    layout(spacer.width, spacer.height) { spacer.place(0, 0) }
+                })
             }
         }
     }
