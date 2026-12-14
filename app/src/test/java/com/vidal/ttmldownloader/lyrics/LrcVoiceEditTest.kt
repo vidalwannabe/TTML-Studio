@@ -109,7 +109,7 @@ class LrcVoiceEditTest {
     @Test fun allPromotionsAndHourBoundary() {
         val src = "[00:59:59.995][01:00:10.125]A\n[bg: Hey]"
         val out = LyricsVoiceEdit.editLrc(src, emptyMap(), mapOf(0 to V1, 1 to V2))
-        assertEquals(listOf(3599995L, 3600005L, 3610125L, 3610135L), lines(out).map { it.startMs })
+        assertEquals(listOf(3599995L, 3599995L, 3610125L, 3610125L), lines(out).map { it.startMs })
         assertEquals(listOf(NONE, V1, NONE, V2), tags(out))
     }
 

@@ -106,7 +106,7 @@ internal object Lrc {
         return out
     }
 
-    fun parse(input: String): LrcDocument {
+    fun parse(input: String, plainVoices: Boolean = true): LrcDocument {
         val text = input.removePrefix("\uFEFF")
         val rows = text.lines()
         val starts = IntArray(rows.size)
@@ -146,7 +146,10 @@ internal object Lrc {
             val m = timedLine.find(raw)
             if (m == null) {
                 if (raw.isNotEmpty() && !LyricsText.LRC_HEADER.matches(raw)) {
-                    val entry = LrcEntry(row, null, 0L, null, raw, raw, null, null, emptyList())
+                    val prefix = if (plainVoices) LyricsText.LRC_VOICE.find(raw) else null
+                    val body = raw.drop(prefix?.value?.length ?: 0)
+                    val entry = LrcEntry(row, null, 0L, prefix?.groupValues?.get(1), body, body,
+                        null, null, emptyList(), prefix?.value.orEmpty())
                     out += entry
                     previous = listOf(entry)
                 }

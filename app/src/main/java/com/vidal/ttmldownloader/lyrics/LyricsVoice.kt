@@ -104,8 +104,13 @@ object LyricsVoice {
         fun agent(attrs: String) = ref.find(attrs)?.groupValues?.get(2)?.trim()?.ifEmpty { null }
         fun role(attrs: String) = role.find(attrs)?.groupValues?.get(2)
 
+        fun withoutBackground(attrs: String): String {
+            val match = role.find(attrs) ?: return attrs
+            return if (match.groupValues[2] == "x-bg") attrs.removeRange(match.range) else attrs
+        }
+
         fun setAgent(open: String, id: String?): String {
-            val m = ref.find(open) ?: return open.dropLast(1) + attribute(id) + ">"
+            val m = ref.find(open) ?: return if (id == null) open else open.dropLast(1) + attribute(id) + ">"
             return if (id == null) open.removeRange(m.range) else open.replaceRange(m.groups[2]!!.range, id)
         }
     }

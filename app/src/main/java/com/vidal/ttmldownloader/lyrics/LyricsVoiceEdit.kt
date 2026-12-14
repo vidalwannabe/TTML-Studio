@@ -1,7 +1,6 @@
 package com.vidal.ttmldownloader.lyrics
 
 import com.vidal.ttmldownloader.lyrics.LyricsTimeline.Word
-import com.vidal.ttmldownloader.util.replaceEach
 import com.vidal.ttmldownloader.util.scan
 
 /**
@@ -53,14 +52,15 @@ object LyricsVoiceEdit {
 
     // ---------------------------------------------------------------- TTML
 
-    private val BEGIN = Regex("""\bbegin=(?:"([^"]+)"|'([^']+)')""")
-    private val END = Regex("""\bend=(?:"([^"]+)"|'([^']+)')""")
-    private val ANY_TAG = Regex("""<[^>]+>""")
+    private val DURATION = Regex("""\s+dur\s*=""")
+    private val BEGIN = Regex("""\s+begin\s*=\s*(?:"([^"]+)"|'([^']+)')""")
+    private val END = Regex("""\s+end\s*=\s*(?:"([^"]+)"|'([^']+)')""")
 
     private fun attrVal(m: MatchResult?): String? =
         m?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }?.takeIf { it.isNotEmpty() }
 
     internal class PBlock(
+        val paragraph: Int,
         val openStart: Int,
         val openEnd: Int,
         val closeStart: Int,
@@ -95,6 +95,7 @@ object LyricsVoiceEdit {
         val stack = ArrayDeque<Frame>().apply { addLast(Frame(0.0, null, false, false)) }
 
         val out = mutableListOf<PBlock>()
+        var paragraph = -1
         var inP = false
         var pOpenStart = 0; var pOpenEnd = 0
         var pStart: Double? = null; var pFirstWord: Double? = null; var pAgent: String? = null
@@ -118,7 +119,7 @@ object LyricsVoiceEdit {
                     if (main.isNotEmpty() || bg.isNotEmpty()) {
                         val s = (pStart ?: pFirstWord)?.let { Math.round(it * 1000) }
                         out += PBlock(
-                            openStart = pOpenStart, openEnd = pOpenEnd,
+                            paragraph = paragraph, openStart = pOpenStart, openEnd = pOpenEnd,
                             closeStart = m.range.first, closeEnd = m.range.last + 1,
                             openTag = text.substring(pOpenStart, pOpenEnd),
                             inner = text.substring(pOpenEnd, m.range.first),
@@ -160,6 +161,7 @@ object LyricsVoiceEdit {
 
             when (local) {
                 "p" -> if (self.isEmpty()) {
+                    paragraph++
                     inP = true
                     pOpenStart = m.range.first; pOpenEnd = m.range.last + 1
                     pStart = if (b != null) abs else null
@@ -196,22 +198,17 @@ object LyricsVoiceEdit {
         val relative = layout == TtmlStandard.Layout.RELATIVE || layout == TtmlStandard.Layout.SAME
         val agents = LyricsVoice.Catalog(text)
         val blocks = findPBlocks(text, agents.markup)
-        if (blocks.isEmpty()) return text
-
-        // Mapeia índice na timeline (ordenado por startMs) → índice na lista de blocos <p> do arquivo
-        val timelineToBlock = blocks.indices.sortedWith(compareBy(nullsLast()) { blocks[it].startMs })
-
-        val blockEdits = HashMap<Int, VoiceTag>()
-        for ((tIdx, tag) in edits) {
-            if (tIdx in timelineToBlock.indices) blockEdits[timelineToBlock[tIdx]] = tag
+        // Um span vazio pode ter tempo sem gerar palavra. Nunca reordene os blocos por
+        // uma segunda estimativa do início: use o parágrafo que produziu a linha na prévia.
+        val lines = LyricsTimeline.fromTtml(text)
+        val byParagraph = blocks.indices.associateBy { blocks[it].paragraph }
+        fun blockIndex(index: Int): Int {
+            val line = lines.getOrNull(index)
+            return checkNotNull(line?.paragraph?.let(byParagraph::get)) { "Could not locate the selected TTML line." }
         }
-        val blockBgEdits = HashMap<Int, VoiceTag>()
-        for ((tIdx, tag) in bgEdits) {
-            if (tIdx in timelineToBlock.indices && tag != VoiceTag.BG) {
-                blockBgEdits[timelineToBlock[tIdx]] = tag
-            }
-        }
-        if (blockEdits.isEmpty() && blockBgEdits.isEmpty()) return text
+        val blockEdits = edits.mapKeys { blockIndex(it.key) }
+        val blockBgEdits = bgEdits.filterValues { it != VoiceTag.BG }.mapKeys { blockIndex(it.key) }
+        val rates = TtmlPrep.ratesOf(text)
 
         val newOpen = arrayOfNulls<String>(blocks.size)
         val newInner = arrayOfNulls<String>(blocks.size)
@@ -228,16 +225,16 @@ object LyricsVoiceEdit {
             // numa linha que já tinha bg embutido), extrai o <span ttm:role="x-bg"> para um <p> próprio
             if (p.hasMain && p.hasBg && (bgTag != null || tag == VoiceTag.BG)) {
                 val (stripped, bgChunks) = agents.markup.extractBgSpans(curInner)
-                if (bgChunks.isNotEmpty()) {
-                    curInner = stripped
-                    val bgAgent = bgTag?.let { agents.forEdit(it) }
-                    val built = StringBuilder()
+                check(bgChunks.isNotEmpty()) { "Could not isolate the background vocal." }
+                curInner = stripped
+                val bgAgent = bgTag?.let { agents.forEdit(it) }
+                val name = p.openTag.drop(1).takeWhile { !it.isWhitespace() && it != '>' }
+                extraAfter[bIdx] = buildString {
                     for (chunk in bgChunks) {
-                        val pAttrs = buildPromotedPAttrs(p.openTag, chunk, bgAgent, relative)
-                        val body = if (bgTag != null) chunk.inner.trim() else "<span ttm:role=\"x-bg\">${chunk.inner.trim()}</span>"
-                        built.append("<p").append(pAttrs).append(">").append(body).append("</p>")
+                        val attrs = agents.markup.buildPromotedPAttrs(p.openTag, chunk, bgAgent, relative, rates)
+                        val body = if (bgTag != null) chunk.inner else "<span ttm:role=\"x-bg\">${chunk.inner}</span>"
+                        append("<$name$attrs>$body</$name>")
                     }
-                    extraAfter[bIdx] = built.toString()
                 }
             }
 
@@ -251,9 +248,8 @@ object LyricsVoiceEdit {
                     else -> {
                         curOpen = agents.markup.setAgent(curOpen, agents.forEdit(tag))
                         if (!p.hasMain && p.hasBg) {
-                            val (unwrappedOpen, unwrappedInner) = agents.markup.unwrapBgStandalone(curOpen, curInner, relative)
-                            curOpen = unwrappedOpen
-                            curInner = unwrappedInner
+                            curOpen = agents.markup.withoutBackground(curOpen)
+                            curInner = agents.markup.unwrapBg(curInner)
                         }
                     }
                 }
@@ -290,144 +286,20 @@ object LyricsVoiceEdit {
         return "<span ttm:role=\"x-bg\">$flatVocal</span>$extras"
     }
 
-    /** Remove `<span ttm:role="x-bg">` num `<p>` só-bg transferindo/somando eventual `begin`/`end` dele. */
-    private fun LyricsVoice.Markup.unwrapBgStandalone(openTag: String, inner: String, relative: Boolean): Pair<String, String> {
-        val scan = LyricsText.maskCommentsAndCdata(inner)
-        var bgAttrs: String? = null
-        var bgContentStart = -1
-        var bgContentEnd = -1
-        var depth = 0
-        for (m in LyricsText.TAG.scan(scan)) {
-            val (closing, name, attrs, self) = m.destructured
-            val local = name.substringAfter(':')
-            if (closing.isNotEmpty()) {
-                if (local == "span" && depth > 0) {
-                    depth--
-                    if (depth == 0) { bgContentEnd = m.range.first; break }
-                }
-            } else if (local == "span" && self.isEmpty()) {
-                if (depth > 0) depth++
-                else if (role(attrs) == "x-bg") {
-                    bgAttrs = attrs
-                    bgContentStart = m.range.last + 1
-                    depth = 1
-                }
-            }
-        }
-        val bgB = bgAttrs?.let { attrVal(BEGIN.find(it)) }
-        val bgE = bgAttrs?.let { attrVal(END.find(it)) }
-        val unwrapped = unwrapBg(inner)
-        if (bgB == null && bgE == null) return openTag to unwrapped
-        val pB = attrVal(BEGIN.find(openTag))
-        val pE = attrVal(END.find(openTag))
-        if (!relative) {
-            var newOpen = openTag
-            if (pB == null && bgB != null) newOpen = newOpen.dropLast(1) + " begin=\"$bgB\">"
-            if (pE == null && bgE != null) newOpen = newOpen.dropLast(1) + " end=\"$bgE\">"
-            return newOpen to unwrapped
-        }
-        if (pB == null && bgB != null) {
-            var newOpen = openTag.dropLast(1) + " begin=\"$bgB\""
-            if (pE == null && bgE != null) newOpen += " end=\"$bgE\""
-            newOpen += ">"
-            return newOpen to unwrapped
-        }
-        val bgBSec = bgB?.let { runCatching { TtmlStandard.secs(it) }.getOrNull() } ?: 0.0
-        if (bgBSec != 0.0 && bgContentStart >= 0 && bgContentEnd >= bgContentStart) {
-            val bgInner = inner.substring(bgContentStart, bgContentEnd)
-            val shifted = shiftTopChildSpans(bgInner, bgBSec)
-            if (shifted != null) {
-                val rebuilt = inner.substring(0, findSpanOpenStart(scan, bgContentStart)) + shifted + inner.substring(findSpanCloseEnd(scan, bgContentEnd))
-                return openTag to unwrapBg(rebuilt)
-            }
-            val attrsOut = buildString {
-                if (bgB != null) append(" begin=\"").append(bgB).append("\"")
-                if (bgE != null) append(" end=\"").append(bgE).append("\"")
-            }
-            val (vocal, extras) = splitExtras(unwrapped)
-            return openTag to "<span$attrsOut>$vocal</span>$extras"
-        }
-        return openTag to unwrapped
-    }
-
-    private fun findSpanOpenStart(scan: String, contentStart: Int): Int {
-        var i = contentStart - 1
-        while (i >= 0 && scan[i] != '<') i--
-        return i.coerceAtLeast(0)
-    }
-
-    private fun findSpanCloseEnd(scan: String, contentEnd: Int): Int {
-        val gt = scan.indexOf('>', contentEnd)
-        return if (gt >= 0) gt + 1 else contentEnd
-    }
-
-    private fun shiftTopChildSpans(bgInner: String, offsetSec: Double): String? {
-        val scan = LyricsText.maskCommentsAndCdata(bgInner)
-        var anyShifted = false
-        var depth = 0
-        val out = StringBuilder(bgInner.length + 16)
-        var last = 0
-        for (m in LyricsText.TAG.scan(scan)) {
-            out.append(bgInner, last, m.range.first)
-            last = m.range.last + 1
-            val origTag = bgInner.substring(m.range.first, m.range.last + 1)
-            val (closing, name, attrs, self) = m.destructured
-            val local = name.substringAfter(':')
-            if (closing.isNotEmpty()) {
-                if (local == "span" && depth > 0) depth--
-                out.append(origTag)
-            } else if (local == "span") {
-                if (depth == 0 && (BEGIN.containsMatchIn(attrs) || END.containsMatchIn(attrs))) {
-                    var newAttrs = BEGIN.replaceEach(attrs) { b ->
-                        val v = b.groupValues[1].ifEmpty { b.groupValues[2] }
-                        val q = if (b.groupValues[1].isNotEmpty()) '"' else '\''
-                        val s = runCatching { TtmlStandard.secs(v) }.getOrNull()
-                        if (s != null) { anyShifted = true; "begin=$q${TtmlStandard.fmt(s + offsetSec)}$q" } else b.value
-                    }
-                    newAttrs = END.replaceEach(newAttrs) { e ->
-                        val v = e.groupValues[1].ifEmpty { e.groupValues[2] }
-                        val q = if (e.groupValues[1].isNotEmpty()) '"' else '\''
-                        val s = runCatching { TtmlStandard.secs(v) }.getOrNull()
-                        if (s != null) { anyShifted = true; "end=$q${TtmlStandard.fmt(s + offsetSec)}$q" } else e.value
-                    }
-                    out.append('<').append(name).append(newAttrs).append(if (self.isNotEmpty()) "/>" else ">")
-                } else {
-                    out.append(origTag)
-                }
-                if (self.isEmpty()) depth++
-            } else {
-                out.append(origTag)
-            }
-        }
-        out.append(bgInner, last, bgInner.length)
-        return if (anyShifted) out.toString() else null
-    }
-
-    /** Remove o invólucro `<span ttm:role="x-bg">...</span>`, preservando os `<span>` internos. */
+    /** Remove só o papel de fundo. Os spans continuam sendo referências de tempo,
+     * estilo e idioma, inclusive quando há vários trechos de apoio independentes. */
     private fun LyricsVoice.Markup.unwrapBg(inner: String): String {
         val scan = LyricsText.maskCommentsAndCdata(inner)
-        val sb = StringBuilder(inner.length)
-        var last = 0
-        val stack = ArrayDeque<Boolean>() // true = este <span> é um x-bg que deve ser removido
-        for (m in LyricsText.TAG.scan(scan)) {
-            sb.append(inner, last, m.range.first)
-            last = m.range.last + 1
-            val orig = inner.substring(m.range.first, m.range.last + 1)
-            val (closing, name, attrs, self) = m.destructured
-            val local = name.substringAfter(':')
-            if (closing.isNotEmpty()) {
-                val drop = if (local == "span" && stack.isNotEmpty()) stack.removeLast() else false
-                if (!drop) sb.append(orig)
-            } else if (local == "span" && self.isEmpty()) {
-                val isBg = role(attrs) == "x-bg"
-                stack.addLast(isBg)
-                if (!isBg) sb.append(orig)
-            } else {
-                sb.append(orig)
+        return buildString {
+            var cursor = 0
+            for (m in LyricsText.TAG.scan(scan)) {
+                if (m.groupValues[2].substringAfter(':') != "span" || role(m.groupValues[3]) != "x-bg") continue
+                append(inner, cursor, m.range.first)
+                append(withoutBackground(m.value))
+                cursor = m.range.last + 1
             }
+            append(inner, cursor, inner.length)
         }
-        sb.append(inner, last, inner.length)
-        return sb.toString()
     }
 
     /** Verifica se todo o conteúdo vocal de [inner] já está dentro de `ttm:role="x-bg"`. */
@@ -507,6 +379,7 @@ object LyricsVoiceEdit {
         val extracted = mutableListOf<BgChunk>()
         var currentBg: StringBuilder? = null
         var currentBgAttrs = ""
+        var outerDepth = 0
         var bgDepth = 0
         var last = 0
         for (m in LyricsText.TAG.scan(scan)) {
@@ -529,6 +402,7 @@ object LyricsVoiceEdit {
                 } else if (currentBg != null) {
                     currentBg.append(orig)
                 } else {
+                    if (local == "span") outerDepth--
                     rest.append(orig)
                 }
             } else if (local == "span" && self.isEmpty()) {
@@ -537,23 +411,20 @@ object LyricsVoiceEdit {
                     bgDepth++
                     currentBg.append(orig)
                 } else if (isBg) {
+                    check(outerDepth == 0) { "This nested background vocal inherits its parent’s timing and style." }
                     currentBg = StringBuilder()
                     currentBgAttrs = attrs
                     bgDepth = 1
                 } else {
+                    outerDepth++
                     rest.append(orig)
                 }
             } else {
                 if (currentBg != null) currentBg.append(orig) else rest.append(orig)
             }
         }
-        val tail = inner.substring(last)
-        if (currentBg != null) {
-            currentBg.append(tail)
-            extracted += BgChunk(currentBgAttrs, currentBg.toString())
-        } else {
-            rest.append(tail)
-        }
+        check(currentBg == null) { "Incomplete background span." }
+        rest.append(inner, last, inner.length)
         return rest.toString() to extracted
     }
 
@@ -562,38 +433,28 @@ object LyricsVoiceEdit {
      * `begin`/`end` do próprio `x-bg` (somando ao `begin` do `<p>` pai em TTML relativo, mantendo
      * os `<span>` internos exatamente válidos) e aplica o novo `ttm:agent`.
      */
-    private fun buildPromotedPAttrs(parentOpenTag: String, chunk: BgChunk, agent: String?, relative: Boolean): String {
+    private fun LyricsVoice.Markup.buildPromotedPAttrs(
+        parentOpenTag: String, chunk: BgChunk, agent: String?, relative: Boolean, rates: TtmlPrep.Rates,
+    ): String {
         val parentB = attrVal(BEGIN.find(parentOpenTag))
         val parentE = attrVal(END.find(parentOpenTag))
         val bgB = attrVal(BEGIN.find(chunk.openAttrs))
         val bgE = attrVal(END.find(chunk.openAttrs))
-        val b: String?
-        val e: String?
-        if (relative) {
-            if (bgB != null && parentB != null) {
-                val pSec = try { TtmlStandard.secs(parentB) } catch (_: Exception) { null }
-                val bSec = try { TtmlStandard.secs(bgB) } catch (_: Exception) { null }
-                val eSec = bgE?.let { try { TtmlStandard.secs(it) } catch (_: Exception) { null } }
-                if (pSec != null && bSec != null) {
-                    b = TtmlStandard.fmt(pSec + bSec)
-                    e = if (eSec != null) TtmlStandard.fmt(pSec + eSec) else parentE
-                } else {
-                    b = parentB
-                    e = parentE
-                }
-            } else {
-                b = parentB ?: bgB
-                e = parentE ?: bgE
-            }
-        } else {
-            b = bgB ?: attrVal(BEGIN.find(chunk.inner)) ?: parentB
-            e = bgE ?: parentE ?: attrVal(END.scan(chunk.inner).lastOrNull())
+        fun seconds(value: String) = checkNotNull(TtmlPrep.seconds(value, rates)) { "Unreadable TTML time: $value" }
+        fun time(value: String?, fallback: String?): String? = when {
+            value == null -> fallback
+            relative && parentB != null -> TtmlStandard.fmt(seconds(parentB) + seconds(value))
+            else -> value
         }
-        val sb = StringBuilder()
-        if (b != null) sb.append(" begin=\"").append(b).append("\"")
-        if (e != null) sb.append(" end=\"").append(e).append("\"")
-        if (agent != null) sb.append(" ttm:agent=\"").append(agent).append("\"")
-        return sb.toString()
+        val b = time(bgB, parentB)
+        val e = time(bgE, parentE.takeUnless { DURATION.containsMatchIn(chunk.openAttrs) })
+        return buildString {
+            if (b != null) append(" begin=\"$b\"")
+            if (e != null) append(" end=\"$e\"")
+            append(LyricsVoice.attribute(agent))
+            val extra = withoutBackground(setAgent(chunk.openAttrs, null))
+            append(END.replace(BEGIN.replace(extra, ""), ""))
+        }
     }
 
     // ---------------------------------------------------------------- LRC
@@ -610,7 +471,8 @@ object LyricsVoiceEdit {
     /** Converte também o início implícito da primeira palavra, pois [bg:] não tem marca de linha. */
     private fun LrcEntry.asBacking(): String {
         val inner = Lrc.wordBody(LyricsShift.moveMarks(body.trimStart(), deltaMs), stamp)
-        return "[bg: $inner]"
+        val timed = if (stamp != null && words.isEmpty()) "<${stamp.drop(1).dropLast(1)}>$inner" else inner
+        return "[bg: $timed]"
     }
 
     private fun Occurrence.shifted(ms: Long): Occurrence {
@@ -684,19 +546,15 @@ object LyricsVoiceEdit {
 
         fun emitPromotions(e: LrcEntry) {
             val tag = promotions[e] ?: return
-            val parentStamp = checkNotNull(e.stamp) { "This background vocal has no line timing." }
-            val parentMs = checkNotNull(e.rawMs)
             for (bg in e.backing) {
                 val inner = LyricsShift.moveMarks(bg.body, e.deltaMs, LyricsText.LRC_WORD)
                 val first = LyricsText.LRC_WORD.find(inner)
                 val firstMs = first?.let { LyricsText.parseLrcMs(it) }
-                // Mantém o avanço de 10 ms quando não há tempo próprio ou coincide com o pai.
-                val stamp = if (first == null || firstMs == parentMs) LyricsShift.moveMarks(parentStamp, 10L)
-                    else "[" + first.value.drop(1).dropLast(1) + "]"
-                val start = if (firstMs == null || firstMs == parentMs) parentMs + 10L else firstMs
+                val stamp = first?.let { "[" + it.value.drop(1).dropLast(1) + "]" } ?: e.stamp.orEmpty()
+                val start = firstMs?.let { Lrc.audible(it, doc.offset) } ?: e.start
                 val voice = LyricsVoice.prefix(tag)
                 output += stamp + Lrc.withVoice(voice, inner)
-                expected += Occurrence(Lrc.audible(start, doc.offset), voice,
+                expected += Occurrence(start, voice,
                     Vocal(bg.text, bg.words.map { it.copy(background = false) }), null, emptyList())
             }
         }
@@ -740,7 +598,10 @@ object LyricsVoiceEdit {
                     emitBacking(e, parts)
                     for (child in attached[e].orEmpty()) {
                         output += child.asBacking()
-                        parts += Vocal(child.text, child.words.map { it.copy(background = true) })
+                        val words = if (child.words.isEmpty() && child.start != null)
+                            listOf(Word(child.text, child.start, null, true, false))
+                        else child.words.map { it.copy(background = true) }
+                        parts += Vocal(child.text, words)
                         emitBacking(child, parts)
                     }
                     if (!e.isTranslation) expected += Occurrence(e.start, voice, Vocal(e.text, e.words), e.translation, parts)

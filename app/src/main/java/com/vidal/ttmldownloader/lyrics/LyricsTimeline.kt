@@ -32,6 +32,8 @@ object LyricsTimeline {
         val text: String, val startMs: Long?, val endMs: Long?, val words: List<Word>,
         val side: Side = Side.LEFT, val bgText: String = "", val translation: String? = null, val roman: String? = null,
         internal val identity: LyricsVoice.Identity? = null,
+        /** Ordem física antes da ordenação por tempo. Inclui parágrafos vazios. */
+        internal val paragraph: Int? = null,
     ) {
         internal val lrcVoice get() = identity?.lrc
         val isGap get() = text.isEmpty() && bgText.isEmpty()
@@ -51,7 +53,7 @@ object LyricsTimeline {
             text.trimStart().startsWith("WEBVTT") -> fromVtt(text)
             SRT_TIME.containsMatchIn(text) && !LRC_ANY.containsMatchIn(text) -> fromSrt(text)
             YRC_LINE.containsMatchIn(text) -> fromYrc(text)
-            else -> fromLrc(text)
+            else -> fromLrc(text, ext == "lrc" || ext == "elrc")
         }
     }
 
@@ -116,6 +118,7 @@ object LyricsTimeline {
         // Pilha: início absoluto, é fundo, ignora o texto, e se é tradução (1) ou romanização (2)
         data class Frame(val abs: Double, val bg: Boolean, val skip: Boolean, val extra: Int)
         val stack = ArrayDeque<Frame>().apply { addLast(Frame(0.0, false, false, 0)) }
+        var paragraph = -1
         var inP = false; var pStart: Double? = null; var pEnd: Double? = null
         var agent: String? = null; var key: String? = null
         val words = mutableListOf<WB>()
@@ -170,7 +173,7 @@ object LyricsTimeline {
                         val tr = clean(trans.toString()).ifEmpty { null } ?: key?.let { headTrans[it] }
                         val ro = clean(roman.toString()).ifEmpty { null } ?: key?.let { headRoman[it] }
                         val identity = agents.resolve(agent)
-                        lines += Line(main, start, end, ws, identity?.side ?: Side.LEFT, bg, tr, ro, identity)
+                        lines += Line(main, start, end, ws, identity?.side ?: Side.LEFT, bg, tr, ro, identity, paragraph)
                     }
                     words.clear(); mainText.setLength(0); bgText.setLength(0); trans.setLength(0); roman.setLength(0)
                 }
@@ -186,6 +189,7 @@ object LyricsTimeline {
             val bg = top.bg || role == "x-bg"
             when (local) {
                 "p" -> if (self.isEmpty()) {
+                    paragraph++
                     inP = true; pStart = if (b != null) abs else null; pEnd = e?.let { top.abs + it }
                     agent = agents.markup.agent(attrs); key = KEY.find(attrs)?.groupValues?.get(1)
                     words.clear(); mainText.setLength(0); bgText.setLength(0); trans.setLength(0); roman.setLength(0)
@@ -209,8 +213,10 @@ object LyricsTimeline {
 
     private fun Word.withSpace() = copy(spaceAfter = true)
 
-    fun fromLrc(input: String): List<Line> {
-        val timeline = Lrc.parse(input).timeline
+    fun fromLrc(input: String): List<Line> = fromLrc(input, true)
+
+    private fun fromLrc(input: String, plainVoices: Boolean): List<Line> {
+        val timeline = Lrc.parse(input, plainVoices).timeline
         val identities = LyricsVoice.lrcIdentities(timeline.mapNotNull { it.voice }.toSet())
         var next = 0
         return timeline.mapIndexed { i, l ->
